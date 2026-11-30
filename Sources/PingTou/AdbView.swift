@@ -122,7 +122,9 @@ final class AdbModel: ObservableObject {
     /// 性能快照（CPU / 内存 / 存储 / 电量 / 温度）
     @Published var perf: [String: String] = [:]
     @Published var perfLoading = false
-    @Published var autoReconnect = true
+    @Published var autoReconnect: Bool = (UserDefaults.standard.object(forKey: "adb.autoReconnect") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(autoReconnect, forKey: "adb.autoReconnect") }
+    }
     /// 本网段 5555 端口自己扫出来的 ADB 候选（与 DLNA 无关）
     @Published var probedHosts: [String] = []
     /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
@@ -228,8 +230,12 @@ final class AdbModel: ObservableObject {
             append("已连接 \(info["型号"] ?? host)")
             startHeartbeat()
         } catch {
-            lastError = "连接失败：\(error.localizedDescription)"
-            append("连接失败：\(error.localizedDescription)")
+            var reason = "连接失败：\(error.localizedDescription)"
+            if discovered.contains(where: { $0.host == host }) {
+                reason += "\n这条来自无线调试广播，广播名谁都能注册，也可能不是 ADB 设备。"
+            }
+            lastError = reason
+            append(reason)
         }
         busy = false
     }
@@ -1197,7 +1203,7 @@ struct AdbView: View {
     /// 5555 扫描的三种状态要说对：还在扫 / 扫到几台 / 扫完一台没有
     private var scanStatusText: String {
         if !adb.probedHosts.isEmpty {
-            return "扫到 \(adb.probedHosts.count) 台开着 5555 的主机"
+            return "扫到 \(adb.probedHosts.count) 个开着 5555 的地址"
         }
         if adb.portScanDone {
             return "本网段没扫到 5555（新机型端口是随机的，用无线调试广播或手动配对）"

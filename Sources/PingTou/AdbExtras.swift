@@ -843,7 +843,7 @@ extension AdbModel {
 
         probedHosts = []
         portScanDone = false
-        append("扫描 \(hosts.count) 台主机的 \(port) 端口…")
+        append("扫描 \(hosts.count) 个地址的 \(port) 端口…")
 
         portScanTask = Task { [weak self] in
             guard let self else { return }
