@@ -359,25 +359,15 @@ private final class MirrorOverlayController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        // 左上角退出键：关闭镜像，与安卓三键分开，语义不混
-        let close = makeCircleButton(symbol: "xmark")
-        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-        view.addSubview(close)
-        close.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            close.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            close.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            close.widthAnchor.constraint(equalToConstant: 36),
-            close.heightAnchor.constraint(equalToConstant: 36),
-        ])
-
         // 安卓原生导航键：纯图标、无文字、贴右侧边缘竖排，点把手才滑出
+        let close = makeNavButton(symbol: "xmark")
         let back = makeNavButton(symbol: "chevron.left")
         let home = makeNavButton(symbol: "circle")
         let recent = makeNavButton(symbol: "square")
         let power = makeNavButton(symbol: "moon.zzz")
         let clipboard = makeNavButton(symbol: "doc.on.clipboard")
 
+        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         back.addAction(UIAction { [weak self] _ in self?.onKey?(4) }, for: .touchUpInside)
         home.addAction(UIAction { [weak self] _ in self?.onKey?(3) }, for: .touchUpInside)
         recent.addAction(UIAction { [weak self] _ in self?.onKey?(187) }, for: .touchUpInside)
@@ -395,7 +385,7 @@ private final class MirrorOverlayController: UIViewController {
         panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
         panel.layer.borderWidth = 0.5
 
-        let sideBar = UIStackView(arrangedSubviews: [back, home, recent, power, clipboard])
+        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
         sideBar.spacing = 0
@@ -413,7 +403,7 @@ private final class MirrorOverlayController: UIViewController {
         panel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             panel.widthAnchor.constraint(equalToConstant: 46),
-            panel.heightAnchor.constraint(equalToConstant: 262),
+            panel.heightAnchor.constraint(equalToConstant: 306),
         ])
 
         // 收起态只留一个贴边小把手，点它才把侧栏滑出来
@@ -461,7 +451,7 @@ private final class MirrorOverlayController: UIViewController {
     /// 侧栏始终对齐把手所在边和高度
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
     private let panelWidth: CGFloat = 46
-    private let panelHeight: CGFloat = 262
+    private let panelHeight: CGFloat = 306
     private let edgeInset: CGFloat = 6
 
     private func layoutSideBar() {
@@ -548,21 +538,6 @@ private final class MirrorOverlayController: UIViewController {
         button.layer.cornerRadius = 12
         button.clipsToBounds = true
         button.accessibilityLabel = "展开导航"
-        return button
-    }
-
-    /// 退出键：36pt 实色圆，不透明
-    private func makeCircleButton(symbol: String) -> MirrorCapsuleButton {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: symbol,
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-        config.baseForegroundColor = UIColor(Color.md3OnSurface)
-        config.contentInsets = .zero
-        let button = MirrorCapsuleButton(configuration: config)
-        button.backgroundColor = UIColor(Color.md3Surface)
-        button.layer.cornerRadius = 18
-        button.clipsToBounds = true
-        button.accessibilityLabel = "关闭"
         return button
     }
 
