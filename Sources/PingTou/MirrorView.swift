@@ -346,7 +346,11 @@ private final class MirrorOverlayController: UIViewController {
     private var compatButton: MirrorCapsuleButton?
     private var powerButton: MirrorCapsuleButton?
     private var sideBarView: UIView?
-    private var handleView: MirrorCapsuleButton?
+    private var handleView: UIView?
+    private var handleBar: UIView?
+    /// 把手热区宽度：按 Human Interface Guidelines 的 44pt 最小可点尺寸
+    private let handleWidth: CGFloat = 44
+    private let handleHeight: CGFloat = 64
     private var barOpen = false
     private var onRightEdge = true
     private var handleCenterY: CGFloat = 0
@@ -414,15 +418,15 @@ private final class MirrorOverlayController: UIViewController {
             panel.heightAnchor.constraint(equalToConstant: 306),
         ])
 
-        // 收起态只留一个贴边小把手，点它才把侧栏滑出来
+        // 收起态只留一道贴边细条；热区 44pt，点得中
         let handle = makeHandle()
-        handle.addAction(UIAction { [weak self] _ in self?.setBarOpen(true) }, for: .touchUpInside)
         view.addSubview(handle)
         handle.translatesAutoresizingMaskIntoConstraints = false
+        handle.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapHandle)))
         handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragHandle(_:))))
         NSLayoutConstraint.activate([
-            handle.widthAnchor.constraint(equalToConstant: 30),
-            handle.heightAnchor.constraint(equalToConstant: 48),
+            handle.widthAnchor.constraint(equalToConstant: handleWidth),
+            handle.heightAnchor.constraint(equalToConstant: handleHeight),
         ])
         handleView = handle
 
@@ -451,13 +455,10 @@ private final class MirrorOverlayController: UIViewController {
         let offset: CGFloat = onRightEdge ? panelWidth + edgeInset + 4 : -(panelWidth + edgeInset + 4)
         sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
         sideBarView?.alpha = open ? 1 : 0
-        // 收起时把手缩成贴边细条，只留一道可见提示，不占画面；
-        // 展开时整条让位给面板
+        // 细则细在视觉上（4pt 条），热区始终 44pt，不缩放
         if let handle = handleView {
             handle.alpha = open ? 0 : 1
             handle.isUserInteractionEnabled = !open
-            let scale = open ? 1 : handleCollapsedWidth / handleWidth
-            handle.transform = CGAffineTransform(scaleX: scale, y: 1)
         }
     }
 
@@ -465,7 +466,6 @@ private final class MirrorOverlayController: UIViewController {
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
     private let panelWidth: CGFloat = 46
     /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let handleCollapsedWidth: CGFloat = 4
     private let panelHeight: CGFloat = 306
     private let edgeInset: CGFloat = 6
 
@@ -485,6 +485,10 @@ private final class MirrorOverlayController: UIViewController {
         return min(max(y, top), bottom)
     }
 
+    @objc private func tapHandle() {
+        setBarOpen(true)
+    }
+
     /// 拖动把手：可上下移动，越过中线自动换边；松手贴边
     @objc private func dragHandle(_ pan: UIPanGestureRecognizer) {
         guard let host = view else { return }
@@ -493,7 +497,7 @@ private final class MirrorOverlayController: UIViewController {
         case .began, .changed:
             let half = host.bounds.width / 2
             onRightEdge = point.x >= half
-            handleCenterY = clampY(point.y, 48)
+            handleCenterY = clampY(point.y, handleHeight)
             layoutHandle()
         case .ended, .cancelled:
             layoutHandle()
@@ -503,16 +507,18 @@ private final class MirrorOverlayController: UIViewController {
     }
 
     /// 把手贴当前边，垂直位置跟随拖动
-    /// 把手宽 30、高 48，与 viewDidLoad 里的约束一致
-    private let handleWidth: CGFloat = 30
-
     private func layoutHandle() {
         guard let host = view, host.bounds.width > 0 else { return }
-        // 收起态贴死边缘，只露出 handleCollapsedWidth 那么宽
-        let x = onRightEdge
-            ? host.bounds.width - handleCollapsedWidth / 2
-            : handleCollapsedWidth / 2
-        handleView?.center = CGPoint(x: x, y: handleCenterY)
+        // 44pt 热区整块留在屏内，保证点得中；细条画在靠边那一侧
+        let x = onRightEdge ? host.bounds.width - handleWidth : 0
+        let y = handleCenterY - handleHeight / 2
+        handleView?.frame = CGRect(x: x, y: y, width: handleWidth, height: handleHeight)
+
+        guard let bar = handleBar else { return }
+        let barW: CGFloat = 4
+        let barH: CGFloat = 56
+        let barX: CGFloat = onRightEdge ? handleWidth - barW : 0
+        bar.frame = CGRect(x: barX, y: (handleHeight - barH) / 2, width: barW, height: barH)
     }
 
     /// 手指落到画面上时自动收起，不再盖着内容
@@ -545,18 +551,24 @@ private final class MirrorOverlayController: UIViewController {
     }
 
     /// 侧栏把手：贴右边缘的窄条，收起态唯一露出的控件
-    private func makeHandle() -> MirrorCapsuleButton {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: "chevron.left",
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        config.baseForegroundColor = .white
-        config.contentInsets = .zero
-        let button = MirrorCapsuleButton(configuration: config)
-        button.backgroundColor = UIColor(white: 0.08, alpha: 0.38)
-        button.layer.cornerRadius = 12
-        button.clipsToBounds = true
-        button.accessibilityLabel = "展开导航"
-        return button
+    /// 把手：视觉上只是一道 4pt 细条，但热区按 44pt 算。
+    /// 缩放到 4pt 会让命中区同比缩小，UIKit 按逆变换命中，等于点不到；
+    /// 所以视觉和热区分开：容器 44pt 全在屏内，里面画细条。
+    private func makeHandle() -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        container.isUserInteractionEnabled = true
+        container.accessibilityLabel = "展开导航"
+        container.accessibilityTraits = .button
+
+        let bar = UIView()
+        bar.backgroundColor = UIColor(white: 1, alpha: 0.45)
+        bar.layer.cornerRadius = 2
+        bar.isUserInteractionEnabled = false
+        container.addSubview(bar)
+        handleBar = bar
+
+        return container
     }
 
     /// 导航键：纯图标、无文字、透明底，底色由外层面板统一承担
