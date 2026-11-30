@@ -65,6 +65,12 @@ final class AdbModel: ObservableObject {
     @Published var recordedVideo: URL?
     @Published var recording = false
 
+    // 文件下载状态：文件名、进度、完成后待分享的本地地址
+    @Published var downloadingName: String?
+    @Published var downloadPercent: Double = 0
+    @Published var downloadResult: URL?
+    @Published var showDownloadShare = false
+
     // MARK: - 扩展状态（触控 / 状态 / 进程 / 详情 / 批量 / 筛选 / 历史）
 
     @Published var devicePixelSize: CGSize = .zero
@@ -363,15 +369,69 @@ final class AdbModel: ObservableObject {
     }
 
     func downloadFile(_ entry: FileEntry) async {
-        guard let client else { return }
+        guard let client else { append("先连接一台设备"); return }
+        downloadingName = entry.name
+        downloadPercent = entry.size > 0 ? 0 : 1
+        defer { downloadingName = nil }
+
         do {
             let dir = AppDirs.documents
             let dest = uniqueDestination(dir: dir, name: entry.name)
-            // 流式写盘，超过 64MB 的大文件也能下（内存版 pull 会直接报超限）
-            try await client.pullFile(remotePath: entry.fullPath, to: dest)
-            append("已下载到 \(dest.path)")
+            // 流式写盘，按字节回报进度；超过 64MB 的大文件也能下
+            try await client.pullFile(remotePath: entry.fullPath, to: dest) { [weak self] p in
+                guard let total = p.totalUnits, total > 0 else { return }
+                let ratio = Double(p.completedUnits) / Double(total)
+                await MainActor.run { self?.downloadPercent = min(max(ratio, 0), 1) }
+            }
+            downloadPercent = 1
+            downloadResult = dest
+            showDownloadShare = true
+            append("已下载 \(entry.name)")
         } catch {
             append("下载失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 下载后直接存相册，不在 Documents 留副本
+    func downloadAndSaveToAlbum(_ entry: FileEntry) async {
+        guard let client else { append("先连接一台设备"); return }
+        downloadingName = entry.name
+        defer { downloadingName = nil }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(entry.name)
+        try? FileManager.default.removeItem(at: tmp)
+        do {
+            try await client.pullFile(remotePath: entry.fullPath, to: tmp) { [weak self] p in
+                guard let total = p.totalUnits, total > 0 else { return }
+                let ratio = Double(p.completedUnits) / Double(total)
+                await MainActor.run { self?.downloadPercent = min(max(ratio, 0), 1) }
+            }
+            try await saveDownloadToAlbum(tmp)
+        } catch {
+            append("存相册失败：\(error.localizedDescription)")
+        }
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
+    /// 把刚下载的文件存进相册（图片 / 视频）
+    func saveDownloadToAlbum(_ url: URL) async {
+        let ext = url.pathExtension.lowercased()
+        do {
+            if ["jpg", "jpeg", "png", "heic", "webp", "gif"].contains(ext) {
+                guard let image = UIImage(contentsOfFile: url.path) else {
+                    throw NSError(domain: "Album", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "读不出这张图"])
+                }
+                try await PhotoSaver.saveImage(image)
+            } else if ["mp4", "mov", "m4v", "3gp", "mkv"].contains(ext) {
+                try await PhotoSaver.saveVideo(url)
+            } else {
+                throw NSError(domain: "Album", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "这个格式相册收不了，存到「文件」里更合适"])
+            }
+            append("已存进相册")
+        } catch {
+            append("存相册失败：\(error.localizedDescription)")
         }
     }
 
@@ -741,6 +801,41 @@ struct AdbView: View {
         didSet { if showQRPairing { adb.closeOtherSheets(except: "qr") } }
     }
 
+    /// 文件行「更多」菜单：下载、存相册按文件类型出现
+    private func fileMenuActions() -> [MDDialogAction] {
+        var items: [MDDialogAction] = []
+        if let e = fileMenuTarget, !e.isDirectory {
+            let ext = (e.name as NSString).pathExtension.lowercased()
+            let isMedia = ["jpg", "jpeg", "png", "heic", "webp", "gif",
+                           "mp4", "mov", "m4v", "3gp", "mkv"].contains(ext)
+            items.append(MDDialogAction(title: "下载到「文件」") {
+                if let target = fileMenuTarget { Task { await adb.downloadFile(target) } }
+                fileMenuTarget = nil
+            })
+            if isMedia {
+                items.append(MDDialogAction(title: "存到相册") {
+                    if let target = fileMenuTarget { Task { await adb.downloadAndSaveToAlbum(target) } }
+                    fileMenuTarget = nil
+                })
+            }
+        }
+        items.append(MDDialogAction(title: "重命名") {
+            if let e = fileMenuTarget {
+                renameName = e.name
+                adb.renameTarget = e
+            }
+            fileMenuTarget = nil
+        })
+        items.append(MDDialogAction(title: "删除", destructive: true) {
+            if let e = fileMenuTarget {
+                Task { await adb.deleteEntry(e) }
+            }
+            fileMenuTarget = nil
+        })
+        items.append(MDDialogAction(title: "取消") { fileMenuTarget = nil })
+        return items
+    }
+
     private func installBanner(_ name: String) -> some View {
         HStack(spacing: 10) {
             MDIndeterminateBar()
@@ -833,6 +928,14 @@ struct AdbView: View {
             }
             .sheet(isPresented: $showAbout) { AboutView(adb: adb) }
             .sheet(isPresented: $showMirrorQuality) { MirrorQualitySheet() }
+            .sheet(isPresented: $adb.showDownloadShare) {
+                // 下载完成后直接给出口：存到「文件」、存相册、发送到别处
+                if let url = adb.downloadResult {
+                    ActivityShareSheet(items: [url])
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                }
+            }
             .sheet(isPresented: $adb.showPairing) { pairingSheet }
             .sheet(isPresented: $showQRPairing) { QRCodePairingView(adb: adb) }
             .sheet(isPresented: $adb.showRecordOptions) { AdbRecordOptionsSheet(adb: adb) }
@@ -941,22 +1044,7 @@ struct AdbView: View {
             )
             .md3Menu(
                 isPresented: $showFileMenu,
-                items: [
-                    MDDialogAction(title: "重命名") {
-                        if let e = fileMenuTarget {
-                            renameName = e.name
-                            adb.renameTarget = e
-                        }
-                        fileMenuTarget = nil
-                    },
-                    MDDialogAction(title: "删除", destructive: true) {
-                        if let e = fileMenuTarget {
-                            Task { await adb.deleteEntry(e) }
-                        }
-                        fileMenuTarget = nil
-                    },
-                    MDDialogAction(title: "取消") { fileMenuTarget = nil }
-                ]
+                items: fileMenuActions()
             )
         }
     }
@@ -1593,6 +1681,27 @@ struct AdbView: View {
                             }
                             .buttonStyle(.plain)
 
+                            if !entry.isDirectory {
+                                Button {
+                                    Task { await adb.downloadFile(entry) }
+                                } label: {
+                                    Group {
+                                        if adb.downloadingName == entry.name {
+                                            Text("\(Int(adb.downloadPercent * 100))%")
+                                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(Color.md3Primary)
+                                        } else {
+                                            Image(systemName: "arrow.down.to.line")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        }
+                                    }
+                                    .frame(width: 34, height: 36)
+                                }
+                                .buttonStyle(PressScaleStyle())
+                                .disabled(adb.downloadingName != nil)
+                            }
+
                             Button {
                                 fileMenuTarget = entry
                                 showFileMenu = true
@@ -2035,4 +2144,18 @@ enum AdbPage: String, CaseIterable, Identifiable {
         case .terminal: return "chevron.left.forwardslash.chevron.right"
         }
     }
+}
+
+
+/// 系统分享面板包装：下载完成后让用户决定文件去向
+struct ActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
