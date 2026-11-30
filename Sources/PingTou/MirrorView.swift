@@ -207,6 +207,9 @@ final class MirrorSession: ObservableObject {
         controller.passThrough.onGesture = { [weak self] phase, point in
             self?.handleGesture(phase: phase, point: point)
         }
+        controller.passThrough.onTouchScreen = { [weak self] in
+            self?.overlay?.collapseSideBar()
+        }
         window.addSubview(controller.view)
 
         overlayWindow = nil
@@ -231,7 +234,6 @@ final class MirrorSession: ObservableObject {
 
     /// phase: 0=按下 1=移动 2=抬起/取消；point 为 0~1 归一化坐标
     private func handleGesture(phase: Int, point: CGPoint) {
-        overlay?.collapseSideBar()
         if compatTouch {
             // 兼容通道：ADB input tap / swipe，设备端一定接受
             switch phase {
@@ -277,9 +279,15 @@ private final class MirrorPassThroughView: UIView {
     var onGesture: ((Int, CGPoint) -> Void)?
     /// 只有兼容模式才截住空白区域；实时模式让触摸落到 SDL 视图，由 SDL 自己产生触摸事件。
     var interceptAll = false
+    /// 触摸落到画面上时的回调（无论最终由谁处理），用来收起浮层
+    var onTouchScreen: (() -> Void)?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
+        // 只要手指落在画面区域（不是落在面板或把手上），就收起浮层。
+        // 放在 hitTest 里是因为实时模式下触摸会直接交给 SDL 视图，
+        // touchesBegan 不会回到这里，靠它收不到。
+        if hit == nil || hit === self { onTouchScreen?() }
         if hit === self { return interceptAll ? self : nil }
         return hit
     }
@@ -443,14 +451,21 @@ private final class MirrorOverlayController: UIViewController {
         let offset: CGFloat = onRightEdge ? panelWidth + edgeInset + 4 : -(panelWidth + edgeInset + 4)
         sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
         sideBarView?.alpha = open ? 1 : 0
-        // 展开时把手必须让位，否则会压在导航键上
-        handleView?.alpha = open ? 0 : 1
-        handleView?.isUserInteractionEnabled = !open
+        // 收起时把手缩成贴边细条，只留一道可见提示，不占画面；
+        // 展开时整条让位给面板
+        if let handle = handleView {
+            handle.alpha = open ? 0 : 1
+            handle.isUserInteractionEnabled = !open
+            let scale = open ? 1 : handleCollapsedWidth / handleWidth
+            handle.transform = CGAffineTransform(scaleX: scale, y: 1)
+        }
     }
 
     /// 侧栏始终对齐把手所在边和高度
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
     private let panelWidth: CGFloat = 46
+    /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
+    private let handleCollapsedWidth: CGFloat = 4
     private let panelHeight: CGFloat = 306
     private let edgeInset: CGFloat = 6
 
@@ -493,7 +508,10 @@ private final class MirrorOverlayController: UIViewController {
 
     private func layoutHandle() {
         guard let host = view, host.bounds.width > 0 else { return }
-        let x = onRightEdge ? host.bounds.width - 4 - handleWidth / 2 : 4 + handleWidth / 2
+        // 收起态贴死边缘，只露出 handleCollapsedWidth 那么宽
+        let x = onRightEdge
+            ? host.bounds.width - handleCollapsedWidth / 2
+            : handleCollapsedWidth / 2
         handleView?.center = CGPoint(x: x, y: handleCenterY)
     }
 

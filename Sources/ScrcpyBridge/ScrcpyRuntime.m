@@ -225,17 +225,10 @@ static CGRect PTMirrorAvailableRect(void)
     if (!host) { return CGRectZero; }
     CGRect b = host.bounds;
     if (b.size.width <= 0 || b.size.height <= 0) { return CGRectZero; }
-    CGFloat top = host.safeAreaInsets.top;
-    // 布局还没完成时 safeArea 为 0，退回灵动岛机型的状态栏高度
-    if (top < 20) { top = 54; }
-    // 画面一直铺到屏幕最底，底部不再为导航条让位
-    CGFloat bottom = 0;
-    CGFloat h = b.size.height - top - bottom;
-    if (h < 120) {  // 极端尺寸兜底，别把画面压没
-        top = 0;
-        h = b.size.height;
-    }
-    return CGRectMake(0, top, b.size.width, h);
+    // 真全屏：画面铺满整个窗口，不让状态栏也不让底部。
+    // iOS 状态栏会压在画面上，和视频类 App 一样；触摸映射与画面同源，
+    // 因为两者现在都是 host.bounds，不存在第二个矩形。
+    return b;
 }
 
 /// 视频在可用区域内等比居中后真正占的矩形；Swift 侧用它把触摸换算成设备坐标
