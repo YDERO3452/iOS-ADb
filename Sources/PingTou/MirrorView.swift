@@ -217,6 +217,7 @@ final class MirrorSession: ObservableObject {
 
     /// phase: 0=按下 1=移动 2=抬起/取消；point 为 0~1 归一化坐标
     private func handleGesture(phase: Int, point: CGPoint) {
+        overlay?.collapseSideBar()
         if compatTouch {
             // 兼容通道：ADB input tap / swipe，设备端一定接受
             switch phase {
@@ -320,6 +321,8 @@ private final class MirrorOverlayController: UIViewController {
 
     private var compatButton: MirrorCapsuleButton?
     private var sideBarView: UIStackView?
+    private var handleView: MirrorCapsuleButton?
+    private var barOpen = false
 
     private var passThroughView: MirrorPassThroughView!
     var passThrough: MirrorPassThroughView {
@@ -361,6 +364,42 @@ private final class MirrorOverlayController: UIViewController {
             sideBar.widthAnchor.constraint(equalToConstant: 42),
             sideBar.heightAnchor.constraint(equalToConstant: 186),
         ])
+
+        // 收起态只留一个贴边小把手，点它才把侧栏滑出来
+        let handle = makeHandle()
+        handle.addAction(UIAction { [weak self] _ in self?.setBarOpen(true) }, for: .touchUpInside)
+        view.addSubview(handle)
+        handle.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            handle.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            handle.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            handle.widthAnchor.constraint(equalToConstant: 30),
+            handle.heightAnchor.constraint(equalToConstant: 48),
+        ])
+        handleView = handle
+
+        setBarOpen(false, animated: false)
+    }
+
+    /// 侧栏展开状态：收起时整条平移出屏幕并淡掉，只露出把手
+    func setBarOpen(_ open: Bool, animated: Bool = true) {
+        barOpen = open
+        let changes = {
+            self.sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: 52, y: 0)
+            self.sideBarView?.alpha = open ? 1 : 0
+            self.handleView?.alpha = open ? 0 : 1
+        }
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: changes)
+        } else {
+            changes()
+        }
+    }
+
+    /// 手指落到画面上时自动收起，不再盖着内容
+    func collapseSideBar() {
+        guard barOpen else { return }
+        setBarOpen(false)
     }
 
     override func viewDidLayoutSubviews() {
@@ -375,6 +414,21 @@ private final class MirrorOverlayController: UIViewController {
         guard let button = compatButton else { return }
         button.configuration?.baseForegroundColor = on ? UIColor(Color.md3Primary) : UIColor(Color.md3OnSurfaceVariant)
         button.accessibilityValue = on ? "已开启" : "已关闭"
+    }
+
+    /// 侧栏把手：贴右边缘的窄条，收起态唯一露出的控件
+    private func makeHandle() -> MirrorCapsuleButton {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "chevron.left",
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        config.baseForegroundColor = .white
+        config.contentInsets = .zero
+        let button = MirrorCapsuleButton(configuration: config)
+        button.backgroundColor = UIColor(white: 0.08, alpha: 0.38)
+        button.layer.cornerRadius = 12
+        button.clipsToBounds = true
+        button.accessibilityLabel = "展开导航"
+        return button
     }
 
     /// 退出键：36pt 实色圆，不透明
