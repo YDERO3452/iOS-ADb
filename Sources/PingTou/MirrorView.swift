@@ -337,7 +337,7 @@ private final class MirrorOverlayController: UIViewController {
 
     private var compatButton: MirrorCapsuleButton?
     private var powerButton: MirrorCapsuleButton?
-    private var sideBarView: UIStackView?
+    private var sideBarView: UIView?
     private var handleView: MirrorCapsuleButton?
     private var barOpen = false
     private var onRightEdge = true
@@ -385,16 +385,35 @@ private final class MirrorOverlayController: UIViewController {
         powerButton = power
         clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
 
+        // 侧栏是一条独立面板：46pt 宽的深色圆角竖条，按钮嵌在里面，
+        // 不再是散落在画面上的按钮
+        let panel = UIView()
+        panel.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
+        panel.layer.cornerRadius = 23
+        panel.layer.cornerCurve = .continuous
+        panel.clipsToBounds = true
+        panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
+        panel.layer.borderWidth = 0.5
+
         let sideBar = UIStackView(arrangedSubviews: [back, home, recent, power, clipboard])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
-        sideBar.spacing = 6
-        sideBarView = sideBar
-        view.addSubview(sideBar)
+        sideBar.spacing = 0
+        panel.addSubview(sideBar)
         sideBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            sideBar.widthAnchor.constraint(equalToConstant: 42),
-            sideBar.heightAnchor.constraint(equalToConstant: 240),
+            sideBar.topAnchor.constraint(equalTo: panel.topAnchor, constant: 6),
+            sideBar.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -6),
+            sideBar.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+            sideBar.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+        ])
+
+        sideBarView = panel
+        view.addSubview(panel)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            panel.widthAnchor.constraint(equalToConstant: 46),
+            panel.heightAnchor.constraint(equalToConstant: 262),
         ])
 
         // 收起态只留一个贴边小把手，点它才把侧栏滑出来
@@ -430,7 +449,8 @@ private final class MirrorOverlayController: UIViewController {
 
     /// 收起时侧栏整条移出屏幕，方向跟当前所在边一致
     private func applyBarVisibility(_ open: Bool) {
-        let offset: CGFloat = onRightEdge ? 52 : -52
+        // 位移要盖过面板宽度 + 边距，才能整条移出屏幕外
+        let offset: CGFloat = onRightEdge ? panelWidth + edgeInset + 4 : -(panelWidth + edgeInset + 4)
         sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
         sideBarView?.alpha = open ? 1 : 0
         // 展开时把手必须让位，否则会压在导航键上
@@ -439,10 +459,17 @@ private final class MirrorOverlayController: UIViewController {
     }
 
     /// 侧栏始终对齐把手所在边和高度
+    /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
+    private let panelWidth: CGFloat = 46
+    private let panelHeight: CGFloat = 262
+    private let edgeInset: CGFloat = 6
+
     private func layoutSideBar() {
-        guard let bar = sideBarView, let host = view else { return }
-        let x = onRightEdge ? host.bounds.width - 5 - bar.bounds.width / 2 : 5 + bar.bounds.width / 2
-        bar.center = CGPoint(x: x, y: clampY(handleCenterY, bar.bounds.height))
+        guard let bar = sideBarView, let host = view, host.bounds.width > 0 else { return }
+        let x = onRightEdge
+            ? host.bounds.width - edgeInset - panelWidth / 2
+            : edgeInset + panelWidth / 2
+        bar.center = CGPoint(x: x, y: clampY(handleCenterY, panelHeight))
     }
 
     private func clampY(_ y: CGFloat, _ height: CGFloat) -> CGFloat {
@@ -471,10 +498,13 @@ private final class MirrorOverlayController: UIViewController {
     }
 
     /// 把手贴当前边，垂直位置跟随拖动
+    /// 把手宽 30、高 48，与 viewDidLoad 里的约束一致
+    private let handleWidth: CGFloat = 30
+
     private func layoutHandle() {
-        guard let handle = handleView, let host = view else { return }
-        let x = onRightEdge ? host.bounds.width - 4 - handle.bounds.width / 2 : 4 + handle.bounds.width / 2
-        handle.center = CGPoint(x: x, y: handleCenterY)
+        guard let host = view, host.bounds.width > 0 else { return }
+        let x = onRightEdge ? host.bounds.width - 4 - handleWidth / 2 : 4 + handleWidth / 2
+        handleView?.center = CGPoint(x: x, y: handleCenterY)
     }
 
     /// 手指落到画面上时自动收起，不再盖着内容
@@ -536,17 +566,15 @@ private final class MirrorOverlayController: UIViewController {
         return button
     }
 
-    /// 导航键：安卓三键的样子，纯图标、无文字，半透明深底，按下走 state layer
+    /// 导航键：纯图标、无文字、透明底，底色由外层面板统一承担
     private func makeNavButton(symbol: String) -> MirrorCapsuleButton {
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: symbol,
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
         config.baseForegroundColor = .white
         config.contentInsets = .zero
         let button = MirrorCapsuleButton(configuration: config)
-        button.backgroundColor = UIColor(white: 0.08, alpha: 0.42)
-        button.layer.cornerRadius = 12
-        button.clipsToBounds = true
+        button.backgroundColor = .clear
         return button
     }
 }
