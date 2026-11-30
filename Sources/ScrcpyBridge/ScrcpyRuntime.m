@@ -16,6 +16,9 @@
 #import "scrcpy-porting.h"
 #import "app/config.h"
 
+static AVLayerVideoGravity PTPreferredVideoGravity(void);
+static CGRect PTMirrorAvailableRect(void);
+
 typedef enum : NSUInteger {
     // 0: disable hardware decoding
     ScrcpyHardwareDecodingDisabled = 0,
@@ -234,11 +237,16 @@ static CGRect PTMirrorAvailableRect(void)
 /// 视频在可用区域内等比居中后真正占的矩形；Swift 侧用它把触摸换算成设备坐标
 CGRect ScrcpyVideoDisplayRect(void)
 {
-    // 画面画在哪、多大，以视频层自己的 frame 为准；它没挂上去时才回退到算出来的可用区
     CGRect avail = (gVideoLayer.superlayer != nil) ? gVideoLayer.frame : PTMirrorAvailableRect();
     if (CGRectIsEmpty(avail) || gVideoSize.width <= 0 || gVideoSize.height <= 0) {
-        return CGRectZero;
+        return avail;
     }
+    // 拉伸模式：画面就是整个可用区，映射直接返回它，没有第二套几何
+    AVLayerVideoGravity gravity = PTPreferredVideoGravity();
+    if (gravity == AVLayerVideoGravityResize) {
+        return avail;
+    }
+    // 等比模式：按 aspect-fit 算画面实际占的矩形，触摸按它归一化
     CGFloat scale = MIN(avail.size.width / gVideoSize.width, avail.size.height / gVideoSize.height);
     CGFloat w = gVideoSize.width * scale;
     CGFloat h = gVideoSize.height * scale;
@@ -291,6 +299,25 @@ void ScrcpyMoveDisplayLayerToWindow(UIWindow *window)
     });
 }
 
+/// 画面填满策略：比例接近就拉伸铺满（变形看不出来），
+/// 差太多则退回等比，避免明显变形。
+static AVLayerVideoGravity PTPreferredVideoGravity(void)
+{
+    if (gVideoSize.width <= 0 || gVideoSize.height <= 0) {
+        return AVLayerVideoGravityResize;
+    }
+    CGRect avail = (gVideoLayer.superlayer != nil) ? gVideoLayer.frame : PTMirrorAvailableRect();
+    if (CGRectIsEmpty(avail)) { return AVLayerVideoGravityResize; }
+
+    CGFloat videoAspect = gVideoSize.width / gVideoSize.height;
+    CGFloat screenAspect = avail.size.width / avail.size.height;
+    if (videoAspect <= 0 || screenAspect <= 0) { return AVLayerVideoGravityResize; }
+
+    // 横向/纵向拉伸比例取较大者，超过 15% 认为变形不可接受
+    CGFloat distort = MAX(videoAspect / screenAspect, screenAspect / videoAspect);
+    return distort <= 1.15 ? AVLayerVideoGravityResize : AVLayerVideoGravityResizeAspect;
+}
+
 AVSampleBufferDisplayLayer *GetSampleBufferDisplayLayer(void)
 {
     @autoreleasepool {
@@ -303,7 +330,7 @@ AVSampleBufferDisplayLayer *GetSampleBufferDisplayLayer(void)
             @autoreleasepool {
                 [displayLayer removeFromSuperlayer];
                 displayLayer = [AVSampleBufferDisplayLayer layer];
-                displayLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+                displayLayer.videoGravity = PTPreferredVideoGravity();
                 gVideoLayer = displayLayer;
                 
                 UIWindow *sdlWindow = [ScrcpyADBClient activeSDLWindow];
@@ -350,12 +377,13 @@ void RenderPixelBufferFrame(CVPixelBufferRef pixelBuffer) {
             return;
         }
 
-        // 首帧或分辨率变化时，按新的宽高重算 aspect-fit 的显示矩形
+        // 首帧或分辨率变化时重算显示矩形，并按新比例重新选择填满策略
         CGSize newVideoSize = CGSizeMake((CGFloat)frameWidth, (CGFloat)frameHeight);
         BOOL videoSizeChanged = !CGSizeEqualToSize(newVideoSize, gVideoSize);
         if (videoSizeChanged) {
             gVideoSize = newVideoSize;
             dispatch_async(dispatch_get_main_queue(), ^{
+                displayLayer.videoGravity = PTPreferredVideoGravity();
                 PTApplyLayerFrame(displayLayer);
             });
         }
