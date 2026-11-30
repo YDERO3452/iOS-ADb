@@ -412,7 +412,6 @@ private final class MirrorOverlayController: UIViewController {
     func setBarOpen(_ open: Bool, animated: Bool = true) {
         barOpen = open
         sideBarView?.isUserInteractionEnabled = open
-        handleView?.isUserInteractionEnabled = !open
         layoutSideBar()
         let changes = {
             self.applyBarVisibility(open)
@@ -430,6 +429,9 @@ private final class MirrorOverlayController: UIViewController {
         let offset: CGFloat = onRightEdge ? 52 : -52
         sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
         sideBarView?.alpha = open ? 1 : 0
+        // 展开时把手必须让位，否则会压在导航键上
+        handleView?.alpha = open ? 0 : 1
+        handleView?.isUserInteractionEnabled = !open
     }
 
     /// 侧栏始终对齐把手所在边和高度
@@ -455,10 +457,8 @@ private final class MirrorOverlayController: UIViewController {
         case .began, .changed:
             let half = host.bounds.width / 2
             onRightEdge = point.x >= half
-            handleCenterY = point.y
+            handleCenterY = clampY(point.y, 48)
             layoutHandle()
-            applyBarVisibility(barOpen)
-            layoutSideBar()
         case .ended, .cancelled:
             layoutHandle()
             layoutSideBar()
