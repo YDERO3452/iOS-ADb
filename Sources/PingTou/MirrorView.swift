@@ -49,6 +49,8 @@ final class MirrorSession: ObservableObject {
             Task { @MainActor in self?.update(status: raw, text: text) }
         }
 
+        ResetScrcpyOrientationTracking()
+
         // 远端横竖变化：底层按帧宽高判定后广播，这里把 iPhone 界面一起转过去
         orientationObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name("ScrcpyRemoteOrientationChangedNotification"),
@@ -184,6 +186,8 @@ final class MirrorSession: ObservableObject {
         observer = nil
         if let orientationObserver { NotificationCenter.default.removeObserver(orientationObserver) }
         orientationObserver = nil
+        // 不清掉上次的宽高，下次首帧会被当成「方向没变」而不发通知
+        ResetScrcpyOrientationTracking()
         restorePortrait()
         onExit?()
     }
