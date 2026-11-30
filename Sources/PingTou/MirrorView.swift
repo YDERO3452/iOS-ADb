@@ -21,6 +21,7 @@ final class MirrorSession: ObservableObject {
     /// 兼容触摸：直接走 ADB input tap/swipe，不依赖 scrcpy 控制流。
     /// 任一通道生效即可用，用户不必为「哪条链路坏了」反复出包试。
     private var compatTouch = false
+    private var screenOff = false
     private var gestureStart: CGPoint = .zero
     private var gestureStartTime: CFTimeInterval = 0
     private var arguments: [String: Any] = [:]
@@ -60,7 +61,7 @@ final class MirrorSession: ObservableObject {
             "hostReal": host,
             "port": String(adb.connectedPort),
             "adbOptions": [
-                "enableAudio": false,
+                "enableAudio": true,
                 "enableHardwareDecoding": true,
                 "enableClipboardSync": true,
                 "maxScreenSize": "1080",
@@ -201,6 +202,7 @@ final class MirrorSession: ObservableObject {
         controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         controller.loadViewIfNeeded()
         controller.onToggleCompat = { [weak self] in self?.toggleCompatTouch() }
+        controller.onPower = { [weak self] in self?.toggleScreenOff() }
         controller.passThrough.onGesture = { [weak self] phase, point in
             self?.handleGesture(phase: phase, point: point)
         }
@@ -208,6 +210,17 @@ final class MirrorSession: ObservableObject {
 
         overlayWindow = nil
         overlay = controller
+    }
+
+    /// 息屏控制：安卓关背光不睡眠，iPhone 上画面继续、触摸继续
+    func toggleScreenOff() {
+        screenOff.toggle()
+        let key = screenOff ? "26" : "223"   // 26=POWER 223=KEYCODE_WAKEUP
+        Task { [weak self] in
+            guard let adb = self?.adb else { return }
+            _ = try? await adb.client?.shell("input keyevent \(key)")
+            await MainActor.run { self?.overlay?.setScreenOff(self?.screenOff ?? false) }
+        }
     }
 
     private func toggleCompatTouch() {
@@ -318,11 +331,15 @@ private final class MirrorOverlayController: UIViewController {
     var onKey: ((Int) -> Void)?
     var onKeyboard: (() -> Void)?
     var onToggleCompat: (() -> Void)?
+    var onPower: (() -> Void)?
 
     private var compatButton: MirrorCapsuleButton?
+    private var powerButton: MirrorCapsuleButton?
     private var sideBarView: UIStackView?
     private var handleView: MirrorCapsuleButton?
     private var barOpen = false
+    private var onRightEdge = true
+    private var handleCenterY: CGFloat = 0
 
     private var passThroughView: MirrorPassThroughView!
     var passThrough: MirrorPassThroughView {
@@ -340,18 +357,31 @@ private final class MirrorOverlayController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        // 安卓原生导航键的样子：纯图标、无文字、贴右侧边缘竖排，平时淡隐
-        let close = makeNavButton(symbol: "xmark")
+        // 左上角退出键：关闭镜像，与安卓三键分开，语义不混
+        let close = makeCircleButton(symbol: "xmark")
+        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        view.addSubview(close)
+        close.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            close.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            close.widthAnchor.constraint(equalToConstant: 36),
+            close.heightAnchor.constraint(equalToConstant: 36),
+        ])
+
+        // 安卓原生导航键：纯图标、无文字、贴右侧边缘竖排，点把手才滑出
         let back = makeNavButton(symbol: "chevron.left")
         let home = makeNavButton(symbol: "circle")
         let recent = makeNavButton(symbol: "square")
+        let power = makeNavButton(symbol: "moon.zzz")
 
-        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         back.addAction(UIAction { [weak self] _ in self?.onKey?(4) }, for: .touchUpInside)
         home.addAction(UIAction { [weak self] _ in self?.onKey?(3) }, for: .touchUpInside)
         recent.addAction(UIAction { [weak self] _ in self?.onKey?(187) }, for: .touchUpInside)
+        power.addAction(UIAction { [weak self] _ in self?.onPower?() }, for: .touchUpInside)
+        powerButton = power
 
-        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent])
+        let sideBar = UIStackView(arrangedSubviews: [back, home, recent, power])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
         sideBar.spacing = 6
@@ -359,10 +389,8 @@ private final class MirrorOverlayController: UIViewController {
         view.addSubview(sideBar)
         sideBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            sideBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
-            sideBar.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             sideBar.widthAnchor.constraint(equalToConstant: 42),
-            sideBar.heightAnchor.constraint(equalToConstant: 186),
+            sideBar.heightAnchor.constraint(equalToConstant: 192),
         ])
 
         // 收起态只留一个贴边小把手，点它才把侧栏滑出来
@@ -370,9 +398,8 @@ private final class MirrorOverlayController: UIViewController {
         handle.addAction(UIAction { [weak self] _ in self?.setBarOpen(true) }, for: .touchUpInside)
         view.addSubview(handle)
         handle.translatesAutoresizingMaskIntoConstraints = false
+        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragHandle(_:))))
         NSLayoutConstraint.activate([
-            handle.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            handle.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             handle.widthAnchor.constraint(equalToConstant: 30),
             handle.heightAnchor.constraint(equalToConstant: 48),
         ])
@@ -384,16 +411,66 @@ private final class MirrorOverlayController: UIViewController {
     /// 侧栏展开状态：收起时整条平移出屏幕并淡掉，只露出把手
     func setBarOpen(_ open: Bool, animated: Bool = true) {
         barOpen = open
+        sideBarView?.isUserInteractionEnabled = open
+        handleView?.isUserInteractionEnabled = !open
+        layoutSideBar()
         let changes = {
-            self.sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: 52, y: 0)
-            self.sideBarView?.alpha = open ? 1 : 0
-            self.handleView?.alpha = open ? 0 : 1
+            self.applyBarVisibility(open)
+            self.layoutHandle()
         }
         if animated {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: changes)
         } else {
             changes()
         }
+    }
+
+    /// 收起时侧栏整条移出屏幕，方向跟当前所在边一致
+    private func applyBarVisibility(_ open: Bool) {
+        let offset: CGFloat = onRightEdge ? 52 : -52
+        sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
+        sideBarView?.alpha = open ? 1 : 0
+    }
+
+    /// 侧栏始终对齐把手所在边和高度
+    private func layoutSideBar() {
+        guard let bar = sideBarView, let host = view else { return }
+        let x = onRightEdge ? host.bounds.width - 5 - bar.bounds.width / 2 : 5 + bar.bounds.width / 2
+        bar.center = CGPoint(x: x, y: clampY(handleCenterY, bar.bounds.height))
+    }
+
+    private func clampY(_ y: CGFloat, _ height: CGFloat) -> CGFloat {
+        guard let host = view else { return y }
+        let top = host.safeAreaInsets.top + 8 + height / 2
+        let bottom = host.bounds.height - host.safeAreaInsets.bottom - 8 - height / 2
+        guard bottom > top else { return host.bounds.midY }
+        return min(max(y, top), bottom)
+    }
+
+    /// 拖动把手：可上下移动，越过中线自动换边；松手贴边
+    @objc private func dragHandle(_ pan: UIPanGestureRecognizer) {
+        guard let host = view else { return }
+        let point = pan.location(in: host)
+        switch pan.state {
+        case .began, .changed:
+            let half = host.bounds.width / 2
+            onRightEdge = point.x >= half
+            handleCenterY = point.y
+            layoutHandle()
+            applyBarVisibility(barOpen)
+            layoutSideBar()
+        case .ended, .cancelled:
+            layoutHandle()
+            layoutSideBar()
+        default: break
+        }
+    }
+
+    /// 把手贴当前边，垂直位置跟随拖动
+    private func layoutHandle() {
+        guard let handle = handleView, let host = view else { return }
+        let x = onRightEdge ? host.bounds.width - 4 - handle.bounds.width / 2 : 4 + handle.bounds.width / 2
+        handle.center = CGPoint(x: x, y: handleCenterY)
     }
 
     /// 手指落到画面上时自动收起，不再盖着内容
@@ -404,9 +481,18 @@ private final class MirrorOverlayController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if handleCenterY == 0, let host = view {
+            handleCenterY = host.bounds.midY
+        }
+        layoutHandle()
+        layoutSideBar()
         // 布局完成后才拿得到真实安全区，这里把视频层重新对齐一次，
         // 保证画面显示的位置和触摸换算用的矩形始终是同一个
         ScrcpyADBClient.syncVideoLayerFrame()
+    }
+
+    func setScreenOff(_ on: Bool) {
+        powerButton?.configuration?.baseForegroundColor = on ? .systemYellow : .white
     }
 
     func setCompat(_ on: Bool) {
