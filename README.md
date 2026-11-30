@@ -151,7 +151,7 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [scrcpy-mobile](https://github.com/wsvn53/scrcpy-mobile) | iOS 侧 scrcpy 移植 | MIT |
 | [scrcpy](https://github.com/Genymobile/scrcpy) | 镜像内核 | Apache-2.0 |
 | [SDL3](https://github.com/libsdl-org/SDL) | 窗口与事件 | zlib |
-| FFmpeg | 解码 | LGPL-2.1+（静态链接） |
+| FFmpeg | 解码 | LGPL-2.1+（静态链接，`scripts/` 下有重建脚本） |
 | [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | SSDP、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 

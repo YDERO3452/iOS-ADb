@@ -48,8 +48,23 @@ Each license text is kept in this repository next to this file.
 - Used for: mirror window, touch input and event delivery.
 
 ## FFmpeg
-- Source: https://github.com/FFmpeg/FFmpeg
-- License: LGPL 2.1 or later — see `LICENSE-FFmpeg.txt`
+- Version: n8.1.1 (libavcodec 62.28.101)
+- Source: https://ffmpeg.org/releases/ffmpeg-n8.1.1.tar.xz
+- License: LGPL-2.1-or-later — see `LICENSE-FFmpeg.txt`
 - Used for: H.264 stream parsing and hardware-accelerated decoding through
-  VideoToolbox. Built without GPL components; the upstream build patch for
-  VideoToolbox colour-space handling is retained.
+  VideoToolbox. Built without GPL or non-free components; the upstream build
+  patch for VideoToolbox colour-space handling is retained.
+
+静态链接说明：iOS App 把 `libavcodec.a`、`libavformat.a`、`libavutil.a`、
+`libavfilter.a`、`libswscale.a`、`libswresample.a`、`libavdevice.a` 直接链进主
+可执行文件，路径为 `Vendor/scrcpy-mobile/libs/iphoneos/arm64/`。按 LGPL-2.1 §6
+的要求，本项目提供重建该库所需的源码地址与构建脚本：
+
+- `scripts/rebuild-ffmpeg.sh`：下载 n8.1.1 源码，用 iOS arm64 工具链按
+  `--enable-lgpl --disable-gpl --disable-nonfree --enable-videotoolbox`
+  重新编译，产物直接替换到 Vendor 目录。
+- `scripts/extract-ffmpeg-objects.sh`：把静态库里已有的目标文件解包出来，
+  便于把修改后的版本重新链接进 App。
+
+使用者可以据此把 FFmpeg 替换成自己修改的版本并重新构建，这是 LGPL 对静态
+链接分发所要求的权利。
