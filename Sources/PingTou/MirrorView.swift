@@ -12,6 +12,7 @@ final class MirrorSession: ObservableObject {
 
     private let client = ScrcpyADBClient()
     private var observer: NSObjectProtocol?
+    private var orientationObserver: NSObjectProtocol?
     private var overlay: MirrorOverlayController?
     private weak var adb: AdbModel?
     private weak var previousWindow: UIWindow?
@@ -48,6 +49,15 @@ final class MirrorSession: ObservableObject {
             Task { @MainActor in self?.update(status: raw, text: text) }
         }
 
+        // 远端横竖变化：底层按帧宽高判定后广播，这里把 iPhone 界面一起转过去
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("ScrcpyRemoteOrientationChangedNotification"),
+            object: nil, queue: .main
+        ) { [weak self] notice in
+            let landscape = (notice.userInfo?["isLandscape"] as? NSNumber)?.boolValue ?? false
+            Task { @MainActor in self?.applyOrientation(landscape: landscape) }
+        }
+
         do {
             try adb.prepareMirrorIdentity()
         } catch {
@@ -64,7 +74,7 @@ final class MirrorSession: ObservableObject {
                 "enableAudio": true,
                 "enableHardwareDecoding": true,
                 "enableClipboardSync": true,
-                "followRemoteOrientation": false,
+                "followRemoteOrientation": true,
             ].merging(MirrorQualitySettings.shared.scrcpyOptions) { _, new in new },
         ]
         self.arguments = arguments
@@ -172,7 +182,32 @@ final class MirrorSession: ObservableObject {
         previousWindow?.makeKeyAndVisible()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        if let orientationObserver { NotificationCenter.default.removeObserver(orientationObserver) }
+        orientationObserver = nil
+        restorePortrait()
         onExit?()
+    }
+
+    /// 远端横屏就把界面转横，竖屏转回竖屏；画面铺满后重新对齐视频层
+    private func applyOrientation(landscape: Bool) {
+        let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+        OrientationStore.shared.set(mask)
+        guard let scene = mirrorWindow?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+        else { return }
+        scene.applyOrientationMask(mask)
+        // 旋转动画结束后视频层 frame 才稳定，再同步一次触摸与显示
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            ScrcpyADBClient.syncVideoLayerFrame()
+        }
+    }
+
+    private func restorePortrait() {
+        OrientationStore.shared.set(.portrait)
+        guard let scene = mirrorWindow?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+        else { return }
+        scene.applyOrientationMask(.portrait)
     }
 
     private func showOverlay() {

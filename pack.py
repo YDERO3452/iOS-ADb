@@ -12,7 +12,7 @@ OUT = os.path.join(ROOT, "PingTou-unsigned.ipa")
 TMP = "/tmp/pingtou_pack"
 
 # 营销版本号随功能大改手动升；构建号每次打包自动 +1
-MARKETING_VERSION = "5.0.54"
+MARKETING_VERSION = "5.0.55"
 BUILD_FILE = os.path.join(ROOT, ".build-number")
 
 def next_build() -> str:
@@ -71,7 +71,11 @@ info["NSPhotoLibraryUsageDescription"] = "把截图和录屏存进相册"
 # 让 App 的 Documents 出现在「文件」App 里，截图/录屏不用再靠分享面板才能拿到
 info["UIFileSharingEnabled"] = True
 info["LSSupportsOpeningDocumentsInPlace"] = True
-info["UISupportedInterfaceOrientations"] = ["UIInterfaceOrientationPortrait"]
+info["UISupportedInterfaceOrientations"] = [
+    "UIInterfaceOrientationPortrait",
+    "UIInterfaceOrientationLandscapeLeft",
+    "UIInterfaceOrientationLandscapeRight",
+]
 info["CFBundleIcons"] = {
     "CFBundlePrimaryIcon": {
         "CFBundleIconFiles": ["AppIcon60x60"],
