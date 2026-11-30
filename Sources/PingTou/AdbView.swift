@@ -71,6 +71,12 @@ final class AdbModel: ObservableObject {
     @Published var downloadResult: URL?
     @Published var showDownloadShare = false
 
+    // 预览状态
+    @Published var previewTarget: FilePreviewTarget?
+    @Published var previewBusyName: String?
+    @Published var previewPercent: Double = 0
+    @Published var previewTempURL: URL?
+
     // MARK: - 扩展状态（触控 / 状态 / 进程 / 详情 / 批量 / 筛选 / 历史）
 
     @Published var devicePixelSize: CGSize = .zero
@@ -398,7 +404,7 @@ final class AdbModel: ObservableObject {
         downloadingName = entry.name
         defer { downloadingName = nil }
         let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(entry.name)
+            .appendingPathComponent("album-\(UUID().uuidString)-\(entry.name)")
         try? FileManager.default.removeItem(at: tmp)
         do {
             try await client.pullFile(remotePath: entry.fullPath, to: tmp) { [weak self] p in
@@ -928,6 +934,9 @@ struct AdbView: View {
             }
             .sheet(isPresented: $showAbout) { AboutView(adb: adb) }
             .sheet(isPresented: $showMirrorQuality) { MirrorQualitySheet() }
+            .fullScreenCover(item: $adb.previewTarget) { target in
+                FilePreviewScreen(adb: adb, target: target)
+            }
             .sheet(isPresented: $adb.showDownloadShare) {
                 // 下载完成后直接给出口：存到「文件」、存相册、发送到别处
                 if let url = adb.downloadResult {
@@ -1653,7 +1662,7 @@ struct AdbView: View {
                                 if entry.isDirectory {
                                     Task { await adb.browse(path: entry.fullPath) }
                                 } else {
-                                    Task { await adb.downloadFile(entry) }
+                                    Task { await adb.preview(entry) }
                                 }
                             } label: {
                                 HStack(spacing: 10) {
@@ -1670,9 +1679,15 @@ struct AdbView: View {
                                     }
                                     Spacer()
                                     if !entry.isDirectory {
-                                        Text(sizeText(entry.size))
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        if adb.previewBusyName == entry.name {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .tint(Color.md3Primary)
+                                        } else {
+                                            Text(sizeText(entry.size))
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        }
                                     }
                                 }
                                 .padding(.leading, 14)
@@ -1699,7 +1714,7 @@ struct AdbView: View {
                                     .frame(width: 34, height: 36)
                                 }
                                 .buttonStyle(PressScaleStyle())
-                                .disabled(adb.downloadingName != nil)
+                                .disabled(adb.downloadingName != nil || adb.previewBusyName != nil)
                             }
 
                             Button {

@@ -1,0 +1,501 @@
+import SwiftUI
+import UIKit
+import AVKit
+import QuickLook
+import Photos
+
+// MARK: - 可预览的文件类型
+
+enum FilePreviewKind {
+    case image
+    case video
+    case document
+    case unsupported
+
+    static let imageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tiff", "tif"
+    ]
+    static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "3gp", "mkv", "webm"
+    ]
+    static let documentExtensions: Set<String> = [
+        "txt", "log", "md", "json", "xml", "csv", "html", "htm", "rtf",
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "zip", "apk", "epub", "plist", "ini", "conf", "sh", "py", "js", "css",
+        "mp3", "wav", "m4a", "aac", "flac", "ogg", "amr"
+    ]
+
+    static func of(_ name: String) -> FilePreviewKind {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if imageExtensions.contains(ext) { return .image }
+        if videoExtensions.contains(ext) { return .video }
+        if documentExtensions.contains(ext) { return .document }
+        return .unsupported
+    }
+}
+
+// MARK: - 预览目标
+
+struct FilePreviewTarget: Identifiable {
+    let id = UUID()
+    let entry: FileEntry
+    let kind: FilePreviewKind
+    var image: UIImage?
+    var localURL: URL?
+}
+
+// MARK: - AdbModel 预览入口
+
+extension AdbModel {
+    /// 上限：超过这个体积的图片不整文件载入内存，避免解码时被打爆
+    private static var imagePreviewLimit: UInt64 { 60_000_000 }
+
+    /// 点文件行调这个：图片直接看，视频给信息卡，其余交给 QuickLook
+    func preview(_ entry: FileEntry) async {
+        guard entry.isDirectory == false else { return }
+        guard previewBusyName == nil else {
+            append("正在打开上一个文件，稍等")
+            return
+        }
+        guard let client else {
+            append("先连接一台设备")
+            return
+        }
+        previewPercent = 0
+        let kind = FilePreviewKind.of(entry.name)
+
+        switch kind {
+        case .image:
+            guard entry.size <= Self.imagePreviewLimit else {
+                previewBusyName = nil
+                append("图片太大（\(sizeText(entry.size))），用右侧下载再打开")
+                return
+            }
+            previewBusyName = entry.name
+            defer { previewBusyName = nil }
+            if let image = await loadPreviewImage(entry: entry, client: client) {
+                previewTarget = FilePreviewTarget(entry: entry, kind: .image, image: image, localURL: nil)
+            } else {
+                append("这张图读不出来，可能已经损坏")
+            }
+
+        case .video:
+            // 视频不预下载：ADB 只能顺序全量传，等文件落地再交给 AVPlayer
+            previewTarget = FilePreviewTarget(entry: entry, kind: .video, image: nil, localURL: nil)
+
+        case .document:
+            previewBusyName = entry.name
+            defer { previewBusyName = nil }
+            if let url = await downloadToTemp(entry: entry, client: client) {
+                previewTarget = FilePreviewTarget(entry: entry, kind: .document, image: nil, localURL: url)
+            } else {
+                append("打开失败，文件可能读不下来")
+            }
+
+        case .unsupported:
+            append("这个格式没法预览，用右侧按钮下载到「文件」")
+        }
+    }
+
+    /// 图片走内存通道；失败再退回流式写盘，避免超大 JPEG 解码前的 Data 膨胀
+    private func loadPreviewImage(entry: FileEntry, client: ADBClient) async -> UIImage? {
+        if entry.size > 0, entry.size <= 12_000_000,
+           let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: Int(entry.size) + 1024),
+           let image = UIImage(data: data) {
+            return image
+        }
+        guard let url = await downloadToTemp(entry: entry, client: client) else { return nil }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func downloadToTemp(entry: FileEntry, client: ADBClient) async -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(entry.name)
+        try? FileManager.default.removeItem(at: url)
+        do {
+            try await client.pullFile(remotePath: entry.fullPath, to: url) { [weak self] p in
+                guard let total = p.totalUnits, total > 0 else { return }
+                let ratio = Double(p.completedUnits) / Double(total)
+                await MainActor.run { self?.previewPercent = min(max(ratio, 0), 1) }
+            }
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+    }
+}
+
+// MARK: - 全屏预览
+
+struct FilePreviewScreen: View {
+    @ObservedObject var adb: AdbModel
+    let target: FilePreviewTarget
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var player: AVPlayer?
+    @State private var preparing = false
+    @State private var downloadTask: Task<Void, Never>?
+    @State private var percent: Double = 0
+    @State private var notice: String?
+    @State private var screenOff = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            switch target.kind {
+            case .image:
+                if let image = target.image {
+                    ZoomableImageView(image: image)
+                        .ignoresSafeArea()
+                }
+            case .video:
+                if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea()
+                        .onAppear {
+                            player.play()
+                            screenOff = true
+                            UIApplication.shared.isIdleTimerDisabled = true
+                        }
+                } else {
+                    videoIntro
+                }
+            case .document:
+                if let url = target.localURL {
+                    QuickLookView(url: url)
+                        .ignoresSafeArea()
+                }
+            case .unsupported:
+                EmptyView()
+            }
+
+            VStack {
+                if target.kind != .document || target.localURL == nil {
+                    topBar
+                }
+                Spacer()
+                if target.kind == .image {
+                    bottomBar
+                }
+            }
+
+            if let notice {
+                VStack {
+                    Spacer()
+                    Text(notice)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.md3OnSurface)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Color.md3ContainerHigh))
+                        .padding(.bottom, 84)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .statusBarHidden(true)
+        .onDisappear {
+            player?.pause()
+            player = nil
+            if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
+            if let url = target.localURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    // MARK: 顶栏
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Text(target.entry.name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button {
+                close()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.md3OnSurface)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.md3ContainerHigh))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    // MARK: 图片底栏
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                saveCurrentToAlbum()
+            } label: {
+                Label("存到相册", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.md3OnPrimary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(Capsule().fill(Color.md3Primary))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, 20)
+    }
+
+    // MARK: 视频信息卡
+
+    private var videoIntro: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "play.rectangle")
+                .font(.system(size: 44, weight: .regular))
+                .foregroundStyle(Color.md3Primary)
+
+            VStack(spacing: 6) {
+                Text(target.entry.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Text("\(sizeText(target.entry.size)) · \(extText(target.entry.name))")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(target.entry.fullPath)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 32)
+            }
+
+            if preparing {
+                VStack(spacing: 10) {
+                    ProgressView(value: percent)
+                        .progressViewStyle(.linear)
+                        .tint(Color.md3Primary)
+                        .frame(width: 220)
+                    Text("正在拷到 iPhone \(Int(percent * 100))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            } else {
+                Button {
+                    guard downloadTask == nil else { return }
+                    downloadTask = Task { await prepareVideo() }
+                } label: {
+                    Label("下载并播放", systemImage: "arrow.down.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.md3OnPrimary)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Color.md3Primary))
+                }
+                .buttonStyle(.plain)
+
+                Text("ADB 只能整份顺序传，下载完才开始播")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+
+        }
+    }
+
+    // MARK: 动作
+
+    private func prepareVideo() async {
+        guard !preparing else { return }
+        guard let client = adb.client else {
+            notice = "连接已经断了"
+            return
+        }
+        preparing = true
+        percent = 0
+        notice = nil
+        adb.previewTempURL = nil
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(target.entry.name)
+        try? FileManager.default.removeItem(at: url)
+
+        do {
+            try await client.pullFile(remotePath: target.entry.fullPath, to: url) { p in
+                guard let total = p.totalUnits, total > 0 else { return }
+                let ratio = Double(p.completedUnits) / Double(total)
+                await MainActor.run { self.percent = min(max(ratio, 0), 1) }
+            }
+            player = AVPlayer(url: url)
+            adb.previewTempURL = url
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: url)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            notice = "下载失败：\(error.localizedDescription)"
+        }
+        preparing = false
+        downloadTask = nil
+    }
+
+    private func saveCurrentToAlbum() {
+        var url: URL?
+        if let local = target.localURL {
+            url = local
+        } else if let temp = adb.previewTempURL {
+            url = temp
+        } else if let image = target.image {
+            Task {
+                do {
+                    try await PhotoSaver.saveImage(image)
+                    notice = "已存进相册"
+                    adb.append("已存进相册")
+                } catch {
+                    notice = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let url else { return }
+        Task {
+            do {
+                try await PhotoSaver.saveVideo(url)
+                notice = "已存进相册"
+                adb.append("已存进相册")
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func close() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        player?.pause()
+        player = nil
+        if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
+        if let temp = adb.previewTempURL {
+            try? FileManager.default.removeItem(at: temp)
+            adb.previewTempURL = nil
+        }
+        if let url = target.localURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        dismiss()
+    }
+}
+
+// MARK: - 可缩放图片
+
+struct ZoomableImageView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 4
+        scroll.bouncesZoom = true
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.backgroundColor = .clear
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.frame = scroll.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scroll.addSubview(imageView)
+        context.coordinator.imageView = imageView
+        context.coordinator.scrollView = scroll
+
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        if context.coordinator.imageView?.image !== image {
+            context.coordinator.imageView?.image = image
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scroll = scrollView else { return }
+            if scroll.zoomScale > scroll.minimumZoomScale {
+                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+                return
+            }
+            let point = gesture.location(in: imageView)
+            let size = CGSize(width: scroll.bounds.width / 2.5, height: scroll.bounds.height / 2.5)
+            let rect = CGRect(
+                x: point.x - size.width / 2,
+                y: point.y - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+            scroll.zoom(to: rect, animated: true)
+        }
+    }
+}
+
+// MARK: - QuickLook
+
+struct QuickLookView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+
+// MARK: - 小工具
+
+private func sizeText(_ bytes: UInt64) -> String {
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    return formatter.string(fromByteCount: Int64(bytes))
+}
+
+private func extText(_ name: String) -> String {
+    let ext = (name as NSString).pathExtension.uppercased()
+    return ext.isEmpty ? "文件" : ext
+}
