@@ -186,6 +186,15 @@ extern void ScrcpySyncVideoLayerFrame(void);
     ScrcpySyncVideoLayerFrame();
 }
 
+/// iPhone → 安卓：通知 scrcpy 本机剪贴板变了，它会读取并下发 SET_CLIPBOARD
++ (void)pushClipboardToDevice {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_CLIPBOARD_UPDATE;
+    BOOL posted = SDL_PushEvent(&event) > 0;
+    NSLog(@"📋 [ScrcpyADBClient] Clipboard update posted: %@", posted ? @"yes" : @"no");
+}
+
 + (void)attachVideoToSDLWindow:(UIWindow *)window {
     ScrcpyMoveDisplayLayerToWindow(window);
 }

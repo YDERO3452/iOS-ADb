@@ -200,6 +200,10 @@ final class MirrorSession: ObservableObject {
         controller.loadViewIfNeeded()
         controller.onToggleCompat = { [weak self] in self?.toggleCompatTouch() }
         controller.onPower = { [weak self] in self?.toggleScreenOff() }
+        controller.onClipboard = {
+            // 手动兜底：iOS 从其它 App 复制时系统通知有时不触发
+            ScrcpyADBClient.pushClipboardToDevice()
+        }
         controller.passThrough.onGesture = { [weak self] phase, point in
             self?.handleGesture(phase: phase, point: point)
         }
@@ -329,6 +333,7 @@ private final class MirrorOverlayController: UIViewController {
     var onKeyboard: (() -> Void)?
     var onToggleCompat: (() -> Void)?
     var onPower: (() -> Void)?
+    var onClipboard: (() -> Void)?
 
     private var compatButton: MirrorCapsuleButton?
     private var powerButton: MirrorCapsuleButton?
@@ -371,14 +376,16 @@ private final class MirrorOverlayController: UIViewController {
         let home = makeNavButton(symbol: "circle")
         let recent = makeNavButton(symbol: "square")
         let power = makeNavButton(symbol: "moon.zzz")
+        let clipboard = makeNavButton(symbol: "doc.on.clipboard")
 
         back.addAction(UIAction { [weak self] _ in self?.onKey?(4) }, for: .touchUpInside)
         home.addAction(UIAction { [weak self] _ in self?.onKey?(3) }, for: .touchUpInside)
         recent.addAction(UIAction { [weak self] _ in self?.onKey?(187) }, for: .touchUpInside)
         power.addAction(UIAction { [weak self] _ in self?.onPower?() }, for: .touchUpInside)
         powerButton = power
+        clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
 
-        let sideBar = UIStackView(arrangedSubviews: [back, home, recent, power])
+        let sideBar = UIStackView(arrangedSubviews: [back, home, recent, power, clipboard])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
         sideBar.spacing = 6
@@ -387,7 +394,7 @@ private final class MirrorOverlayController: UIViewController {
         sideBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             sideBar.widthAnchor.constraint(equalToConstant: 42),
-            sideBar.heightAnchor.constraint(equalToConstant: 192),
+            sideBar.heightAnchor.constraint(equalToConstant: 240),
         ])
 
         // 收起态只留一个贴边小把手，点它才把侧栏滑出来

@@ -44,6 +44,9 @@ void ScrcpySendKeycodeEvent(SDL_Scancode scancode, SDL_Keycode keycode, SDL_Keym
 + (void)injectTouchAction:(NSInteger)action fingerID:(int64_t)fingerID x:(float)x y:(float)y pressure:(float)pressure;
 + (CGRect)videoDisplayRect;
 + (void)syncVideoLayerFrame;
+
+/// 把 iOS 剪贴板当前内容推给安卓设备（iPhone → 安卓方向）
++ (void)pushClipboardToDevice;
 + (void)attachVideoToSDLWindow:(nullable UIWindow *)window;
 - (void)sendNavigationKey:(NSInteger)androidKeyCode;
 @end
