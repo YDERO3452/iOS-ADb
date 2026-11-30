@@ -67,6 +67,7 @@ final class AdbModel: ObservableObject {
 
     // 文件下载状态：文件名、进度、完成后待分享的本地地址
     @Published var downloadingName: String?
+    @Published var downloadTask: Task<Void, Never>?
     @Published var downloadPercent: Double = 0
     @Published var downloadResult: URL?
     @Published var showDownloadShare = false
@@ -374,15 +375,28 @@ final class AdbModel: ObservableObject {
         }
     }
 
+    /// 行内下载按钮入口，重复点击会被挡住，进度条旁有取消
+    func startDownload(_ entry: FileEntry) {
+        guard downloadTask == nil else { return }
+        downloadTask = Task {
+            await downloadFile(entry)
+            downloadTask = nil
+        }
+    }
+
+    func cancelDownload() {
+        downloadTask?.cancel()
+    }
+
     func downloadFile(_ entry: FileEntry) async {
         guard let client else { append("先连接一台设备"); return }
         downloadingName = entry.name
         downloadPercent = entry.size > 0 ? 0 : 1
         defer { downloadingName = nil }
 
+        let dir = AppDirs.documents
+        let dest = uniqueDestination(dir: dir, name: entry.name)
         do {
-            let dir = AppDirs.documents
-            let dest = uniqueDestination(dir: dir, name: entry.name)
             // 流式写盘，按字节回报进度；超过 64MB 的大文件也能下
             try await client.pullFile(remotePath: entry.fullPath, to: dest) { [weak self] p in
                 guard let total = p.totalUnits, total > 0 else { return }
@@ -393,7 +407,11 @@ final class AdbModel: ObservableObject {
             downloadResult = dest
             showDownloadShare = true
             append("已下载 \(entry.name)")
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: dest)
+            append("已取消下载 \(entry.name)")
         } catch {
+            try? FileManager.default.removeItem(at: dest)
             append("下载失败：\(error.localizedDescription)")
         }
     }
@@ -815,7 +833,7 @@ struct AdbView: View {
             let isMedia = ["jpg", "jpeg", "png", "heic", "webp", "gif",
                            "mp4", "mov", "m4v", "3gp", "mkv"].contains(ext)
             items.append(MDDialogAction(title: "下载到「文件」") {
-                if let target = fileMenuTarget { Task { await adb.downloadFile(target) } }
+                if let target = fileMenuTarget { adb.startDownload(target) }
                 fileMenuTarget = nil
             })
             if isMedia {
@@ -1621,6 +1639,31 @@ struct AdbView: View {
                 .truncationMode(.head)
                 .padding(.leading, 4)
 
+            if let name = adb.downloadingName {
+                HStack(spacing: 10) {
+                    ProgressView(value: adb.downloadPercent)
+                        .tint(Color.md3Primary)
+                        .frame(maxWidth: .infinity)
+                    Text("\(name) \(Int(adb.downloadPercent * 100))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                    Button {
+                        adb.cancelDownload()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.md3Error)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.md3ContainerHigh))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
+            }
+
             HStack(spacing: 8) {
                 MDSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
                 Button { showSortMenu = true } label: {
@@ -1698,7 +1741,7 @@ struct AdbView: View {
 
                             if !entry.isDirectory {
                                 Button {
-                                    Task { await adb.downloadFile(entry) }
+                                    adb.startDownload(entry)
                                 } label: {
                                     Group {
                                         if adb.downloadingName == entry.name {

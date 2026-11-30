@@ -62,6 +62,12 @@ extension AdbModel {
             return
         }
         previewPercent = 0
+        let ext = (entry.name as NSString).pathExtension.lowercased()
+        if ["apk", "apks", "xapk", "aab"].contains(ext) {
+            notice = AppNotice(title: "安装包",
+                               message: "\(entry.name) 是安装包，去「应用」页用它安装")
+            return
+        }
         let kind = FilePreviewKind.of(entry.name)
 
         switch kind {
@@ -319,6 +325,16 @@ struct FilePreviewScreen: View {
             notice = "连接已经断了"
             return
         }
+        let needBytes = Int64(target.entry.size)
+        if needBytes > 0,
+           let values = try? FileManager.default.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let free = values.volumeAvailableCapacityForImportantUsage,
+           free > 0, free < needBytes + 200_000_000 {
+            notice = "空间不够：视频 \(sizeText(target.entry.size))，iPhone 只剩 \(sizeText(UInt64(max(free, 0))))"
+            return
+        }
+
         preparing = true
         percent = 0
         notice = nil

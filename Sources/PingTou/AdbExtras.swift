@@ -413,12 +413,29 @@ extension AdbModel {
 
         if let df = try? await client.shell("df -h /data") {
             for line in df.split(separator: "\n", omittingEmptySubsequences: true) {
-                let cols = line.split(separator: " ", omittingEmptySubsequences: true)
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
                 if cols.count >= 6, cols[0] != "Filesystem" {
                     rows.append(StatusRow(label: "存储",
                                           value: "可用 \(cols[3]) · 已用 \(cols[2]) · 共 \(cols[1])"))
                     break
                 }
+            }
+        }
+
+        // 有的 ROM 的 df 用 tab 或折行输出，-h 那趟取不到时用 1K 块自己换算
+        if !rows.contains(where: { $0.label == "存储" }), let df = try? await client.shell("df /data") {
+            for line in df.split(separator: "\n", omittingEmptySubsequences: true) {
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard cols.count >= 6, cols[0] != "Filesystem",
+                      let totalKB = Double(cols[1]),
+                      let usedKB = Double(cols[2]),
+                      let availKB = Double(cols[3]),
+                      totalKB > 0
+                else { continue }
+                let gb = { (kb: Double) in String(format: "%.0fG", kb / 1024 / 1024) }
+                rows.append(StatusRow(label: "存储",
+                                      value: "可用 \(gb(availKB)) · 已用 \(gb(usedKB)) · 共 \(gb(totalKB))"))
+                break
             }
         }
 
