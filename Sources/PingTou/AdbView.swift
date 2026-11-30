@@ -77,6 +77,12 @@ final class AdbModel: ObservableObject {
     @Published var previewBusyName: String?
     @Published var previewPercent: Double = 0
     @Published var previewTempURL: URL?
+    @Published var previewTask: Task<Void, Never>?
+
+    // 上传状态
+    @Published var uploadingName: String?
+    @Published var uploadPercent: Double = 0
+    @Published var uploadTask: Task<Void, Never>?
 
     // MARK: - 扩展状态（触控 / 状态 / 进程 / 详情 / 批量 / 筛选 / 历史）
 
@@ -388,6 +394,35 @@ final class AdbModel: ObservableObject {
         downloadTask?.cancel()
     }
 
+    /// 进度回调只改这两个字段，闭包不再直接碰 self
+    func applyDownloadProgress(_ ratio: Double) {
+        downloadPercent = min(max(ratio, 0), 1)
+    }
+
+    func applyPreviewProgress(_ ratio: Double) {
+        previewPercent = min(max(ratio, 0), 1)
+    }
+
+    func applyUploadProgress(_ ratio: Double) {
+        uploadPercent = min(max(ratio, 0), 1)
+    }
+
+    func startUpload(_ url: URL, folder: Bool = false) {
+        guard uploadTask == nil else { return }
+        uploadTask = Task {
+            if folder {
+                await uploadFolder(localURL: url)
+            } else {
+                await uploadFile(localURL: url)
+            }
+            uploadTask = nil
+        }
+    }
+
+    func cancelUpload() {
+        uploadTask?.cancel()
+    }
+
     func downloadFile(_ entry: FileEntry) async {
         guard let client else { append("先连接一台设备"); return }
         downloadingName = entry.name
@@ -398,10 +433,10 @@ final class AdbModel: ObservableObject {
         let dest = uniqueDestination(dir: dir, name: entry.name)
         do {
             // 流式写盘，按字节回报进度；超过 64MB 的大文件也能下
-            try await client.pullFile(remotePath: entry.fullPath, to: dest) { [weak self] p in
+            let model = self
+            try await client.pullFile(remotePath: entry.fullPath, to: dest) { p in
                 guard let total = p.totalUnits, total > 0 else { return }
-                let ratio = Double(p.completedUnits) / Double(total)
-                await MainActor.run { self?.downloadPercent = min(max(ratio, 0), 1) }
+                await model.applyDownloadProgress(Double(p.completedUnits) / Double(total))
             }
             downloadPercent = 1
             downloadResult = dest
@@ -425,10 +460,10 @@ final class AdbModel: ObservableObject {
             .appendingPathComponent("album-\(UUID().uuidString)-\(entry.name)")
         try? FileManager.default.removeItem(at: tmp)
         do {
-            try await client.pullFile(remotePath: entry.fullPath, to: tmp) { [weak self] p in
+            let model = self
+            try await client.pullFile(remotePath: entry.fullPath, to: tmp) { p in
                 guard let total = p.totalUnits, total > 0 else { return }
-                let ratio = Double(p.completedUnits) / Double(total)
-                await MainActor.run { self?.downloadPercent = min(max(ratio, 0), 1) }
+                await model.applyDownloadProgress(Double(p.completedUnits) / Double(total))
             }
             try await saveDownloadToAlbum(tmp)
         } catch {
@@ -478,13 +513,25 @@ final class AdbModel: ObservableObject {
         defer { busy = false }
         let accessing = localURL.startAccessingSecurityScopedResource()
         defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
+        uploadingName = localURL.lastPathComponent
+        uploadPercent = 0
+        defer { uploadingName = nil }
+        let remote = joined(currentPath, localURL.lastPathComponent)
         do {
-            let remote = joined(currentPath, localURL.lastPathComponent)
             append("正在上传 \(localURL.lastPathComponent) …")
-            try await client.pushFile(from: localURL, to: remote)
+            let model = self
+            try await client.pushFile(from: localURL, to: remote) { p in
+                guard let total = p.totalUnits, total > 0 else { return }
+                await model.applyUploadProgress(Double(p.completedUnits) / Double(total))
+            }
             append("已上传到 \(remote)")
             await browse(path: currentPath)
+        } catch is CancellationError {
+            // 半截文件留在设备上会被当成完整文件，删掉
+            _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+            append("已取消上传 \(localURL.lastPathComponent)")
         } catch {
+            _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
             append("上传失败：\(error.localizedDescription)")
         }
     }
@@ -497,10 +544,12 @@ final class AdbModel: ObservableObject {
         defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
         let remoteBase = joined(currentPath, localURL.lastPathComponent)
+        uploadingName = localURL.lastPathComponent
+        defer { uploadingName = nil }
+        var count = 0
         do {
             _ = try await client.shell("mkdir -p \(adbShellQuote(remoteBase))")
             let enumerator = fm.enumerator(at: localURL, includingPropertiesForKeys: [.isDirectoryKey])
-            var count = 0
             while let item = enumerator?.nextObject() as? URL {
                 let basePath = localURL.path
                 let rel: String
@@ -514,12 +563,20 @@ final class AdbModel: ObservableObject {
                 if values.isDirectory == true {
                     _ = try await client.shell("mkdir -p \(adbShellQuote(remote))")
                 } else {
-                    try await client.pushFile(from: item, to: remote)
+                    uploadingName = item.lastPathComponent
+                    uploadPercent = 0
+                    let model = self
+                    try await client.pushFile(from: item, to: remote) { p in
+                        guard let total = p.totalUnits, total > 0 else { return }
+                        await model.applyUploadProgress(Double(p.completedUnits) / Double(total))
+                    }
                     count += 1
                 }
             }
             append("文件夹上传完成，共 \(count) 个文件 → \(remoteBase)")
             await browse(path: currentPath)
+        } catch is CancellationError {
+            append("已取消文件夹上传，已传 \(count) 个")
         } catch {
             append("文件夹上传失败：\(error.localizedDescription)")
         }
@@ -1006,8 +1063,8 @@ struct AdbView: View {
                                 adb.installName = nil
                                 adb.installTask = nil
                             }
-                        case .uploadFile: await adb.uploadFile(localURL: url)
-                        case .uploadFolder: await adb.uploadFolder(localURL: url)
+                        case .uploadFile: adb.startUpload(url)
+                        case .uploadFolder: adb.startUpload(url, folder: true)
                         case .none: break
                         }
                     }
@@ -1300,6 +1357,57 @@ struct AdbView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
+            }
+
+            if let name = adb.uploadingName {
+                HStack(spacing: 10) {
+                    ProgressView(value: adb.uploadPercent)
+                        .tint(Color.md3Primary)
+                        .frame(maxWidth: .infinity)
+                    Text("传 \(name) \(Int(adb.uploadPercent * 100))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                    Button {
+                        adb.cancelUpload()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.md3Error)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.md3ContainerHigh))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
+            }
+
+            if let name = adb.previewBusyName {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Color.md3Primary)
+                    Text("正在打开 \(name)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        adb.cancelPreview()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.md3Error)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.md3ContainerHigh))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
             }
 
             let rows = mergedRows

@@ -42,6 +42,9 @@ struct FilePreviewTarget: Identifiable {
     let kind: FilePreviewKind
     var image: UIImage?
     var localURL: URL?
+    /// 同目录可预览的图片，图片模式下用来前后翻
+    var siblings: [FileEntry] = []
+    var index: Int = 0
 }
 
 // MARK: - AdbModel 预览入口
@@ -49,6 +52,18 @@ struct FilePreviewTarget: Identifiable {
 extension AdbModel {
     /// 上限：超过这个体积的图片不整文件载入内存，避免解码时被打爆
     private static var imagePreviewLimit: UInt64 { 60_000_000 }
+
+    func startPreview(_ entry: FileEntry) {
+        guard previewTask == nil else { return }
+        previewTask = Task {
+            await preview(entry)
+            previewTask = nil
+        }
+    }
+
+    func cancelPreview() {
+        previewTask?.cancel()
+    }
 
     /// 点文件行调这个：图片直接看，视频给信息卡，其余交给 QuickLook
     func preview(_ entry: FileEntry) async {
@@ -80,8 +95,13 @@ extension AdbModel {
             previewBusyName = entry.name
             defer { previewBusyName = nil }
             if let image = await loadPreviewImage(entry: entry, client: client) {
-                previewTarget = FilePreviewTarget(entry: entry, kind: .image, image: image, localURL: nil)
-            } else {
+                let images = files.filter {
+                    FilePreviewKind.of($0.name) == .image && $0.size <= Self.imagePreviewLimit
+                }
+                let index = images.firstIndex(of: entry) ?? 0
+                previewTarget = FilePreviewTarget(entry: entry, kind: .image, image: image,
+                                                  localURL: nil, siblings: images, index: index)
+            } else if !Task.isCancelled {
                 append("这张图读不出来，可能已经损坏")
             }
 
@@ -94,13 +114,19 @@ extension AdbModel {
             defer { previewBusyName = nil }
             if let url = await downloadToTemp(entry: entry, client: client) {
                 previewTarget = FilePreviewTarget(entry: entry, kind: .document, image: nil, localURL: url)
-            } else {
+            } else if !Task.isCancelled {
                 append("打开失败，文件可能读不下来")
             }
 
         case .unsupported:
             append("这个格式没法预览，用右侧按钮下载到「文件」")
         }
+    }
+
+    /// 翻页时按需拉下一张
+    func loadPreviewImage(_ entry: FileEntry) async -> UIImage? {
+        guard let client else { return nil }
+        return await loadPreviewImage(entry: entry, client: client)
     }
 
     /// 图片走内存通道；失败再退回流式写盘，避免超大 JPEG 解码前的 Data 膨胀
@@ -122,10 +148,10 @@ extension AdbModel {
         let url = dir.appendingPathComponent(entry.name)
         try? FileManager.default.removeItem(at: url)
         do {
-            try await client.pullFile(remotePath: entry.fullPath, to: url) { [weak self] p in
+            let model = self
+            try await client.pullFile(remotePath: entry.fullPath, to: url) { p in
                 guard let total = p.totalUnits, total > 0 else { return }
-                let ratio = Double(p.completedUnits) / Double(total)
-                await MainActor.run { self?.previewPercent = min(max(ratio, 0), 1) }
+                await model.applyPreviewProgress(Double(p.completedUnits) / Double(total))
             }
             return url
         } catch {
@@ -148,6 +174,9 @@ struct FilePreviewScreen: View {
     @State private var percent: Double = 0
     @State private var notice: String?
     @State private var screenOff = false
+    @State private var imageIndex = 0
+    @State private var shownImage: UIImage?
+    @State private var imageLoading = false
 
     var body: some View {
         ZStack {
@@ -155,7 +184,10 @@ struct FilePreviewScreen: View {
 
             switch target.kind {
             case .image:
-                if let image = target.image {
+                if imageLoading {
+                    ProgressView()
+                        .tint(.white)
+                } else if let image = shownImage ?? target.image {
                     ZoomableImageView(image: image)
                         .ignoresSafeArea()
                 }
@@ -205,6 +237,10 @@ struct FilePreviewScreen: View {
             }
         }
         .statusBarHidden(true)
+        .onAppear {
+            imageIndex = target.index
+            shownImage = target.image
+        }
         .onDisappear {
             player?.pause()
             player = nil
@@ -219,7 +255,7 @@ struct FilePreviewScreen: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Text(target.entry.name)
+            Text(currentImageName)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -243,7 +279,39 @@ struct FilePreviewScreen: View {
     // MARK: 图片底栏
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
+            if target.siblings.count > 1 {
+                Button {
+                    goImage(-1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.md3OnSurface)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.md3ContainerHigh))
+                }
+                .buttonStyle(.plain)
+                .disabled(imageIndex <= 0 || imageLoading)
+                .opacity(imageIndex <= 0 ? 0.4 : 1)
+
+                Text("\(imageIndex + 1) / \(target.siblings.count)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.8))
+
+                Button {
+                    goImage(1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.md3OnSurface)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.md3ContainerHigh))
+                }
+                .buttonStyle(.plain)
+                .disabled(imageIndex >= target.siblings.count - 1 || imageLoading)
+                .opacity(imageIndex >= target.siblings.count - 1 ? 0.4 : 1)
+            }
+
             Button {
                 saveCurrentToAlbum()
             } label: {
@@ -317,7 +385,29 @@ struct FilePreviewScreen: View {
         }
     }
 
+    /// 当前显示的文件名，翻页后跟着变
+    private var currentImageName: String {
+        if target.kind == .image, target.siblings.indices.contains(imageIndex) {
+            return target.siblings[imageIndex].name
+        }
+        return target.entry.name
+    }
+
     // MARK: 动作
+
+    private func goImage(_ delta: Int) {
+        guard !imageLoading else { return }
+        let next = imageIndex + delta
+        guard target.siblings.indices.contains(next) else { return }
+        imageIndex = next
+        imageLoading = true
+        Task {
+            let image = await adb.loadPreviewImage(target.siblings[next])
+            shownImage = image
+            imageLoading = false
+            if image == nil { notice = "这一张读不出来" }
+        }
+    }
 
     private func prepareVideo() async {
         guard !preparing else { return }
@@ -369,7 +459,7 @@ struct FilePreviewScreen: View {
             url = local
         } else if let temp = adb.previewTempURL {
             url = temp
-        } else if let image = target.image {
+        } else if let image = shownImage ?? target.image {
             Task {
                 do {
                     try await PhotoSaver.saveImage(image)
@@ -444,8 +534,11 @@ struct ZoomableImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
-        if context.coordinator.imageView?.image !== image {
-            context.coordinator.imageView?.image = image
+        guard let imageView = context.coordinator.imageView else { return }
+        if imageView.image !== image {
+            imageView.image = image
+            // 翻到下一张时把上一张的缩放状态清掉
+            scroll.setZoomScale(scroll.minimumZoomScale, animated: false)
         }
     }
 
