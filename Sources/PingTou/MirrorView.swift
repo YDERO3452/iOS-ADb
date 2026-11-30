@@ -64,11 +64,8 @@ final class MirrorSession: ObservableObject {
                 "enableAudio": true,
                 "enableHardwareDecoding": true,
                 "enableClipboardSync": true,
-                "maxScreenSize": "1080",
-                "bitRate": "4M",
-                "maxFPS": "30",
                 "followRemoteOrientation": false,
-            ],
+            ].merging(MirrorQualitySettings.shared.scrcpyOptions) { _, new in new },
         ]
         self.arguments = arguments
         launch()

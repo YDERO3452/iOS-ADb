@@ -735,6 +735,7 @@ struct AdbView: View {
     @State private var page: AdbPage = .info
     @State private var showCast = false
     @State private var showMirror = false
+    @State private var showMirrorQuality = false
     @State private var showAbout = false
     @State private var showQRPairing = false {
         didSet { if showQRPairing { adb.closeOtherSheets(except: "qr") } }
@@ -831,6 +832,7 @@ struct AdbView: View {
                 MirrorView(adb: adb)
             }
             .sheet(isPresented: $showAbout) { AboutView(adb: adb) }
+            .sheet(isPresented: $showMirrorQuality) { MirrorQualitySheet() }
             .sheet(isPresented: $adb.showPairing) { pairingSheet }
             .sheet(isPresented: $showQRPairing) { QRCodePairingView(adb: adb) }
             .sheet(isPresented: $adb.showRecordOptions) { AdbRecordOptionsSheet(adb: adb) }
@@ -1322,6 +1324,7 @@ struct AdbView: View {
             spacing: 10
         ) {
             actionButton("play.rectangle", "实时镜像") { showMirror = true }
+            actionButton("slider.horizontal.3", "镜像画质") { showMirrorQuality = true }
             actionButton("camera", "截图") { Task { await adb.captureScreenshot() } }
             actionButton("record.circle", adb.recording ? "停止录制" : "录屏") {
                 if adb.recording { adb.stopRecording() } else { adb.showRecordOptions = true }
