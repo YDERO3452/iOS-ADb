@@ -45,6 +45,8 @@ struct FilePreviewTarget: Identifiable {
     /// 同目录可预览的图片，图片模式下用来前后翻
     var siblings: [FileEntry] = []
     var index: Int = 0
+    /// 关闭预览时是否删掉 localURL。临时文件删，App 自己的 Documents 文件不删
+    var deletesOnClose: Bool = true
 }
 
 // MARK: - AdbModel 预览入口
@@ -240,12 +242,17 @@ struct FilePreviewScreen: View {
         .onAppear {
             imageIndex = target.index
             shownImage = target.image
+            if target.kind == .video, let url = target.localURL, player == nil {
+                player = AVPlayer(url: url)
+                screenOff = true
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
         }
         .onDisappear {
             player?.pause()
             player = nil
             if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
-            if let url = target.localURL {
+            if target.deletesOnClose, let url = target.localURL {
                 try? FileManager.default.removeItem(at: url)
             }
         }
@@ -493,7 +500,7 @@ struct FilePreviewScreen: View {
             try? FileManager.default.removeItem(at: temp)
             adb.previewTempURL = nil
         }
-        if let url = target.localURL {
+        if target.deletesOnClose, let url = target.localURL {
             try? FileManager.default.removeItem(at: url)
         }
         dismiss()

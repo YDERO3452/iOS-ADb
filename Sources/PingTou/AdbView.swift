@@ -79,6 +79,10 @@ final class AdbModel: ObservableObject {
     @Published var previewTempURL: URL?
     @Published var previewTask: Task<Void, Never>?
 
+    // 本机文件
+    @Published var localFiles: [FileEntry] = []
+    @Published var showLocalFiles = false
+
     // 上传状态
     @Published var uploadingName: String?
     @Published var uploadPercent: Double = 0
@@ -1012,6 +1016,7 @@ struct AdbView: View {
             .fullScreenCover(item: $adb.previewTarget) { target in
                 FilePreviewScreen(adb: adb, target: target)
             }
+            .sheet(isPresented: $adb.showLocalFiles) { LocalFilesSheet(adb: adb) }
             .sheet(isPresented: $adb.showDownloadShare) {
                 // 下载完成后直接给出口：存到「文件」、存相册、发送到别处
                 if let url = adb.downloadResult {
@@ -1740,12 +1745,31 @@ struct AdbView: View {
                 }
             }
 
-            Text(adb.currentPath)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
-                .lineLimit(1)
-                .truncationMode(.head)
-                .padding(.leading, 4)
+            HStack(spacing: 8) {
+                Text(adb.currentPath)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer(minLength: 8)
+                Button {
+                    adb.loadLocalFiles()
+                    adb.showLocalFiles = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "internaldrive")
+                            .font(.system(size: 10, weight: .medium))
+                        Text("本机")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.md3ContainerHigh))
+                }
+                .buttonStyle(PressScaleStyle())
+            }
+            .padding(.leading, 4)
 
             if let name = adb.downloadingName {
                 HStack(spacing: 10) {
