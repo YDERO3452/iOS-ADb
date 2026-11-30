@@ -123,7 +123,7 @@ extension AdbModel {
     // MARK: 录屏（参数可调）
 
     func startRecording() {
-        guard client != nil else { append("先连接一台设备"); mediaNotice = "先连接一台设备"; return }
+        guard client != nil else { append("先连接一台设备"); notice = AppNotice(title: "未连接", message: "先连接一台设备"); return }
         recording = true
         recordTask = Task { await recordScreenWithOptions() }
     }
@@ -142,7 +142,7 @@ extension AdbModel {
         guard let client else {
             append("先连接一台设备")
             recording = false
-            mediaNotice = "先连接一台设备"
+            notice = AppNotice(title: "未连接", message: "先连接一台设备")
             return
         }
         busy = true
@@ -199,17 +199,17 @@ extension AdbModel {
         guard let video = saved else {
             let msg = "录屏失败：\(lastDetail.isEmpty ? "screenrecord 没产出文件，这台设备可能不支持录屏" : lastDetail)"
             append(msg)
-            mediaNotice = msg
+            notice = AppNotice(title: "录屏", message: msg)
             return
         }
         recordedVideo = video
         do {
             try await PhotoSaver.saveVideo(video)
             append("录屏已存进相册：\(video.lastPathComponent)")
-            mediaNotice = "录屏已存进相册（\(video.lastPathComponent)）"
+            notice = AppNotice(title: "录屏", message: "录屏已存进相册（\(video.lastPathComponent)）")
         } catch {
             append("录屏存相册失败（文件在「文件」App 里）：\(error.localizedDescription)")
-            mediaNotice = "录屏存相册失败：\(error.localizedDescription)\n文件在「文件」App › Adb Toolkit 里。"
+            notice = AppNotice(title: "录屏", message: "录屏存相册失败：\(error.localizedDescription)\n文件在「文件」App › Adb Toolkit 里。")
         }
     }
 
@@ -238,7 +238,6 @@ extension AdbModel {
 
             let name = localURL.lastPathComponent
             append("正在安装 \(name) …")
-            mediaNotice = "正在安装 \(name) …"
 
             // 首选等价于 PC 端 `adb install` 的流式路径：exec:pm install -S <bytes>，
             // 不往设备写临时文件，各家 ROM 的文件权限差异都绕开了
@@ -253,7 +252,7 @@ extension AdbModel {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     streamed = true
                 } catch is CancellationError {
-                    mediaNotice = "已取消安装"
+                    notice = AppNotice(title: "安装", message: "已取消安装")
                     return
                 } catch {
                     append("流式安装没走通（\(error.localizedDescription)），改用推送方式")
@@ -289,10 +288,10 @@ extension AdbModel {
                 } else {
                     hint = "设备返回了失败"
                 }
-                mediaNotice = "安装失败：\(text.isEmpty ? "没有返回结果" : text)\n（\(hint)）"
+                notice = AppNotice(title: "安装", message: "安装失败：\(text.isEmpty ? "没有返回结果" : text)\n（\(hint)）")
                 return
             }
-            mediaNotice = "已安装 \(name)"
+            notice = AppNotice(title: "安装", message: "已安装 \(name)")
             await loadPackages()
 
             if installLaunch {

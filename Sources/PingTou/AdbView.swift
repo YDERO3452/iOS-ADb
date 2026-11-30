@@ -35,7 +35,7 @@ final class AdbModel: ObservableObject {
     private(set) var pendingPicker: PickerIntent?
     @Published var exportNotice: String?
     /// 截图/录屏这种"一键"操作的结果，必须当场告诉用户，不能只写进日志页
-    @Published var mediaNotice: String?
+    @Published var notice: AppNotice?
     @Published var exportingPackage: String?
 
     func requestPicker(_ intent: PickerIntent) {
@@ -290,7 +290,7 @@ final class AdbModel: ObservableObject {
 
     func captureScreenshot() async {
         guard client != nil else {
-            mediaNotice = "先连接一台设备"
+            notice = AppNotice(title: "未连接", message: "先连接一台设备")
             return
         }
         busy = true
@@ -304,14 +304,14 @@ final class AdbModel: ObservableObject {
             do {
                 try await PhotoSaver.saveImage(image)
                 append("截图已存进相册")
-                mediaNotice = "截图已存进相册（\(size)）"
+                notice = AppNotice(title: "截图", message: "截图已存进相册（\(size)）")
             } catch {
                 append("存相册失败：\(error.localizedDescription)")
-                mediaNotice = "截图拿到了，但存相册失败：\(error.localizedDescription)"
+                notice = AppNotice(title: "截图", message: "截图拿到了，但存相册失败：\(error.localizedDescription)")
             }
         } catch {
             append("截图失败：\(error.localizedDescription)")
-            mediaNotice = "截图失败：\(error.localizedDescription)"
+            notice = AppNotice(title: "截图", message: "截图失败：\(error.localizedDescription)")
         }
     }
 
@@ -1005,13 +1005,13 @@ struct AdbView: View {
                 actions: [MDDialogAction(title: "好") { adb.exportNotice = nil }]
             )
             .md3Dialog(
-                title: "相册",
-                message: adb.mediaNotice ?? "",
+                title: adb.notice?.title ?? "提示",
+                message: adb.notice?.message ?? "",
                 isPresented: Binding(
-                    get: { adb.mediaNotice != nil },
-                    set: { if !$0 { adb.mediaNotice = nil } }
+                    get: { adb.notice != nil },
+                    set: { if !$0 { adb.notice = nil } }
                 ),
-                actions: [MDDialogAction(title: "好") { adb.mediaNotice = nil }]
+                actions: [MDDialogAction(title: "好") { adb.notice = nil }]
             )
             .md3Dialog(
                 title: "新建目录",
@@ -2129,6 +2129,15 @@ struct AdbView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
     }
+}
+
+// MARK: - 通用提示
+
+/// 带标题的一次性提示，替代原来标题写死「相册」的共用弹窗
+struct AppNotice: Identifiable {
+    let id = UUID()
+    var title: String
+    var message: String
 }
 
 // MARK: - 分页定义
