@@ -1,0 +1,1180 @@
+import Foundation
+import Combine
+import Network
+import UIKit
+import PhotosUI
+import SwiftUI
+
+@MainActor
+final class CastModel: ObservableObject {
+
+    @Published var devices: [CastDevice] = []
+    @Published var isScanning = false
+    @Published var scanProgress: Double = 0
+    @Published var selectedDevice: CastDevice?
+
+    /// 同投的其它设备（不含主设备）
+    @Published var extraTargetIDs: Set<String> = []
+    /// 本次投屏实际推成功的其它设备数量，用于控制页显示
+    @Published var castedExtraCount = 0
+    /// 每台目标设备这一轮的投送状态，界面上直接标出来
+    @Published var targetStatus: [String: TargetState] = [:]
+    private var castingExtraIDs: Set<String> = []
+    private var oldPrimaryID: String?
+    @Published var nowPlaying: MediaItem?
+    @Published var transport: TransportState = .stopped
+    @Published var elapsed: Double = 0
+    @Published var duration: Double = 0
+    @Published var isBusy = false
+    @Published var volume: Int = 0
+    @Published var isSeeking = false
+    @Published var toast: String?
+    @Published var didScanOnce = false
+    @Published var report: DiscoveryReport?
+    @Published var scanStage = ""
+    @Published var permissionDenied = false
+    /// 列表为空时常驻显示的原因说明（比一闪而过的 toast 有用）
+    @Published var emptyHint: String?
+    /// 当前这条内容的补充说明（换了容器、HLS 播放列表等），控制页上常驻显示
+    @Published var mediaNote: String?
+    /// 正在把视频换成 mp4 容器
+    @Published var isPreparing = false
+    @Published var prepareFraction: Double = 0
+
+    let server = MediaHTTPServer()
+    private var pollTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
+    private var pendingScan = false
+    private var cancelFlag: CancelFlag?
+    var slideshowTask: Task<Void, Never>?
+    var sleepTask: Task<Void, Never>?
+    var currentMediaURL: URL?
+    /// 本机正在对外提供的文件路径（可能是换过容器的新文件），临时文件清理时不能删
+    var servedFilePath: String?
+    /// 真正在播的那台设备的 id，用于停止/打断时避开它
+    var nowPlayingDeviceID: String?
+
+    // MARK: - 队列 / 循环 / 定时
+    @Published var queue: [MediaItem] = []
+    @Published var queueIndex: Int?
+    @Published var repeatMode: RepeatMode = .all
+    @Published var sleepTimerMinutes: Int?
+
+    var seenLocations: Set<String> = []
+    /// 每台设备最后一次被确认的时间，用来剪掉早就关机的残留条目
+    private var deviceSeenAt: [String: Date] = [:]
+    /// 本轮扫描命中数，用来判断"这轮一个都没找到"该不该把旧条目清掉
+    private var hitsThisScan = 0
+    /// 本轮扫到、但解析不出投屏服务的 UPnP 主机数（路由器、NAS 之类），用来解释"为什么列表是空的"
+    private var barrenHits = 0
+    /// 本轮是被用户手动取消的（取消后不能因为"零命中"就清空列表）
+    private var scanCancelled = false
+    /// 当前网络指纹（接口 + /24 网段），换 Wi-Fi 就变
+    private var lastNetworkKey: String?
+    private var pathMonitor: NWPathMonitor?
+    private let pathQueue = DispatchQueue(label: "com.example.pingtou.path")
+
+    private final class CancelFlag: @unchecked Sendable {
+        private var _cancelled = false
+        private let lock = NSLock()
+        var cancelled: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return _cancelled
+        }
+        func cancel() { lock.lock(); _cancelled = true; lock.unlock() }
+        func reset() { lock.lock(); _cancelled = false; lock.unlock() }
+    }
+
+    private struct CachedHit {
+        var hit: SSDPHit
+        var expiresAt: Date
+    }
+
+    /// 后台发现线程 → 主线程之间的命中缓冲，线程安全，不加锁直接 push/drain
+    final class HitBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [SSDPHit] = []
+        private var closed = false
+
+        var isClosed: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return closed
+        }
+
+        func push(_ hits: [SSDPHit]) {
+            lock.lock()
+            items.append(contentsOf: hits)
+            lock.unlock()
+        }
+
+        func drain() -> [SSDPHit] {
+            lock.lock()
+            let batch = items
+            items.removeAll()
+            lock.unlock()
+            return batch
+        }
+
+        func close() {
+            lock.lock()
+            closed = true
+            lock.unlock()
+        }
+    }
+    private var hitCache: [String: CachedHit] = [:]
+
+    var isCasting: Bool { nowPlaying != nil }
+
+    var subtitle: String {
+        if isScanning { return scanStage.isEmpty ? "正在搜索同一 Wi-Fi 下的设备" : scanStage }
+        if devices.isEmpty {
+            if permissionDenied { return "本地网络权限被拒绝，需要在设置里打开" }
+            return didScanOnce ? "没有发现可投屏的设备" : "同一 Wi-Fi 下的电视与盒子"
+        }
+        return "已发现 \(devices.count) 台可投屏设备"
+    }
+
+    var readyDevices: [CastDevice] { devices.filter { $0.isReady } }
+
+    // MARK: - 发现
+
+    func scanIfNeeded() {
+        startNetworkWatch()
+        guard !didScanOnce else { return }
+        scan()
+    }
+
+    // MARK: - 网络变化
+
+    /// 换 Wi-Fi / 换网段时，旧设备必须立刻清掉，不能靠 8 分钟 TTL 慢慢烂在列表里。
+    private func startNetworkWatch() {
+        guard pathMonitor == nil else { return }
+        lastNetworkKey = Self.networkKey()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            let key = Self.networkKey()
+            Task { @MainActor in self?.applyNetworkKey(key) }
+        }
+        monitor.start(queue: pathQueue)
+        pathMonitor = monitor
+    }
+
+    nonisolated private static func networkKey() -> String? {
+        guard let iface = NetworkInfo.wifi() else { return nil }
+        let parts = iface.ip.split(separator: ".")
+        guard parts.count == 4 else { return iface.name }
+        return iface.name + "/" + parts[0...2].joined(separator: ".")
+    }
+
+    @MainActor
+    private func applyNetworkKey(_ key: String?) {
+        guard let key else { return }
+        guard let previous = lastNetworkKey else {
+            lastNetworkKey = key
+            return
+        }
+        guard key != previous else { return }
+        lastNetworkKey = key
+        dropAllDevices(reason: "换了网络，已清空旧设备")
+    }
+
+    /// 清掉全部设备与投屏状态（不动队列文件，用户排的内容还在）
+    private func clearDeviceState() {
+        pollTask?.cancel()
+        pollTask = nil
+        devices.removeAll()
+        deviceSeenAt.removeAll()
+        extraTargetIDs.removeAll()
+        castingExtraIDs.removeAll()
+        targetStatus.removeAll()
+        selectedDevice = nil
+        nowPlaying = nil
+        nowPlayingDeviceID = nil
+        currentMediaURL = nil
+        transport = .stopped
+        elapsed = 0
+        duration = 0
+        isBusy = false
+        report = nil
+        permissionDenied = false
+        emptyHint = nil
+        // 关键：不清 SSDP 缓存的话，换了网段后旧设备会从缓存里"复活"
+        hitCache.removeAll()
+        seenLocations.removeAll()
+    }
+
+    private func dropAllDevices(reason: String) {
+        stopScan()
+        clearDeviceState()
+        didScanOnce = false
+        hitsThisScan = 0
+        show(reason)
+        startScan()
+    }
+
+    /// 发起一轮发现。若上一轮还没收尾（它要等探活/socket 超时），只记一个待办，
+    /// 等上一轮真正退出后再续跑，避免新任务被门槛挡掉、点了刷新却毫无反应。
+    func scan() {
+        if scanTask != nil {
+            // 这是程序内部的重启，不是用户取消：标记一下，旧的一轮收尾时别把列表清空
+            scanCancelled = true
+            pendingScan = true
+            cancelFlag?.cancel()
+            scanTask?.cancel()
+            scanStage = "正在结束上一轮搜索…"
+            return
+        }
+        startScan()
+    }
+
+    private func startScan() {
+        // 监控没及时回调时，这里再兜一次网段比对（只清状态，不重入扫描）
+        let key = Self.networkKey()
+        if let previous = lastNetworkKey, let key, key != previous {
+            clearDeviceState()
+            lastNetworkKey = key
+        } else if lastNetworkKey == nil {
+            lastNetworkKey = key
+        }
+        hitsThisScan = 0
+        barrenHits = 0
+        emptyHint = nil
+        scanCancelled = false
+        let flag = CancelFlag()
+        cancelFlag = flag
+        scanTask = Task { [weak self] in await self?.performScan(flag: flag) }
+    }
+
+    /// 手动停止当前扫描：取消后台任务并把 socket 轮询循环退出来。
+    func stopScan() {
+        scanCancelled = true
+        pendingScan = false
+        cancelFlag?.cancel()
+        scanTask?.cancel()
+        scanTask = nil
+        cancelFlag = nil
+        isScanning = false
+        scanStage = ""
+    }
+
+    /// 回前台时如果没在扫描，做一轮软刷新（合并本地缓存）。
+    func refreshForeground() {
+        guard !isScanning, scanTask == nil else { return }
+        scan()
+    }
+
+    private func performScan(flag: CancelFlag) async {
+        if isScanning {
+            // 被 cancel 的上一轮还没退干净，标个待办等它收尾时续跑
+            pendingScan = true
+            return
+        }
+        isScanning = true
+        scanProgress = 0
+        scanStage = "正在读取网络信息…"
+        permissionDenied = false
+        defer { finishScan() }
+
+        let isCancelled: @Sendable () -> Bool = { flag.cancelled }
+
+        // 命中先丢进线程安全的收集箱，主线程另起消费者边收边解析，设备一台一台上屏
+        let box = HitBox()
+        seenLocations.removeAll()
+        let consumer = Task { @MainActor [weak self] in
+            while true {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                let batch = box.drain()
+                if !batch.isEmpty { await self.ingest(batch) }
+                if box.isClosed {
+                    let rest = box.drain()
+                    if !rest.isEmpty { await self.ingest(rest) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+        }
+
+        let result = await Discovery.run(
+            progress: { [weak self] fraction, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.scanProgress = min(max(fraction, 0.02), 0.95)
+                }
+            },
+            stage: { [weak self] text in
+                Task { @MainActor in
+                    self?.scanStage = text
+                }
+            },
+            onHits: { hits in box.push(hits) },
+            isCancelled: isCancelled
+        )
+
+        box.close()
+        await consumer.value
+
+        guard !isCancelled() else { return }
+
+        // 缓存合并只做 TTL 记账；真正上屏的在消费者里已经做过
+        let probed = mergeCache(hits: result.hits, byebye: result.byebye)
+        let cached = hitCache.values.map { $0.hit }
+        var merged = cached
+        var seen = Set(cached.map { $0.location.lowercased() })
+        for hit in probed {
+            if seen.insert(hit.location.lowercased()).inserted {
+                merged.append(hit)
+            }
+        }
+        await ingest(merged, countAsHit: false)
+        guard !isCancelled() else { return }
+
+        report = result.report
+        permissionDenied = result.report.bonjourDenied
+        scanProgress = 1.0
+
+        if let selected = selectedDevice, !devices.contains(where: { $0.id == selected.id }) {
+            selectedDevice = nil
+        }
+        if selectedDevice == nil {
+            // 只自动选中真能投的；没有控制地址的主机不该被选上
+            selectedDevice = devices.first { $0.isReady }
+        }
+
+        if devices.isEmpty {
+            if permissionDenied {
+                emptyHint = "本地网络权限被拒绝，请到设置里打开无线局域网权限"
+            } else if barrenHits > 0 {
+                emptyHint = "扫到 \(barrenHits) 个 UPnP 主机，但都不支持投屏（路由器、NAS 这类不算），确认电视已开机并连着同一个 Wi-Fi"
+            } else if let report, report.aliveHosts == 0 {
+                emptyHint = "同一网段没有主机响应，检查 Wi-Fi 与路由器是否开了 AP 隔离"
+            } else {
+                emptyHint = "没有找到可投屏设备，确认电视已开机并在同一 Wi-Fi"
+            }
+        } else {
+            emptyHint = nil
+        }
+    }
+
+    /// 一批新命中：去重后逐个解析，解析完一台就立刻插进列表
+    private func ingest(_ hits: [SSDPHit], countAsHit: Bool = true) async {
+        var fresh: [SSDPHit] = []
+        for hit in hits where seenLocations.insert(hit.location.lowercased()).inserted {
+            fresh.append(hit)
+        }
+        guard !fresh.isEmpty else { return }
+
+        var produced = 0
+        for await device in DeviceCatalog.stream(hits: fresh) {
+            produced += 1
+            mergeDevice(device, countAsHit: countAsHit)
+            if scanStage.isEmpty || scanStage.hasPrefix("正在") {
+                scanStage = "已发现 \(devices.count) 台…"
+            }
+        }
+        // 这批命中一个投屏设备都没解析出来：多半是路由器/打印机之类的 UPnP 主机
+        if produced == 0 { barrenHits += fresh.count }
+    }
+
+    private func mergeDevice(_ device: CastDevice, countAsHit: Bool = true) {
+        // 拿不到 AVTransport 控制地址的主机（路由器、打印机、NAS 之类）不是投屏设备，不进列表
+        guard device.isReady else { return }
+        if let index = devices.firstIndex(where: { $0.id == device.id }) {
+            if !devices[index].isReady && device.isReady { devices[index] = device }
+        } else if let index = devices.firstIndex(where: { existing in
+            guard let a = existing.controlURL, let b = device.controlURL else { return false }
+            return a == b
+        }) {
+            if !devices[index].isReady && device.isReady { devices[index] = device }
+        } else {
+            devices.append(device)
+        }
+        deviceSeenAt[device.id] = Date()
+        if countAsHit { hitsThisScan += 1 }
+        // 设备对象每次发现都会新建；选中/投屏目标必须换成新对象，否则 isReady 一直是旧值
+        if let id = selectedDevice?.id, let fresh = devices.first(where: { $0.id == id }) {
+            selectedDevice = fresh
+        }
+        devices.sort { lhs, rhs in
+            if lhs.isReady != rhs.isReady { return lhs.isReady }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    /// 超过一段时间没再被任何一路发现到的设备，从列表里去掉（电视关机后不会一直挂着）
+    private func pruneStaleDevices(olderThan seconds: TimeInterval = 8 * 60) {
+        let cutoff = Date().addingTimeInterval(-seconds)
+        // 正在播/被选中的设备不参与剪枝：电视只回 SOAP 不回 NOTIFY，看长片会被误判成下线
+        var protectedIDs: Set<String> = []
+        if let id = selectedDevice?.id { protectedIDs.insert(id) }
+        if let id = nowPlayingDeviceID { protectedIDs.insert(id) }
+        protectedIDs.formUnion(castingExtraIDs)
+
+        let alive = devices.filter { device in
+            if protectedIDs.contains(device.id) { return true }
+            guard let seen = deviceSeenAt[device.id] else { return true }
+            return seen > cutoff
+        }
+        if alive.count != devices.count {
+            devices = alive
+            let aliveIDs = Set(alive.map(\.id))
+            let staleIDs = deviceSeenAt.keys.filter { !aliveIDs.contains($0) }
+            for id in staleIDs { deviceSeenAt.removeValue(forKey: id) }
+            // 没在播的多余目标顺手清掉，避免永远点着台已关机的电视
+            extraTargetIDs.formIntersection(aliveIDs)
+        }
+    }
+
+    /// 一轮扫描收尾：清理状态，若有排队中的刷新就立刻续跑。
+    private func finishScan() {
+        // 这一轮一台都没命中：说明同网段真的没人应答。
+        // 正常跑完 → 整表清空（正在投的那台除外）；被用户取消 → 只按 30 秒剪枝，不动列表
+        if scanCancelled {
+            // 用户自己按了停止，列表保持原样
+        } else if hitsThisScan == 0 && !isCasting {
+            devices.removeAll()
+            deviceSeenAt.removeAll()
+            targetStatus.removeAll()
+            extraTargetIDs.removeAll()
+            selectedDevice = nil
+        } else {
+            pruneStaleDevices(olderThan: hitsThisScan == 0 ? 30 : 8 * 60)
+        }
+        isScanning = false
+        didScanOnce = true
+        scanStage = ""
+        scanTask = nil
+        cancelFlag = nil
+        if pendingScan {
+            pendingScan = false
+            startScan()
+        }
+    }
+
+    /// 按 SSDP 缓存模型合并新命中：alive 刷新 TTL，byebye 移除，过期条目自动清掉。
+    /// 只有收到过 SSDP 应答的命中进长缓存；TCP 端口探测出来的地址只在本轮展示，避免路由器等设备驻留。
+    @discardableResult
+    private func mergeCache(hits: [SSDPHit], byebye: [String]) -> [SSDPHit] {
+        let now = Date()
+        hitCache = hitCache.filter { $0.value.expiresAt > now }
+
+        for usn in byebye where !usn.isEmpty {
+            hitCache = hitCache.filter { $0.value.hit.usn != usn }
+        }
+
+        var probed: [SSDPHit] = []
+        for hit in hits {
+            if hit.byebye {
+                if !hit.usn.isEmpty {
+                    hitCache = hitCache.filter { $0.value.hit.usn != hit.usn }
+                }
+                hitCache.removeValue(forKey: hit.location.lowercased())
+                continue
+            }
+            if !hit.fromSSDP {
+                probed.append(hit)
+                continue
+            }
+            let ttl = TimeInterval(min(max(hit.maxAge, 120), 1800))
+            hitCache[hit.location.lowercased()] = CachedHit(hit: hit, expiresAt: now.addingTimeInterval(ttl))
+        }
+        return probed
+    }
+
+    // MARK: - 投屏
+
+    func cast(data: Data, kind: MediaKind, title: String) async {
+        guard let device = selectedDevice else {
+            show("先选一台设备")
+            return
+        }
+        guard device.controlURL != nil else {
+            show("这台设备没有返回控制地址，换一台试试")
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+
+        do {
+            let fileURL = try writeTempFile(data: data, kind: kind)
+            let item = MediaItem(title: title, kind: kind, fileURL: fileURL, byteSize: Int64(data.count))
+            queue.append(item)
+            await play(index: queue.count - 1)
+        } catch {
+            show(error.localizedDescription)
+        }
+    }
+
+    var extraTargetDevices: [CastDevice] {
+        devices.filter { extraTargetIDs.contains($0.id) && $0.controlURL != nil && $0.isReady }
+    }
+
+    /// 当前要投的全部设备：主设备在最前，顺序稳定
+    var targetDevices: [CastDevice] {
+        var list: [CastDevice] = []
+        if let primary = selectedDevice { list.append(primary) }
+        list.append(contentsOf: devices.filter { extraTargetIDs.contains($0.id) && $0.id != selectedDevice?.id })
+        return list
+    }
+
+    /// 目标选择：勾上就是加，取消就是减；取消主设备时会自动把一台同投的提为主
+    func toggleTarget(_ device: CastDevice) {
+        guard device.controlURL != nil, device.isReady else {
+            show("这台设备暂时不能投")
+            return
+        }
+        if selectedDevice?.id == device.id {
+            if let next = extraTargetDevices.first(where: { $0.id != device.id }) {
+                selectedDevice = next
+                extraTargetIDs.remove(next.id)
+                if isCasting {
+                    if castingExtraIDs.contains(next.id) {
+                        castingExtraIDs.remove(next.id)
+                        nowPlayingDeviceID = next.id
+                        castedExtraCount = castingExtraIDs.count
+                        targetStatus[device.id] = .idle
+                        targetStatus[next.id] = .casting
+                        startPolling(device: next)
+                        Task { try? await SOAP.stop(device: device) }
+                        show("主设备换成 \(next.name)")
+                    } else {
+                        // 接手的这台根本没在播，留着旧设备播只会让界面和声音对不上
+                        Task { await stopCasting() }
+                        show("主设备取消后没人接手，已停止投屏")
+                    }
+                }
+            } else {
+                selectedDevice = nil
+                if isCasting { Task { await stopCasting() } }
+            }
+            return
+        }
+        if extraTargetIDs.contains(device.id) {
+            extraTargetIDs.remove(device.id)
+            if castingExtraIDs.contains(device.id) {
+                castingExtraIDs.remove(device.id)
+                castedExtraCount = castingExtraIDs.count
+                targetStatus[device.id] = .idle
+                Task { try? await SOAP.stop(device: device) }
+            }
+        } else if selectedDevice == nil {
+            selectedDevice = device
+        } else {
+            extraTargetIDs.insert(device.id)
+            if isCasting { Task { await pushCurrentItem(to: device) } }
+        }
+    }
+
+    /// 投屏途中新勾选的设备，立刻补推当前这一条（从现有进度接着放）
+    func pushCurrentItem(to device: CastDevice) async {
+        guard isCasting, let item = nowPlaying, let mediaURL = currentMediaURL else { return }
+        do {
+            try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            targetStatus[device.id] = .casting
+            castingExtraIDs.insert(device.id)
+            castedExtraCount = castingExtraIDs.count
+            if elapsed > 2 { try? await SOAP.seek(device: device, to: elapsed) }
+        } catch {
+            targetStatus[device.id] = .failed(error.localizedDescription)
+            show("\(device.name) 没投上：\(error.localizedDescription)")
+        }
+    }
+
+    /// 把某台已勾选的设备设为主设备
+    func setPrimaryTarget(_ device: CastDevice) {
+        guard device.controlURL != nil, device.isReady else { return }
+        oldPrimaryID = selectedDevice?.id
+        if let current = selectedDevice, current.id != device.id {
+            extraTargetIDs.insert(current.id)
+        }
+        extraTargetIDs.remove(device.id)
+        selectedDevice = device
+        if isCasting, device.id != nowPlayingDeviceID {
+            if castingExtraIDs.contains(device.id) {
+                nowPlayingDeviceID = device.id
+                if let oldPrimaryID {
+                    castingExtraIDs.insert(oldPrimaryID)
+                    targetStatus[oldPrimaryID] = .casting
+                }
+                castingExtraIDs.remove(device.id)
+                targetStatus[device.id] = .casting
+                castedExtraCount = castingExtraIDs.count
+                startPolling(device: device)
+            } else {
+                Task { await switchPrimaryTo(device) }
+            }
+        }
+    }
+
+    /// 投屏中把主设备换到一台原本没在投的设备上
+    func switchPrimaryTo(_ device: CastDevice) async {
+        guard let item = nowPlaying, let mediaURL = currentMediaURL else { return }
+        oldPrimaryID = nowPlayingDeviceID
+        do {
+            try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            targetStatus[device.id] = .casting
+            nowPlayingDeviceID = device.id
+            castingExtraIDs.remove(device.id)
+            // 旧主设备没收到 Stop，它还在播：必须留进"同投"集合，
+            // 否则结束投屏时停不到它，台数也会少算一台
+            if let old = oldPrimaryID, old != device.id {
+                castingExtraIDs.insert(old)
+                targetStatus[old] = .casting
+            }
+            castedExtraCount = castingExtraIDs.count
+            if elapsed > 2 { try? await SOAP.seek(device: device, to: elapsed) }
+            startPolling(device: device)
+            show("主设备换成 \(device.name)")
+        } catch {
+            targetStatus[device.id] = .failed(error.localizedDescription)
+            if let oldPrimaryID,
+               let old = devices.first(where: { $0.id == oldPrimaryID }) {
+                selectedDevice = old
+            }
+            show("\(device.name) 没投上：\(error.localizedDescription)")
+        }
+    }
+
+    /// 单独停掉某一台（主设备走完整的 stopCasting）
+    func stopTarget(_ deviceID: String) async {
+        if selectedDevice?.id == deviceID || nowPlayingDeviceID == deviceID {
+            await stopCasting()
+            return
+        }
+        guard let device = devices.first(where: { $0.id == deviceID }) else { return }
+        try? await SOAP.stop(device: device)
+        castingExtraIDs.remove(deviceID)
+        extraTargetIDs.remove(deviceID)
+        targetStatus[deviceID] = .idle
+        castedExtraCount = max(castingExtraIDs.count, 0)
+        show("已停止 \(device.name)")
+    }
+
+    /// 播放队列里指定下标；本地文件走内置 HTTP 服务，远程地址直接交给电视。
+    func play(index: Int) async {
+        guard queue.indices.contains(index) else {
+            show("这条内容已经不在队列里了")
+            return
+        }
+        guard let device = selectedDevice else {
+            show(devices.isEmpty ? "还没发现设备，先在顶部刷新一次" : "先在列表里选一台电视")
+            return
+        }
+        guard device.controlURL != nil else {
+            show("这台设备没有返回控制地址，换一台试试")
+            return
+        }
+        var item = queue[index]
+        // 先快照，后面有多个 await，界面上的勾选可能被改
+        var extras = extraTargetDevices.filter { $0.id != device.id }
+        // 投屏中直接换了一台设备开播：原来那台还在放，必须纳入同投，
+        // 否则它既不受控制也不计入台数，结束后还在播
+        if isCasting, let prevID = nowPlayingDeviceID, prevID != device.id,
+           let prev = devices.first(where: { $0.id == prevID }) {
+            extraTargetIDs.insert(prevID)
+            if !extras.contains(where: { $0.id == prevID }) { extras.append(prev) }
+        }
+        castingExtraIDs.removeAll()
+        castedExtraCount = 0
+        isBusy = true
+        mediaNote = nil
+        defer { isBusy = false }
+        do {
+            let mediaURL: URL
+            if let remote = item.remoteURL {
+                if MediaPrep.isHLS(remote) {
+                    mediaNote = "这是 HLS 播放列表（.m3u8），电视自己得支持 HLS 才播得出来；黑屏或一直转圈就是它不支持"
+                } else if MediaPrep.needsContainerFix(remote.pathExtension) {
+                    // 远程地址由电视自己去下载，本机没法替它换容器，只能提醒
+                    mediaNote = "远程文件是 .\(remote.pathExtension) 容器，多数电视只认 mp4；播不出来就换一个 mp4 地址"
+                }
+                mediaURL = remote
+            } else {
+                guard FileManager.default.fileExists(atPath: item.fileURL.path) else {
+                    show("本地文件已经被系统清理，重新选一次")
+                    return
+                }
+                if item.kind == .video, MediaPrep.needsContainerFix(item.fileURL.pathExtension) {
+                    item = await prepareForCast(item)
+                } else if MediaPrep.isHLS(item.fileURL) {
+                    mediaNote = "这是 HLS 播放列表文件，没有分片和地址信息，单独投过去电视播不了"
+                }
+                // 换容器不改变内容本身，队列里还是同一条，只是投出去的源文件变了
+                if queue.indices.contains(index), queue[index].id == item.id {
+                    queue[index] = item
+                }
+                servedFilePath = item.fileURL.path
+                let path = server.publish(fileURL: item.fileURL, mime: item.mimeType)
+                let port = try await server.start()
+                guard let ip = NetworkInfo.wifi()?.ip, port != 0,
+                      let url = URL(string: "http://\(ip):\(port)\(path)") else {
+                    show("本机网络地址获取失败，检查 Wi-Fi 是否连上")
+                    return
+                }
+                mediaURL = url
+            }
+
+            try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            targetStatus[device.id] = .casting
+
+            nowPlaying = item
+            currentMediaURL = mediaURL
+            nowPlayingDeviceID = device.id
+            queueIndex = index
+            transport = .playing
+            elapsed = 0
+            duration = 0
+            if let current = await SOAP.volume(device: device) { volume = current }
+            startPolling(device: device)
+            restartSlideshowIfNeeded()
+
+            if !extras.isEmpty {
+                var okIDs: Set<String> = []
+                var failedNames: [String] = []
+                for target in extras {
+                    do {
+                        try await SOAP.cast(item: item, mediaURL: mediaURL, to: target)
+                        okIDs.insert(target.id)
+                        targetStatus[target.id] = .casting
+                    } catch {
+                        failedNames.append(target.name)
+                        targetStatus[target.id] = .failed(error.localizedDescription)
+                    }
+                }
+                castingExtraIDs = okIDs
+                castedExtraCount = okIDs.count
+                if failedNames.isEmpty {
+                    show("已同时投给 \(okIDs.count + 1) 台设备")
+                } else if okIDs.isEmpty {
+                    show("其它设备都没投上：\(failedNames.joined(separator: "、"))")
+                } else {
+                    show("已投给 \(okIDs.count + 1) 台，\(failedNames.joined(separator: "、")) 没投上")
+                }
+            }
+        } catch {
+            show(error.localizedDescription)
+        }
+    }
+
+    /// 把 .mov / 非常见容器换成 mp4 再投；失败就用原文件照投，并说清楚为什么。
+    /// 只换容器（passthrough），不重编码，所以画质不变、耗时按文件大小走秒级。
+    private func prepareForCast(_ item: MediaItem) async -> MediaItem {
+        let source = item.fileURL
+        isPreparing = true
+        prepareFraction = 0
+        defer {
+            isPreparing = false
+            prepareFraction = 0
+        }
+        do {
+            let prepared = try await MediaPrep.prepare(
+                source: source,
+                directory: tempDirectory()
+            ) { [weak self] fraction in
+                Task { @MainActor in self?.prepareFraction = fraction }
+            }
+            var updated = item
+            updated.fileURL = prepared.url
+            updated.byteSize = prepared.byteSize
+            if let note = prepared.note { mediaNote = note }
+            return updated
+        } catch {
+            show("换容器失败：\(error.localizedDescription)；这次按原文件投")
+            return item
+        }
+    }
+
+    private func restartSlideshowIfNeeded() {
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        guard let item = nowPlaying, item.kind == .photo, queue.count > 1 else { return }
+        slideshowTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.playNext(auto: true)
+        }
+    }
+
+    private func handleStopped() {
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        guard !queue.isEmpty else {
+            nowPlaying = nil
+            queueIndex = nil
+            return
+        }
+        // 自动续播要还投回原来那台：用户中途在列表里点过别的设备的话，
+        // play() 会以 selectedDevice 当主设备，整段队列就跑到另一台电视上去了
+        if let id = nowPlayingDeviceID,
+           let device = devices.first(where: { $0.id == id }) {
+            selectedDevice = device
+        }
+        switch repeatMode {
+        case .off:
+            nowPlaying = nil
+            queueIndex = nil
+            nowPlayingDeviceID = nil
+            castingExtraIDs.removeAll()
+            castedExtraCount = 0
+            targetStatus.removeAll()
+            transport = .stopped
+        case .one:
+            guard let index = queueIndex else { return }
+            Task { await play(index: index) }
+        case .all:
+            Task { await playNext(auto: true) }
+        }
+    }
+
+    /// 正在播的那台设备；控制类指令都发给它，而不是列表里当前选中的那台
+    var playingDevice: CastDevice? {
+        if let id = nowPlayingDeviceID, let device = devices.first(where: { $0.id == id }) {
+            return device
+        }
+        return selectedDevice
+    }
+
+    func togglePause() async {
+        guard isCasting, let device = playingDevice else { return }
+        do {
+            if transport == .playing {
+                try await SOAP.pause(device: device)
+                transport = .paused
+            } else {
+                try await SOAP.resume(device: device)
+                transport = .playing
+            }
+        } catch {
+            show(error.localizedDescription)
+        }
+    }
+
+    func seek(by delta: Double) async {
+        guard isCasting, let device = playingDevice, nowPlaying != nil else { return }
+        let target = max(0, min(duration > 0 ? duration : .greatestFiniteMagnitude, elapsed + delta))
+        do {
+            try await SOAP.seek(device: device, to: target)
+            elapsed = target
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } catch {
+            show(error.localizedDescription)
+        }
+    }
+
+    func seek(to fraction: Double) async {
+        guard isCasting, let device = playingDevice, nowPlaying != nil, duration > 0 else { return }
+        let target = min(max(fraction, 0), 1) * duration
+        do {
+            try await SOAP.seek(device: device, to: target)
+            elapsed = target
+        } catch {
+            show(error.localizedDescription)
+        }
+    }
+
+    func adjustVolume(by delta: Int) async {
+        await setVolume(to: volume + delta)
+    }
+
+    /// 滑杆用的绝对音量设置：先乐观改本地值，失败回滚
+    func setVolume(to target: Int) async {
+        guard isCasting, let device = playingDevice else { return }
+        let previous = volume
+        let clamped = max(0, min(100, target))
+        guard clamped != previous else { return }
+        volume = clamped
+        do {
+            try await SOAP.setVolume(device: device, volume: clamped)
+        } catch {
+            volume = previous
+            show(error.localizedDescription)
+        }
+    }
+
+    func stopCasting() async {
+        // 停止要发给"正在播的那台"，用户中途在列表里换了选中设备也不能发错
+        let playing = nowPlayingDeviceID.flatMap { id in devices.first(where: { $0.id == id }) }
+            ?? selectedDevice
+        guard let device = playing else { return }
+        pollTask?.cancel()
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepTimerMinutes = nil
+        do {
+            try await SOAP.stop(device: device)
+        } catch {
+            show(error.localizedDescription)
+        }
+        // 同投的几台也要停，不然主设备停了别的还在播。
+        // 光看 castingExtraIDs 会漏：换主设备、换片之后有些设备其实还留在旧内容上，
+        // 集合里已经没有它们了，但它们标记过"正在投"，得一起停掉
+        var alsoStop = castingExtraIDs
+        for (id, state) in targetStatus {
+            if case .casting = state { alsoStop.insert(id) }
+        }
+        alsoStop.remove(device.id)
+        for id in alsoStop {
+            guard let target = devices.first(where: { $0.id == id }) else { continue }
+            try? await SOAP.stop(device: target)
+        }
+        castingExtraIDs.removeAll()
+        castedExtraCount = 0
+        targetStatus.removeAll()
+        nowPlaying = nil
+        nowPlayingDeviceID = nil
+        queueIndex = nil
+        transport = .stopped
+        elapsed = 0
+        duration = 0
+    }
+
+    /// 停掉某台电视上正在播的内容——不区分是不是本 App 投的。
+    /// DLNA 的 Stop 是发给电视本身，不看内容是谁发的，所以别人 App 投的也能停。
+    func stopPlayback(on device: CastDevice) async {
+        let before = await SOAP.transportState(device: device)
+        if let before, before == .noMedia || before == .stopped {
+            show("\(device.name) 现在没有在播放")
+            return
+        }
+        // 自己投的那台走正常收尾，顺带清队列和副屏
+        if isCasting, device.id == nowPlayingDeviceID {
+            await stopCasting()
+            return
+        }
+        do {
+            try await SOAP.stop(device: device)
+        } catch {
+            show("\(device.name) 不收停止指令")
+            return
+        }
+        if castingExtraIDs.contains(device.id) {
+            castingExtraIDs.remove(device.id)
+            castedExtraCount = castingExtraIDs.count
+            targetStatus[device.id] = .idle
+            extraTargetIDs.remove(device.id)
+        }
+        // 回读确认，别报假成功：有些电视自带播放器不理 DLNA
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        let after = await SOAP.transportState(device: device)
+        if let after, after == .playing || after == .paused || after == .transitioning {
+            show("停止指令已送达，但电视还在播（它可能用的是自带播放器）")
+        } else {
+            show("已停止 \(device.name) 上的播放")
+        }
+    }
+
+    /// 向当前设备之外的所有可控制设备发送 Stop，打断别人正在投的内容。
+    func stopOtherDevices() async -> Int {
+        let excludedID = isCasting ? (nowPlayingDeviceID ?? selectedDevice?.id) : nil
+        let others = devices.filter {
+            $0.id != excludedID && !castingExtraIDs.contains($0.id) && $0.controlURL != nil && $0.isReady
+        }
+        guard !others.isEmpty else { return 0 }
+
+        var count = 0
+        await withTaskGroup(of: Bool.self) { group in
+            for device in others {
+                group.addTask {
+                    do {
+                        try await SOAP.stop(device: device)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            for await success in group where success {
+                count += 1
+            }
+        }
+        show(count > 0 ? "已停止 \(count) 台设备上的投屏" : "没有可打断的会话")
+        return count
+    }
+
+    // MARK: - 状态轮询
+
+    /// 结束状态轮询：播完最后一条、不再需要跟电视同步进度时调用，避免一直发请求
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func startPolling(device: CastDevice) {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            let startedAt = Date()
+            var stoppedStreak = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if let state = await SOAP.transportState(device: device) {
+                    if state == .stopped || state == .noMedia {
+                        // 起播 3 秒内电视还没切状态是常态；之后也要连续两次才认，避免误判播完
+                        guard Date().timeIntervalSince(startedAt) > 3 else { continue }
+                        stoppedStreak += 1
+                        self.transport = state
+                        if stoppedStreak >= 2 {
+                            self.handleStopped()
+                            return
+                        }
+                    } else {
+                        stoppedStreak = 0
+                        self.transport = state
+                    }
+                }
+                if let position = await SOAP.position(device: device) {
+                    if !self.isSeeking {
+                        self.elapsed = position.elapsed
+                    }
+                    self.duration = position.duration
+                }
+                if let current = await SOAP.volume(device: device) {
+                    self.volume = current
+                }
+            }
+        }
+    }
+
+    // MARK: - 工具
+
+    func writeTempFile(data: Data, kind: MediaKind) throws -> URL {
+        try writeTempFile(data: data, extension: kind.fileExtension)
+    }
+
+    func writeTempFile(data: Data, extension ext: String) throws -> URL {
+        let directory = tempDirectory()
+        pruneTempFiles(in: directory)
+        let url = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    /// 直接把磁盘上的文件搬进临时目录，不把内容整个读进内存（大视频/无损音频用这条）。
+    @discardableResult
+    func enqueueFile(at source: URL, title: String? = nil, kind: MediaKind? = nil) throws -> MediaItem {
+        let directory = tempDirectory()
+        pruneTempFiles(in: directory)
+
+        let resolvedKind = kind ?? Self.kind(for: source)
+        let ext = source.pathExtension.isEmpty ? resolvedKind.fileExtension : source.pathExtension
+        let target = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+
+        let accessing = source.startAccessingSecurityScopedResource()
+        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
+
+        try FileManager.default.copyItem(at: source, to: target)
+        let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
+
+        var item = MediaItem(title: title ?? source.deletingPathExtension().lastPathComponent,
+                             kind: resolvedKind,
+                             fileURL: target,
+                             byteSize: size)
+        item.remoteURL = nil
+        return item
+    }
+
+    func tempDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("AdbToolkit", isDirectory: true)
+    }
+
+    /// 临时目录里超过 3 小时的旧文件清掉，避免一直堆着占空间。
+    /// 队列里还没播到的条目和正在播的那条必须保留，否则自动续播会 404。
+    private func pruneTempFiles(in directory: URL) {
+        let manager = FileManager.default
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard let files = try? manager.contentsOfDirectory(at: directory,
+                                                           includingPropertiesForKeys: [.contentModificationDateKey],
+                                                           options: [.skipsHiddenFiles]) else { return }
+
+        var keep = Set(queue.compactMap { $0.remoteURL == nil ? $0.fileURL.path : nil })
+        if let currentMediaURL, currentMediaURL.isFileURL { keep.insert(currentMediaURL.path) }
+        // 换过容器的文件可能已经不在队列里（队列存的还是源文件），正在投的那份不能删
+        if let servedFilePath { keep.insert(servedFilePath) }
+
+        let cutoff = Date().addingTimeInterval(-3 * 3600)
+        for file in files {
+            if keep.contains(file.path) { continue }
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, modified > cutoff { continue }
+            try? manager.removeItem(at: file)
+        }
+    }
+
+    func show(_ text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.toast = nil
+        }
+    }
+
+    func shutdown() {
+        pollTask?.cancel()
+        pollTask = nil
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        scanTask?.cancel()
+        scanTask = nil
+        cancelFlag?.cancel()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        server.stop()
+    }
+}
+
+extension Double {
+    var timecode: String {
+        guard self.isFinite, self > 0 else { return "00:00" }
+        let total = Int(self)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+// MARK: - 相册选片（列表页和控制页共用一份，别两处各写一套）
+
+extension CastModel {
+    func importPicked(_ items: [PhotosPickerItem]) async -> [MediaItem] {
+        var loaded: [MediaItem] = []
+        for item in items {
+            if let media = await loadPickerItem(item) { loaded.append(media) }
+        }
+        return loaded
+    }
+
+    func loadPickerItem(_ item: PhotosPickerItem) async -> MediaItem? {
+        guard let type = item.supportedContentTypes.first(where: {
+            $0.conforms(to: .image) || $0.conforms(to: .video) || $0.conforms(to: .audio)
+        }), let kind = MediaKind.from(utType: type) else { return nil }
+
+        switch kind {
+        case .video:
+            guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else { return nil }
+            defer { try? FileManager.default.removeItem(at: movie.url) }
+            return try? enqueueFile(at: movie.url, title: "视频", kind: .video)
+        case .photo:
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else { return nil }
+            let jpeg = image.jpegData(compressionQuality: 0.92) ?? data
+            guard let fileURL = try? writeTempFile(data: jpeg, extension: "jpg") else { return nil }
+            return MediaItem(title: "照片", kind: .photo, fileURL: fileURL, byteSize: Int64(jpeg.count))
+        case .audio:
+            guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+            let ext = type.preferredFilenameExtension ?? "m4a"
+            guard let fileURL = try? writeTempFile(data: data, extension: ext) else { return nil }
+            return MediaItem(title: "音乐", kind: .audio, fileURL: fileURL, byteSize: Int64(data.count))
+        }
+    }
+}

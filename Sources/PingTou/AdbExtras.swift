@@ -1,0 +1,1038 @@
+import AVFoundation
+import Foundation
+import Photos
+import UIKit
+
+// MARK: - 扩展数据模型
+
+struct StatusRow: Identifiable, Hashable {
+    let label: String
+    let value: String
+    var id: String { label }
+}
+
+struct ProcessRow: Identifiable, Hashable {
+    let pid: Int
+    let name: String
+    var id: Int { pid }
+    var packageName: String {
+        let base = name.split(separator: ":").first.map(String.init) ?? name
+        return base
+    }
+}
+
+struct AppDetail: Identifiable, Hashable {
+    let package: String
+    var versionName = ""
+    var versionCode = ""
+    var codePath = ""
+    var dataDir = ""
+    var size = ""
+    var flags = ""
+    var installed = ""
+    var updated = ""
+    var permissions: [String] = []
+    var id: String { package }
+
+    var isSystem: Bool { flags.contains("SYSTEM") }
+}
+
+struct PairRecord: Codable, Identifiable, Hashable {
+    let host: String
+    let port: UInt16
+    let name: String
+    let date: Date
+    var id: String { "\(host):\(port)" }
+}
+
+enum FileSortMode: String, CaseIterable, Identifiable {
+    case name = "名称"
+    case size = "大小"
+    case date = "时间"
+    var id: String { rawValue }
+}
+
+// MARK: - ADB 能力扩展
+
+extension AdbModel {
+
+    static let historyKey = "adb.pair.history"
+    static let imageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "webp", "heic", "bmp", "gif", "tiff"
+    ]
+
+    // MARK: 触控（点按 / 滑动 / 文本）
+
+    func refreshScreenGeometry() async {
+        guard let client else { return }
+        let sizeOut = (try? await client.shell("wm size")) ?? ""
+        let sizes: [CGSize] = sizeOut.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
+            guard let range = line.range(of: #"\d+x\d+"#, options: .regularExpression) else { return nil }
+            let parts = line[range].split(separator: "x").compactMap { Int($0) }
+            guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
+            return CGSize(width: CGFloat(parts[0]), height: CGFloat(parts[1]))
+        }
+        if let effective = sizes.last {
+            devicePixelSize = effective
+        }
+        let densityOut = (try? await client.shell("wm density")) ?? ""
+        let densities: [Int] = densityOut.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
+            guard let range = line.range(of: #"\d+"#, options: .regularExpression) else { return nil }
+            return Int(line[range])
+        }
+        if let effective = densities.last {
+            deviceDensity = effective
+        }
+    }
+
+    func tap(normalized point: CGPoint) async {
+        guard let client, devicePixelSize.width > 0 else { return }
+        let x = Int((point.x * devicePixelSize.width).rounded())
+        let y = Int((point.y * devicePixelSize.height).rounded())
+        _ = try? await client.shell("input tap \(x) \(y)")
+        touchLog = "点按 (\(x), \(y))"
+    }
+
+    func swipe(normalized from: CGPoint, to: CGPoint) async {
+        guard let client, devicePixelSize.width > 0 else { return }
+        let x1 = Int((from.x * devicePixelSize.width).rounded())
+        let y1 = Int((from.y * devicePixelSize.height).rounded())
+        let x2 = Int((to.x * devicePixelSize.width).rounded())
+        let y2 = Int((to.y * devicePixelSize.height).rounded())
+        _ = try? await client.shell("input swipe \(x1) \(y1) \(x2) \(y2) 320")
+        touchLog = "滑动 (\(x1), \(y1)) → (\(x2), \(y2))"
+    }
+
+    func tapAbsolute(x: Int, y: Int) async {
+        guard let client else { return }
+        _ = try? await client.shell("input tap \(x) \(y)")
+        touchLog = "点按 (\(x), \(y))"
+    }
+
+    func sendText(_ text: String) async {
+        guard let client else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var escaped = trimmed.replacingOccurrences(of: " ", with: "%s")
+        escaped = escaped.replacingOccurrences(of: "\"", with: "")
+        let result = (try? await client.shell("input text \(adbShellQuote(escaped))")) ?? ""
+        append("$ input text \(escaped)")
+        if !result.isEmpty { append(result) }
+    }
+
+    // MARK: 录屏（参数可调）
+
+    func startRecording() {
+        guard client != nil else { append("先连接一台设备"); mediaNotice = "先连接一台设备"; return }
+        recording = true
+        recordTask = Task { await recordScreenWithOptions() }
+    }
+
+    /// screenrecord 收到 SIGINT 会正常收尾并写完 moov，文件才可播；
+    /// 直接杀进程会留一个打不开的 mp4
+    func stopRecording() {
+        guard let client else { return }
+        Task {
+            _ = try? await client.shell("pkill -2 -f screenrecord 2>/dev/null || kill -2 $(pidof screenrecord) 2>/dev/null || true")
+            append("已发送停止")
+        }
+    }
+
+    func recordScreenWithOptions() async {
+        guard let client else {
+            append("先连接一台设备")
+            recording = false
+            mediaNotice = "先连接一台设备"
+            return
+        }
+        busy = true
+        recording = true
+        // 中途被取消（断开、换任务）也要把两个标志复位，否则界面会永远停在「停止录制」
+        defer {
+            busy = false
+            recording = false
+        }
+
+        let stamp = Int(Date().timeIntervalSince1970)
+        var args = "--time-limit \(max(5, recordSeconds)) --bit-rate \(max(1, recordBitrate) * 1_000_000)"
+        if recordResolution != "native" {
+            args += " --size \(recordResolution)"
+        }
+        append("开始录屏 \(recordSeconds) 秒…")
+        var saved: URL?
+        var lastDetail = ""
+        // 电视上 /sdcard 未必能开文件，退到 /data/local/tmp 再试
+        for dir in ["/sdcard", "/data/local/tmp"] {
+            let remote = "\(dir)/AdbToolkit-rec-\(stamp).mp4"
+            let output = (try? await client.shell("screenrecord \(args) \(adbShellQuote(remote)) 2>&1")) ?? ""
+            let lowered = output.lowercased()
+            guard !lowered.contains("error"), !lowered.contains("denied"),
+                  !lowered.contains("unable") else {
+                lastDetail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+                continue
+            }
+            // screenrecord 退出后 moov 可能还没落完，先等大小稳定再拉，否则会拖回一个打不开的 mp4
+            var remoteSize = 0
+            for _ in 0..<8 {
+                let text = (try? await client.shell("wc -c < \(adbShellQuote(remote)) 2>/dev/null")) ?? ""
+                remoteSize = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                if remoteSize > 1024 { break }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            guard remoteSize > 1024 else {
+                lastDetail = "screenrecord 只写出 \(remoteSize) 字节，录制可能被中断"
+                _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+                continue
+            }
+            let dest = AppDirs.documents.appendingPathComponent("AdbToolkit-rec-\(stamp).mp4")
+            do {
+                try await client.pullFile(remotePath: remote, to: dest)
+                saved = dest
+                _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+                break
+            } catch {
+                lastDetail = error.localizedDescription
+                _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+            }
+        }
+        guard let video = saved else {
+            let msg = "录屏失败：\(lastDetail.isEmpty ? "screenrecord 没产出文件，这台设备可能不支持录屏" : lastDetail)"
+            append(msg)
+            mediaNotice = msg
+            return
+        }
+        recordedVideo = video
+        do {
+            try await PhotoSaver.saveVideo(video)
+            append("录屏已存进相册：\(video.lastPathComponent)")
+            mediaNotice = "录屏已存进相册（\(video.lastPathComponent)）"
+        } catch {
+            append("录屏存相册失败（文件在「文件」App 里）：\(error.localizedDescription)")
+            mediaNotice = "录屏存相册失败：\(error.localizedDescription)\n文件在「文件」App › Adb Toolkit 里。"
+        }
+    }
+
+    // MARK: 安装（选项 / 装完启动）
+
+    func installApkWithOptions(_ localURL: URL) async {
+        guard let client else { append("先连接一台设备"); return }
+        busy = true
+        defer { busy = false }
+        let accessing = localURL.startAccessingSecurityScopedResource()
+        defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
+
+        var remote: String?
+        do {
+            var flags = "-r"
+            if installDowngrade { flags += " -d" }
+            if installTest { flags += " -t" }
+            if installGrant { flags += " -g" }
+
+            let beforePackages: Set<String>
+            if installLaunch {
+                beforePackages = Set((try? await client.listPackages(includeSystem: true)) ?? [])
+            } else {
+                beforePackages = []
+            }
+
+            let name = localURL.lastPathComponent
+            append("正在安装 \(name) …")
+            mediaNotice = "正在安装 \(name) …"
+
+            // 首选等价于 PC 端 `adb install` 的流式路径：exec:pm install -S <bytes>，
+            // 不往设备写临时文件，各家 ROM 的文件权限差异都绕开了
+            var text = ""
+            var streamed = false
+            // 先看文件大小再决定读不读进内存，超大包直接走推送，避免读包时内存爆掉
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path))?[.size] as? Int ?? 0
+            if fileSize > 1024, fileSize <= 200 * 1024 * 1024,
+               let apk = try? Data(contentsOf: localURL) {
+                do {
+                    text = try await client.installApkStreaming(apk, flags: flags)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    streamed = true
+                } catch is CancellationError {
+                    mediaNotice = "已取消安装"
+                    return
+                } catch {
+                    append("流式安装没走通（\(error.localizedDescription)），改用推送方式")
+                }
+            }
+
+            if !streamed {
+                // 回退：推到设备再 pm install 路径；有些设备 shell 用户写不进 /data/local/tmp
+                var pushed = "/data/local/tmp/\(name)"
+                do {
+                    try await client.pushFile(from: localURL, to: pushed)
+                } catch {
+                    pushed = "/sdcard/Download/\(name)"
+                    try await client.pushFile(from: localURL, to: pushed)
+                }
+                remote = pushed
+                let result = (try? await client.shell("pm install \(flags) \(adbShellQuote(pushed)); echo __RC__$?")) ?? ""
+                text = result.replacingOccurrences(of: "__RC__", with: "rc=")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            append("安装：\(text.isEmpty ? "没有返回结果" : text)")
+            if let remote { _ = try? await client.shell("rm -f \(adbShellQuote(remote))") }
+
+            guard text.contains("Success") else {
+                let hint: String
+                let lowered = text.lowercased()
+                if lowered.contains("user_restricted") || lowered.contains("canceled_by_user") {
+                    hint = "设备端弹窗没确认或被厂商禁止安装"
+                } else if lowered.contains("permission") || lowered.contains("no such") {
+                    hint = "设备不允许从 adb 安装"
+                } else if lowered.contains("signatures") || lowered.contains("testonly") {
+                    hint = "签名冲突，先卸载同名应用"
+                } else {
+                    hint = "设备返回了失败"
+                }
+                mediaNotice = "安装失败：\(text.isEmpty ? "没有返回结果" : text)\n（\(hint)）"
+                return
+            }
+            mediaNotice = "已安装 \(name)"
+            await loadPackages()
+
+            if installLaunch {
+                let afterPackages = Set((try? await client.listPackages(includeSystem: true)) ?? [])
+                if let newPackage = afterPackages.subtracting(beforePackages).first {
+                    _ = try? await client.shell("monkey -p \(adbShellQuote(newPackage)) -c android.intent.category.LAUNCHER 1")
+                    append("已启动 \(newPackage)")
+                }
+            }
+        } catch {
+            append("安装失败：\(error.localizedDescription)")
+            if let remote { _ = try? await client.shell("rm -f \(adbShellQuote(remote))") }
+        }
+    }
+
+    // MARK: 批量应用操作
+
+    func toggleSelection(_ package: String) {
+        if selectedPackages.contains(package) {
+            selectedPackages.remove(package)
+        } else {
+            selectedPackages.insert(package)
+        }
+    }
+
+    func uninstallSelected(_ packages: [String]) async {
+        guard let client, !packages.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        let targets = packages.sorted()
+        selectedPackages.removeAll()
+        for package in targets {
+            do {
+                let result = try await client.uninstallPackage(package)
+                append("卸载 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+            } catch {
+                append("卸载 \(package) 失败：\(error.localizedDescription)")
+            }
+        }
+        await loadPackages()
+    }
+
+    func exportSelected(_ packages: [String]) async {
+        guard !packages.isEmpty else { return }
+        selectedPackages.removeAll()
+        for package in packages.sorted() {
+            await exportApk(package)
+        }
+    }
+
+    // MARK: 应用详情
+
+    func loadAppDetail(_ package: String) async {
+        guard let client else { return }
+        detailLoading = true
+        defer { detailLoading = false }
+
+        var detail = AppDetail(package: package)
+        let out = (try? await client.shell("dumpsys package \(adbShellQuote(package))")) ?? ""
+        var inPermissions = false
+
+        for rawLine in out.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("versionName="), detail.versionName.isEmpty {
+                detail.versionName = String(line.dropFirst("versionName=".count))
+            }
+            if line.hasPrefix("versionCode="), detail.versionCode.isEmpty {
+                detail.versionCode = String(line.dropFirst("versionCode=".count).split(separator: " ").first ?? "")
+            }
+            if line.hasPrefix("codePath="), detail.codePath.isEmpty {
+                detail.codePath = String(line.dropFirst("codePath=".count))
+            }
+            if line.hasPrefix("dataDir="), detail.dataDir.isEmpty {
+                detail.dataDir = String(line.dropFirst("dataDir=".count))
+            }
+            if line.hasPrefix("pkgFlags=["), detail.flags.isEmpty {
+                detail.flags = line
+                    .replacingOccurrences(of: "pkgFlags=[", with: "")
+                    .replacingOccurrences(of: "]", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .split(separator: " ")
+                    .map(String.init)
+                    .joined(separator: " / ")
+            }
+            if line.hasPrefix("firstInstallTime="), detail.installed.isEmpty {
+                detail.installed = String(line.dropFirst("firstInstallTime=".count))
+            }
+            if line.hasPrefix("lastUpdateTime="), detail.updated.isEmpty {
+                detail.updated = String(line.dropFirst("lastUpdateTime=".count))
+            }
+            if line.hasPrefix("requested permissions:") {
+                inPermissions = true
+                continue
+            }
+            if inPermissions {
+                if line.hasPrefix("android.permission.") || line.hasPrefix("com.") {
+                    detail.permissions.append(line)
+                    if detail.permissions.count >= 40 { inPermissions = false }
+                } else if line.isEmpty || line.hasSuffix(":") {
+                    inPermissions = false
+                }
+            }
+        }
+
+        if !detail.codePath.isEmpty,
+           let du = try? await client.shell("du -sh \(adbShellQuote(detail.codePath))"),
+           let first = du.split(separator: "\n").first {
+            detail.size = String(first).split(separator: "\t").first.map(String.init)
+                ?? first.trimmingCharacters(in: .whitespaces)
+        }
+        appDetail = detail
+    }
+
+    // MARK: 设备状态
+
+    func refreshStatus() async {
+        guard let client else { return }
+        var rows: [StatusRow] = []
+
+        if let df = try? await client.shell("df -h /data") {
+            for line in df.split(separator: "\n", omittingEmptySubsequences: true) {
+                let cols = line.split(separator: " ", omittingEmptySubsequences: true)
+                if cols.count >= 6, cols[0] != "Filesystem" {
+                    rows.append(StatusRow(label: "存储",
+                                          value: "可用 \(cols[3]) · 已用 \(cols[2]) · 共 \(cols[1])"))
+                    break
+                }
+            }
+        }
+
+        if let mem = try? await client.shell("cat /proc/meminfo") {
+            var total = 0.0
+            var available = 0.0
+            for line in mem.split(separator: "\n") {
+                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+                if line.hasPrefix("MemTotal:"), parts.count >= 2, let value = Double(parts[1]) { total = value }
+                if line.hasPrefix("MemAvailable:"), parts.count >= 2, let value = Double(parts[1]) { available = value }
+            }
+            if total > 0 {
+                rows.append(StatusRow(label: "内存",
+                                      value: String(format: "可用 %.1f GB · 共 %.1f GB",
+                                                    available / 1_048_576, total / 1_048_576)))
+            }
+        }
+
+        await refreshScreenGeometry()
+        if devicePixelSize.width > 0 {
+            let dpi = deviceDensity > 0 ? " · \(deviceDensity) dpi" : ""
+            rows.append(StatusRow(label: "屏幕",
+                                  value: "\(Int(devicePixelSize.width))×\(Int(devicePixelSize.height))\(dpi)"))
+        }
+
+        if let net = try? await client.shell("ip -f inet addr show wlan0"),
+           let range = net.range(of: #"\d+\.\d+\.\d+\.\d+"#, options: .regularExpression) {
+            rows.append(StatusRow(label: "局域网 IP", value: String(net[range])))
+        }
+
+        if let wifi = try? await client.shell("cmd wifi status") {
+            for line in wifi.split(separator: "\n") where line.contains("SSID") {
+                // 别把整行 WifiInfo 倒出来：只取 SSID 和信号强度
+                if line.contains("<unknown") { continue }
+                var value: String?
+                if let r = line.range(of: #"SSID:\s*\"([^\"]*)\""#, options: .regularExpression) {
+                    let part = String(line[r])
+                    value = part.replacingOccurrences(
+                        of: #"^SSID:\s*\"|\"$"#, with: "", options: .regularExpression)
+                } else if let r = line.range(of: #"SSID:\s*([^,]+)"#, options: .regularExpression) {
+                    value = String(line[r]).replacingOccurrences(
+                        of: #"^SSID:\s*"#, with: "", options: .regularExpression)
+                }
+                if var text = value, !text.isEmpty {
+                    if let r = line.range(of: #"rssi:\s*(-?\d+)"#, options: .regularExpression) {
+                        let rssi = String(line[r]).replacingOccurrences(
+                            of: #"^rssi:\s*"#, with: "", options: .regularExpression)
+                        text += " · \(rssi) dBm"
+                    }
+                    rows.append(StatusRow(label: "Wi-Fi", value: text))
+                    break
+                }
+            }
+        }
+
+        if let temperature = try? await client.shell("cat /sys/class/thermal/thermal_zone0/temp"),
+           let value = Double(temperature.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            rows.append(StatusRow(label: "温度",
+                                  value: String(format: "%.1f ℃", value > 1000 ? value / 1000 : value)))
+        }
+
+        if let uptime = try? await client.shell("cat /proc/uptime"),
+           let seconds = Double(uptime.split(separator: " ").first ?? "") {
+            let hours = Int(seconds) / 3600
+            let minutes = (Int(seconds) % 3600) / 60
+            rows.append(StatusRow(label: "运行时长", value: "\(hours) 小时 \(minutes) 分"))
+        }
+
+        if let abi = try? await client.getDeviceProperty("ro.product.cpu.abi"), !abi.isEmpty {
+            rows.append(StatusRow(label: "CPU 架构", value: abi))
+        }
+
+        if let stay = try? await client.shell("settings get global stay_on_while_plugged_in") {
+            let value = stay.trimmingCharacters(in: .whitespacesAndNewlines)
+            stayAwake = !(value == "0" || value == "null" || value.isEmpty)
+            // "屏幕常亮"不放进状态表：卡片里已经有独立开关行，再列一次就成了两个开关
+        }
+
+        statusRows = rows
+    }
+
+    func setStayAwake(_ on: Bool) async {
+        guard let client else { return }
+        _ = try? await client.shell("svc power stayon \(on ? "true" : "false")")
+        stayAwake = on
+        append(on ? "屏幕常亮已开启" : "屏幕常亮已关闭")
+        if let index = statusRows.firstIndex(where: { $0.label == "屏幕常亮" }) {
+            statusRows[index] = StatusRow(label: "屏幕常亮", value: on ? "开" : "关")
+        }
+    }
+
+    // MARK: 性能快照
+
+    func refreshPerf() async {
+        guard let client, !perfLoading else { return }
+        perfLoading = true
+        defer { perfLoading = false }
+        var rows: [String: String] = [:]
+
+        if let text = try? await client.shell("dumpsys cpuinfo") {
+            for line in text.components(separatedBy: "\n") where line.contains("TOTAL") {
+                if let range = line.range(of: #"\([0-9.]+)%"#, options: .regularExpression) {
+                    rows["CPU"] = String(line[range])
+                }
+            }
+        }
+        // 电视/盒子的 dumpsys cpuinfo 常常没有 TOTAL 行，之前就一直显示“—”。
+        // 退到 /proc/stat 采两次，算这一段的实时占用。
+        if rows["CPU"] == nil, let usage = await sampledCPULoad() {
+            rows["CPU"] = usage
+        }
+
+        if let text = try? await client.shell("cat /proc/meminfo") {
+            var total = 0.0
+            var available = 0.0
+            for line in text.components(separatedBy: "\n") {
+                let parts = line.split(separator: " ")
+                guard parts.count >= 2 else { continue }
+                if parts[0] == "MemTotal:" { total = Double(parts[1]) ?? 0 }
+                if parts[0] == "MemAvailable:" { available = Double(parts[1]) ?? 0 }
+            }
+            if total > 0 {
+                let usedPercent = Int(((total - available) / total * 100).rounded())
+                rows["内存"] = "\(usedPercent)%  (\(Int(total / 1024))MB)"
+            }
+        }
+
+        if let text = try? await client.shell("df /data") {
+            for line in text.components(separatedBy: "\n") where line.hasSuffix("/data") {
+                if let range = line.range(of: #"[0-9]+%"#, options: .regularExpression) {
+                    rows["存储"] = String(line[range])
+                }
+            }
+        }
+
+        if let text = try? await client.shell("dumpsys battery") {
+            for line in text.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("level:") { rows["电量"] = trimmed.replacingOccurrences(of: "level:", with: "").trimmingCharacters(in: .whitespaces) + "%" }
+                if trimmed.hasPrefix("temperature:") {
+                    // dumpsys battery 的单位是 0.1℃，4240 就是 42.4℃，直接拼会变成 "4240°C"
+                    let raw = trimmed.replacingOccurrences(of: "temperature:", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    if let value = Double(raw) {
+                        rows["温度"] = String(format: "%.1f°C", value / 10)
+                    }
+                }
+            }
+        }
+
+        if let text = try? await client.shell("cat /proc/uptime") {
+            if let first = text.split(separator: " ").first, let seconds = Double(first) {
+                let hours = Int(seconds) / 3600
+                let minutes = (Int(seconds) % 3600) / 60
+                rows["已开机"] = "\(hours)h \(minutes)m"
+            }
+        }
+
+        perf = rows
+    }
+
+    // MARK: 进程
+
+    func refreshProcesses() async {
+        guard let client else { return }
+        var rows: [ProcessRow] = []
+
+        for command in ["ps -A -o PID,NAME", "ps -A"] {
+            let out = (try? await client.shell(command)) ?? ""
+            rows = out.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
+                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+                // `ps -A -o PID,NAME`：PID 在第一列
+                if parts.count >= 2, let pid = Int(parts[0]) {
+                    return ProcessRow(pid: pid, name: String(parts[1]))
+                }
+                // 原生 `ps -A`：USER PID PPID VSZ RSS WCHAN ADDR S NAME
+                // 第一列是用户名，PID 在第二列，名字在最后一列——先前的实现只认 parts[0]，
+                // 于是这条兜底永远解析出 0 行，设备不支持 -o 时进程列表整个是空的
+                if parts.count >= 3, let pid = Int(parts[1]) {
+                    let name = String(parts[parts.count - 1])
+                    return ProcessRow(pid: pid, name: name)
+                }
+                return nil
+            }
+            if !rows.isEmpty { break }
+        }
+        processes = rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func killProcess(_ row: ProcessRow) async {
+        guard let client else { return }
+        _ = try? await client.shell("am force-stop \(adbShellQuote(row.packageName))")
+        append("已强杀 \(row.packageName)")
+        await refreshProcesses()
+    }
+
+    // MARK: 文件（排序 / 搜索 / 缩略图）
+
+    func filteredFiles() -> [FileEntry] {
+        let query = fileQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = files
+        if !query.isEmpty {
+            result = result.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        }
+        switch fileSort {
+        case .name:
+            result.sort { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        case .size:
+            result.sort { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                return lhs.size > rhs.size
+            }
+        case .date:
+            result.sort { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                return lhs.modificationDate > rhs.modificationDate
+            }
+        }
+        return result
+    }
+
+    func loadThumbnail(_ entry: FileEntry) async {
+        guard let client, !entry.isDirectory else { return }
+        guard thumbnails[entry.fullPath] == nil else { return }
+        let ext = (entry.name as NSString).pathExtension.lowercased()
+        guard Self.imageExtensions.contains(ext), entry.size > 0, entry.size < 6_000_000 else { return }
+
+        // 先占位，避免列表滚动时重复拉取
+        thumbnails[entry.fullPath] = UIImage()
+        guard let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: 6_000_000) else { return }
+        guard let image = UIImage(data: data) else { return }
+        let thumb = image.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? image
+        thumbnails[entry.fullPath] = thumb
+    }
+
+    // MARK: 日志筛选与导出
+
+    var filteredLogcat: [String] {
+        var result = logcatLines
+        let query = logcatQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            result = result.filter { $0.localizedCaseInsensitiveContains(query) }
+        }
+        if logcatLevel != "全部" {
+            result = result.filter { $0.contains(" \(logcatLevel) ") }
+        }
+        return result
+    }
+
+    func exportLogcat() {
+        exportLogcat(lines: filteredLogcat, suffix: "filtered")
+    }
+
+    /// 导出未经过滤的全量日志。
+    func exportAllLogcat() {
+        exportLogcat(lines: logcatLines, suffix: "all")
+    }
+
+    private func exportLogcat(lines: [String], suffix: String) {
+        let text = lines.joined(separator: "\n")
+        let stamp = Self.logStamp.string(from: Date())
+        let dir = AppDirs.documents
+        let url = dir.appendingPathComponent("logcat-\(suffix)-\(stamp).txt")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            logcatExportURL = url
+            append("日志已导出：\(url.lastPathComponent)（\(lines.count) 行）")
+        } catch {
+            append("日志导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 常用 shell 快捷指令模板：点一下直接执行。
+    static let quickCommands: [(label: String, command: String)] = [
+        ("系统版本", "getprop ro.build.version.release"),
+        ("分辨率", "wm size"),
+        ("电池", "dumpsys battery"),
+        ("存储", "df -h /data"),
+        ("内存", "cat /proc/meminfo | head -8"),
+        ("亮度", "settings get system screen_brightness"),
+        ("当前界面", "dumpsys activity top | head -20"),
+        ("第三方应用", "pm list packages -3"),
+        ("前台进程", "ps -A | head -20"),
+        ("WiFi 设置", "am start -a android.settings.WIFI_SETTINGS"),
+        ("应用设置", "am start -a android.settings.MANAGE_APPLICATIONS_SETTINGS"),
+        ("关于本机", "am start -a android.settings.DEVICE_INFO_SETTINGS")
+    ]
+
+    static let logStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    // MARK: 配对历史 / 自动重连
+
+    func loadHistory() {
+        guard let data = UserDefaults.standard.data(forKey: Self.historyKey),
+              let list = try? JSONDecoder().decode([PairRecord].self, from: data) else { return }
+        history = list
+    }
+
+    func recordHistory(host: String, port: UInt16, name: String) {
+        var list = history
+        list.removeAll { $0.host == host }
+        list.insert(PairRecord(host: host, port: port, name: name, date: Date()), at: 0)
+        if list.count > 12 { list = Array(list.prefix(12)) }
+        history = list
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    func forgetHistory(_ record: PairRecord) {
+        history.removeAll { $0.id == record.id }
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    /// 把主通道已在设备上授权的 ADB 身份复用给 scrcpy-mobile。
+    func prepareMirrorIdentity() throws {
+        let crypto = try ADBCrypto()
+        let privateKey = try crypto.exportPrivateKeyPEM()
+        let publicKey = try crypto.adbPublicKey()
+        guard let documents = FileManager.default.urls(for: .documentDirectory,
+                                                       in: .userDomainMask).first else { return }
+        let directory = documents.appendingPathComponent(".android", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let privateURL = directory.appendingPathComponent("adbkey")
+        try privateKey.write(to: privateURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateURL.path)
+        try publicKey.write(to: directory.appendingPathComponent("adbkey.pub"), options: .atomic)
+    }
+
+    /// 清除本机 ADB 身份、镜像通道密钥和配对历史。
+    /// 安卓端保存的"已配对设备"只能到设备上取消，App 无法远程撤销。
+    func clearPairingData() throws {
+        if connectedHost != nil { disconnect() }
+        installTask?.cancel()
+        installTask = nil
+        installName = nil
+        try ADBCrypto.deleteStoredIdentity()
+
+        history.removeAll()
+        autoConnectTried = false
+        pairingNotice = nil
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.historyKey)
+        defaults.removeObject(forKey: "adb.lastDisplayId")
+
+        // scrcpy-mobile 的 adb-mobile 通道使用 Documents/.android/adbkey
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        if let directory = documents?.appendingPathComponent(".android", isDirectory: true) {
+            for name in ["adbkey", "adbkey.pub"] {
+                let url = directory.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            }
+        }
+        append("已清除本机配对密钥、证书和历史")
+    }
+
+    func tryAutoConnect(extraHosts: [String]) async {
+        guard autoReconnect, connectedHost == nil, !autoConnectTried, let last = history.first else { return }
+        // 用户正在配对面板/二维码页里操作时别自动连，连上会改一堆状态把人正在用的面板挤掉
+        guard !showPairing, !showRecordOptions, !showInstallOptions,
+              qrPairingOpen?() != true, pickerIntent == nil else { return }
+        var candidates = Set(discovered.map(\.host))
+        candidates.formUnion(probedHosts)
+        candidates.formUnion(extraHosts)
+        guard candidates.contains(last.host) else { return }
+        autoConnectTried = true
+        append("自动重连上次设备 \(last.name)")
+        await connect(host: last.host, port: last.port)
+    }
+}
+
+// MARK: - ADB 网段扫描（自己的通道，不依赖 DLNA）
+
+extension AdbModel {
+
+    /// 扫本网段的 5555：老式 `adb tcpip 5555` 设备、车机、电视都开这个口。
+    /// 命中只是"候选"，真正是不是 ADB 由 connect 时的握手决定。
+    func startPortScan(port: UInt16 = 5555, force: Bool = false) {
+        // 正在扫就别重复进；刚扫完且有结果的话 90 秒内也不重扫。
+        // 注意这里不能用 portScanTask != nil 当作"扫完了"的判据——任务结束后指针还在，
+        // 原来那样写会导致第一次扫完之后刷新按钮彻底失效
+        if portScanTask != nil { return }
+        if !force, let last = lastPortScanAt,
+           Date().timeIntervalSince(last) < 90, !probedHosts.isEmpty {
+            return
+        }
+        stopPortScan()
+        guard let iface = NetworkInfo.wifi() else {
+            append("扫描跳过：没有拿到局域网地址")
+            return
+        }
+        let hosts = NetworkInfo.hosts(for: iface)
+        guard !hosts.isEmpty else { return }
+
+        probedHosts = []
+        portScanDone = false
+        append("扫描 \(hosts.count) 台主机的 \(port) 端口…")
+
+        portScanTask = Task { [weak self] in
+            guard let self else { return }
+            await withTaskGroup(of: (String, Bool).self) { group in
+                var iterator = hosts.makeIterator()
+                var inFlight = 0
+                let limit = 48
+
+                self.lastPortScanAt = Date()
+                // 同一台设备上的模拟器/虚拟机（如 Andarium）会把 adbd 转发到本机回环，
+                // 网段扫描扫不到自己，这里单独补一次
+                if await PortProbe.canConnect(host: "127.0.0.1", port: port, timeout: 0.4) {
+                    self.probedHosts.append("127.0.0.1")
+                }
+                while inFlight < limit, let host = iterator.next() {
+                    group.addTask { (host, await PortProbe.canConnect(host: host, port: port)) }
+                    inFlight += 1
+                }
+
+                while let (host, open) = await group.next() {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
+                    if open { self.probedHosts.append(host) }
+                    if let next = iterator.next() {
+                        group.addTask { (next, await PortProbe.canConnect(host: next, port: port)) }
+                    } else {
+                        inFlight -= 1
+                    }
+                }
+            }
+            if !Task.isCancelled {
+                self.append("扫描结束，\(self.probedHosts.count) 个 5555 候选")
+            }
+            // 任务收尾必须把指针放掉，否则下一次扫描永远被"已在扫"挡住
+            self.portScanDone = true
+            self.portScanTask = nil
+        }
+    }
+
+    func stopPortScan() {
+        portScanTask?.cancel()
+        portScanTask = nil
+        portScanDone = true
+    }
+}
+
+// MARK: - 相册保存
+
+enum PhotoSaver {
+    /// iOS 17 上写入相册只申请 addOnly 权限，不读相册
+    static func ensureAddPermission() async -> Bool {
+        await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status == .authorized || status == .limited)
+            }
+        }
+    }
+
+    static func saveImage(_ image: UIImage) async throws {
+        guard await ensureAddPermission() else {
+            throw NSError(domain: "PhotoSaver", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置 › 隐私 › 照片 里选「完全访问」"])
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAsset(from: image)
+        }
+    }
+
+    static func saveVideo(_ url: URL) async throws {
+        guard await ensureAddPermission() else {
+            throw NSError(domain: "PhotoSaver", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置里允许访问照片"])
+        }
+        // 复制到临时目录：Documents 里的文件带 iCloud 标记，PhotoKit 有时直接拒（3302）
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capture-\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: tmp)
+        do {
+            try FileManager.default.copyItem(at: url, to: tmp)
+        } catch {
+            throw NSError(domain: "PhotoSaver", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "读取录制文件失败：\(error.localizedDescription)"])
+        }
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 先按资源方式写（对无音轨的 screenrecord 文件更宽容），失败再退回旧 API
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: tmp, options: nil)
+            }
+            return
+        } catch {
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: tmp)
+                }
+                return
+            } catch {
+                // 两种都失败：重写一遍容器再试一次（Android 出来的 mp4 有些 iOS 不认）
+                if let rewritten = try? await rewriteContainer(tmp),
+                   (try? await PHPhotoLibrary.shared().performChanges {
+                       PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: rewritten)
+                   }) != nil {
+                    try? FileManager.default.removeItem(at: rewritten)
+                    return
+                }
+                throw NSError(domain: "PHPhotosErrorDomain", code: 3302,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                "系统相册拒绝了这段视频（受限访问或容器不兼容）。去设置 › 隐私 › 照片 里把本 App 改成「所有照片」再试。"])
+            }
+        }
+    }
+
+    /// 用 AVFoundation 把视频重新封装成标准 mp4
+    private static func rewriteContainer(_ url: URL) async throws -> URL {
+        let asset = AVURLAsset(url: url)
+        guard let session = AVAssetExportSession(asset: asset,
+                                                 presetName: AVAssetExportPresetPassthrough),
+              session.supportedFileTypes.contains(.mp4) else {
+            throw NSError(domain: "PhotoSaver", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "这段视频没法重新封装"])
+        }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rewrite-\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: out)
+        try await session.export(to: out, as: .mp4)
+        return out
+    }
+}
+
+extension AdbModel {
+    /// 两次读 /proc/stat 求实时 CPU 占用
+    func sampledCPULoad(gap: UInt64 = 600_000_000) async -> String? {
+        func snapshot() async -> (total: Double, idle: Double)? {
+            guard let text = try? await client?.shell("cat /proc/stat") else { return nil }
+            guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix("cpu ") })
+            else { return nil }
+            let parts = line.split(separator: " ").compactMap { Double($0) }
+            guard parts.count >= 5 else { return nil }
+            let idle = parts[3] + parts[4]
+            return (parts.reduce(0, +), idle)
+        }
+        guard let first = await snapshot() else { return nil }
+        try? await Task.sleep(nanoseconds: gap)
+        guard let second = await snapshot() else { return nil }
+        let deltaTotal = second.total - first.total
+        let deltaIdle = second.idle - first.idle
+        guard deltaTotal > 0 else { return nil }
+        let usage = max(0, min(100, Int(((deltaTotal - deltaIdle) / deltaTotal * 100).rounded())))
+        return "\(usage)%"
+    }
+}
+
+// MARK: - 截图（screencap 坏掉的设备改用 screenrecord 抽帧）
+
+extension AdbModel {
+    /// 先走 screencap；本机 screencap 抓帧失败（0 字节文件）时，用 screenrecord 录 1 秒再抽第一帧
+    func grabScreenshot() async throws -> UIImage {
+        if let client,
+           let data = try? await client.takeScreenshot(),
+           let image = UIImage(data: data) {
+            return image
+        }
+        return try await captureFrameFromRecording()
+    }
+
+    func captureFrameFromRecording() async throws -> UIImage {
+        guard let client else {
+            throw NSError(domain: "AdbToolkit", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "先连接一台设备"])
+        }
+        let remote = "/sdcard/frame-\(UUID().uuidString).mp4"
+        let result = (try? await client.shell("screenrecord --time-limit 2 \(adbShellQuote(remote)); echo __RC__$?")) ?? ""
+        let rc = result.components(separatedBy: "__RC__").last?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+        var size = 0
+        for _ in 0..<6 {
+            let text = (try? await client.shell("wc -c < \(adbShellQuote(remote)) 2>/dev/null")) ?? ""
+            size = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            if size > 1024 { break }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        guard size > 1024, let video = try? await client.pullFile(remotePath: remote) else {
+            _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
+            throw NSError(domain: "AdbToolkit", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey:
+                            "screencap 和 screenrecord 都没出东西（screenrecord rc=\(rc)），这台电视可能屏蔽了抓屏"])
+        }
+        _ = try? await client.shell("rm -f \(remote)")
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("frame-\(UUID().uuidString).mp4")
+        try video.write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let asset = AVURLAsset(url: tmp)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let time = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let cg = try generator.copyCGImage(at: time, actualTime: nil)
+        return UIImage(cgImage: cg)
+    }
+}

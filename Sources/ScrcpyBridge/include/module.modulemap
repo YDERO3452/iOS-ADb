@@ -1,0 +1,8 @@
+module ScrcpyBridge {
+    header "ScrcpyADBClient.h"
+    header "ScrcpyRuntime.h"
+    header "ScrcpyCommon.h"
+    header "ScrcpyClientWrapper.h"
+    header "SDLUIKitDelegate+Extend.h"
+    export *
+}

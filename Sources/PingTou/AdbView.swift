@@ -1,0 +1,2035 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+@MainActor
+final class AdbModel: ObservableObject {
+
+    // MARK: - 状态
+
+    @Published var lines: [String] = []
+    /// 终端输入历史，最新的在最后，供 ↑ 翻回上一条
+    @Published var shellHistory: [String] = []
+    @Published var discovered: [DiscoveredDevice] = []
+    @Published var connectedHost: String?
+    @Published var connectedPort: UInt16 = 5555
+    @Published var busy = false
+    /// 正在装的包名，非 nil 时顶栏显示安装进度和取消入口
+    @Published var installName: String?
+    var installTask: Task<Void, Never>?
+    @Published var showPairing = false { didSet { if showPairing { closeOtherSheets(except: "pairing") } } }
+    @Published var info: [String: String] = [:]
+    @Published var packages: [String] = []
+    @Published var showSystemApps = false
+    @Published var screenshot: UIImage?
+    @Published var logcatOn = false
+    @Published var logcatLines: [String] = []
+    @Published var files: [FileEntry] = []
+    @Published var currentPath = "/sdcard"
+    /// 选文件的目的。SwiftUI 同一个视图上挂多个 .fileImporter 会互相压制，
+    /// 只有最后一个生效——这就是"装 APK 点了没反应"的根因。三个入口合并成一个 picker。
+    enum PickerIntent { case installApk, uploadFile, uploadFolder }
+    @Published var pickerIntent: PickerIntent?
+    /// 回调里 read 这个，避免 dismiss 时 pickerIntent 已被置空
+    private(set) var pendingPicker: PickerIntent?
+    @Published var exportNotice: String?
+    /// 截图/录屏这种"一键"操作的结果，必须当场告诉用户，不能只写进日志页
+    @Published var mediaNotice: String?
+    @Published var exportingPackage: String?
+
+    func requestPicker(_ intent: PickerIntent) {
+        // 同一个视图上挂了多个 sheet，同时为 true 会互相压制
+        closeOtherSheets(except: "picker")
+        pendingPicker = intent
+        pickerIntent = intent
+    }
+
+    /// 只允许一个 sheet 开着，避免"点了没反应"
+    func closeOtherSheets(except: String) {
+        if except != "qr", qrPairingOpen?() == true { closeQRPairing?() }
+        if except != "pairing", showPairing { showPairing = false }
+        if except != "record", showRecordOptions { showRecordOptions = false }
+        if except != "install", showInstallOptions { showInstallOptions = false }
+        if except != "picker", pickerIntent != nil { pickerIntent = nil }
+        if except != "detail", appDetail != nil { appDetail = nil }
+    }
+
+    /// 二维码 sheet 的开关在视图层（@State），模型通过这个回调把它关掉
+    var closeQRPairing: (() -> Void)?
+    var qrPairingOpen: (() -> Bool)?
+
+    func clearPendingPicker() { pendingPicker = nil }
+    @Published var showNewDir = false
+    @Published var renameTarget: FileEntry?
+    @Published var recordedVideo: URL?
+    @Published var recording = false
+
+    // MARK: - 扩展状态（触控 / 状态 / 进程 / 详情 / 批量 / 筛选 / 历史）
+
+    @Published var devicePixelSize: CGSize = .zero
+    @Published var deviceDensity: Int = 0
+    @Published var touchLog: String?
+    @Published var recordSeconds = 30
+    @Published var recordResolution = "native"
+    @Published var recordBitrate = 4
+    @Published var showRecordOptions = false { didSet { if showRecordOptions { closeOtherSheets(except: "record") } } }
+    var recordTask: Task<Void, Never>?
+    @Published var installDowngrade = false
+    @Published var installTest = false
+    @Published var installGrant = true
+    @Published var installLaunch = true
+    @Published var showInstallOptions = false { didSet { if showInstallOptions { closeOtherSheets(except: "install") } } }
+    @Published var packageQuery = ""
+    @Published var selectedPackages: Set<String> = []
+    @Published var batchMode = false
+    @Published var appDetail: AppDetail?
+    @Published var detailLoading = false
+    @Published var statusRows: [StatusRow] = []
+    @Published var processes: [ProcessRow] = []
+    @Published var processQuery = ""
+    @Published var stayAwake = false
+    @Published var logcatQuery = ""
+    @Published var logcatLevel = "全部"
+    @Published var logcatExportURL: URL?
+    @Published var fileQuery = ""
+    @Published var fileSort: FileSortMode = .name
+    @Published var thumbnails: [String: UIImage] = [:]
+    @Published var history: [PairRecord] = []
+    /// 性能快照（CPU / 内存 / 存储 / 电量 / 温度）
+    @Published var perf: [String: String] = [:]
+    @Published var perfLoading = false
+    @Published var autoReconnect = true
+    /// 本网段 5555 端口自己扫出来的 ADB 候选（与 DLNA 无关）
+    @Published var probedHosts: [String] = []
+    /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
+    @Published var portScanDone = false
+    var autoConnectTried = false
+
+    var client: ADBClient?
+    private var discovery: ADBDeviceDiscovery?
+    private var discoveryTask: Task<Void, Never>?
+    var portScanTask: Task<Void, Never>?
+    var lastPortScanAt: Date?
+    private var logcatStream: ADBStream?
+    private var logcatTask: Task<Void, Never>?
+
+    // MARK: - 设备发现（mDNS）
+
+    func startDiscovery() {
+        stopDiscovery()
+        let browser = ADBDeviceDiscovery()
+        discovery = browser
+        let stream = browser.start()
+        discoveryTask = Task { [weak self] in
+            for await event in stream {
+                guard let self else { return }
+                switch event {
+                case .devices(let list):
+                    self.discovered = list
+                    self.discoveryNotice = nil
+                    self.discoveryRetries = 0
+                    Task { await self.tryAutoConnect(extraHosts: []) }
+                case .ready:
+                    break
+                case .failure(let message):
+                    self.handleDiscoveryFailure(message)
+                }
+            }
+        }
+    }
+
+    /// mDNS 是系统服务，随时可能被回收（-65569 DefunctConnection）。
+    /// 这里不把系统错误码打到控制台，只做静默重建 + 一行状态；
+    /// 网段扫描是并行主通道，不依赖 mDNS。
+    private func handleDiscoveryFailure(_ message: String) {
+        let noPermission = message.contains("Local Network")
+        discoveryNotice = noPermission
+            ? "本地网络权限未开启：设置 → 本地网络 → 允许"
+            : "正在重连设备发现…"
+        guard !noPermission else { return }   // 没权限重连也没用，等用户去开
+        discoveryRetries += 1
+        let delay = min(8.0, 0.3 * pow(2, Double(discoveryRetries - 1)))
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.connectedHost == nil else { return }
+            self.startDiscovery()
+        }
+    }
+
+    func stopDiscovery() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        discovery?.stop()
+        discovery = nil
+    }
+
+    // MARK: - 连接
+
+    @Published var lastError: String?
+    /// 自动发现不可用时的灰字提示，不跟连接错误抢红字
+    @Published var discoveryNotice: String?
+    private var heartbeatTask: Task<Void, Never>?
+    private var discoveryRetries = 0
+
+    func connect(host: String, port: UInt16 = 5555) async {
+        guard !busy else { return }
+        busy = true
+        lastError = nil
+        // 换设备前先把旧的日志流停掉，否则重连后续还会往同一个列表里灌旧数据
+        stopLogcat()
+        append("正在连接 \(host):\(port) …")
+
+        do {
+            let candidate = try ADBClient()
+            try await candidate.connect(host: host, port: port)
+            await client?.disconnect()
+            client = candidate
+            connectedHost = host
+            connectedPort = port
+            screenshot = nil
+            packages = []
+            info = [:]
+            thumbnails = [:]
+            selectedPackages = []
+            appDetail = nil
+            statusRows = []
+            processes = []
+            logcatExportURL = nil
+            await loadInfo()
+            await loadPackages()
+            await browse(path: "/sdcard")
+            await refreshScreenGeometry()
+            await refreshStatus()
+            recordHistory(host: host, port: port, name: info["型号"] ?? host)
+            append("已连接 \(info["型号"] ?? host)")
+            startHeartbeat()
+        } catch {
+            lastError = "连接失败：\(error.localizedDescription)"
+            append("连接失败：\(error.localizedDescription)")
+        }
+        busy = false
+    }
+
+    /// 手机休眠、换网或者 adbd 掉线时，ADB 不会主动告诉客户端；靠心跳尽早发现
+    private func startHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, !Task.isCancelled, let client = self.client else { return }
+                do {
+                    _ = try await client.shell("echo ok")
+                } catch {
+                    guard self.connectedHost != nil else { return }
+                    self.lastError = "连接已断开：设备可能休眠或换了网络"
+                    self.append("连接已断开：\(error.localizedDescription)")
+                    self.disconnect()
+                    return
+                }
+            }
+        }
+    }
+
+    private func loadInfo() async {
+        guard let client else { return }
+        if let model = try? await client.getDeviceProperty("ro.product.model") { info["型号"] = model }
+        if let android = try? await client.getAndroidVersion() { info["系统"] = "Android \(android)" }
+        if let serial = try? await client.getDeviceSerial() { info["序列号"] = serial }
+        if let battery = try? await client.getBatteryLevel() {
+            info["电量"] = battery.replacingOccurrences(of: "level:", with: "").trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    func loadPackages() async {
+        guard let client else { return }
+        packages = (try? await client.listPackages(includeSystem: showSystemApps)) ?? []
+    }
+
+    func toggleSystemApps() async {
+        showSystemApps.toggle()
+        await loadPackages()
+    }
+
+    // MARK: - 配对
+
+    /// 配对结果：成功后留在面板里显示，由用户决定关不关；失败给原文
+    @Published var pairingNotice: String?
+
+    func pair(host: String, port: UInt16, code: String) async {
+        guard !busy else { return }
+        busy = true
+        pairingNotice = nil
+        append("正在与 \(host):\(port) 配对 …")
+        do {
+            let peer = try await ADBPairing.pair(host: host, port: port, code: code)
+            append("配对成功：\(peer.name)")
+            // 不在这里关面板：以前关掉时会把嵌套的二维码 sheet 一起带走，
+            // 用户看到的就是"配对完直接跳回控制台"。现在留在原地显示结果
+            pairingNotice = "已配对：\(peer.name)"
+        } catch {
+            append("配对失败：\(error.localizedDescription)")
+            pairingNotice = "配对失败：\(error.localizedDescription)"
+        }
+        busy = false
+    }
+
+    // MARK: - 设备操作
+
+    func captureScreenshot() async {
+        guard client != nil else {
+            mediaNotice = "先连接一台设备"
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let image = try await grabScreenshot()
+            screenshot = image
+
+            let size = "\(Int(image.size.width))×\(Int(image.size.height))"
+            append("截图完成 \(size)")
+            do {
+                try await PhotoSaver.saveImage(image)
+                append("截图已存进相册")
+                mediaNotice = "截图已存进相册（\(size)）"
+            } catch {
+                append("存相册失败：\(error.localizedDescription)")
+                mediaNotice = "截图拿到了，但存相册失败：\(error.localizedDescription)"
+            }
+        } catch {
+            append("截图失败：\(error.localizedDescription)")
+            mediaNotice = "截图失败：\(error.localizedDescription)"
+        }
+    }
+
+    func reboot() async {
+        guard let client else { return }
+        do {
+            try await client.reboot()
+            append("已发送重启指令")
+            disconnect()
+        } catch {
+            append("重启失败：\(error.localizedDescription)")
+        }
+    }
+
+    func forceStop(_ package: String) async {
+        guard let client else { return }
+        do {
+            try await client.forceStopApp(package)
+            append("已停止 \(package)")
+        } catch {
+            append("停止失败：\(error.localizedDescription)")
+        }
+    }
+
+    func clearData(_ package: String) async {
+        guard let client else { return }
+        do {
+            let result = try await client.clearAppData(package)
+            append("已清除 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+        } catch {
+            append("清除失败：\(error.localizedDescription)")
+        }
+    }
+
+    func uninstall(_ package: String) async {
+        guard let client else { return }
+        do {
+            let result = try await client.uninstallPackage(package)
+            append("卸载 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+            await loadPackages()
+        } catch {
+            append("卸载失败：\(error.localizedDescription)")
+        }
+    }
+
+
+    // MARK: - 文件管理
+
+    func browse(path: String) async {
+        guard let client else { append("先连接一台设备"); return }
+        do {
+            let entries = try await client.listDirectoryEntries(path)
+            files = entries.sorted { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+            currentPath = path
+        } catch {
+            append("打开目录失败：\(error.localizedDescription)")
+        }
+    }
+
+    func downloadFile(_ entry: FileEntry) async {
+        guard let client else { return }
+        do {
+            let dir = AppDirs.documents
+            let dest = uniqueDestination(dir: dir, name: entry.name)
+            // 流式写盘，超过 64MB 的大文件也能下（内存版 pull 会直接报超限）
+            try await client.pullFile(remotePath: entry.fullPath, to: dest)
+            append("已下载到 \(dest.path)")
+        } catch {
+            append("下载失败：\(error.localizedDescription)")
+        }
+    }
+
+    func saveScreenshotToAlbum() async {
+        guard let image = screenshot else { return }
+        do {
+            try await PhotoSaver.saveImage(image)
+            append("截图已存进相册")
+        } catch {
+            append("存相册失败：\(error.localizedDescription)")
+        }
+    }
+
+
+    // MARK: - 文件上传 / 管理
+
+    func uploadFile(localURL: URL) async {
+        guard let client else { append("先连接一台设备"); return }
+        busy = true
+        defer { busy = false }
+        let accessing = localURL.startAccessingSecurityScopedResource()
+        defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
+        do {
+            let remote = joined(currentPath, localURL.lastPathComponent)
+            append("正在上传 \(localURL.lastPathComponent) …")
+            try await client.pushFile(from: localURL, to: remote)
+            append("已上传到 \(remote)")
+            await browse(path: currentPath)
+        } catch {
+            append("上传失败：\(error.localizedDescription)")
+        }
+    }
+
+    func uploadFolder(localURL: URL) async {
+        guard let client else { append("先连接一台设备"); return }
+        busy = true
+        defer { busy = false }
+        let accessing = localURL.startAccessingSecurityScopedResource()
+        defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let remoteBase = joined(currentPath, localURL.lastPathComponent)
+        do {
+            _ = try await client.shell("mkdir -p \(adbShellQuote(remoteBase))")
+            let enumerator = fm.enumerator(at: localURL, includingPropertiesForKeys: [.isDirectoryKey])
+            var count = 0
+            while let item = enumerator?.nextObject() as? URL {
+                let basePath = localURL.path
+                let rel: String
+                if item.path.hasPrefix(basePath) {
+                    rel = String(item.path.dropFirst(basePath.count))
+                } else {
+                    rel = "/" + item.lastPathComponent
+                }
+                let remote = remoteBase + rel
+                let values = try item.resourceValues(forKeys: [.isDirectoryKey])
+                if values.isDirectory == true {
+                    _ = try await client.shell("mkdir -p \(adbShellQuote(remote))")
+                } else {
+                    try await client.pushFile(from: item, to: remote)
+                    count += 1
+                }
+            }
+            append("文件夹上传完成，共 \(count) 个文件 → \(remoteBase)")
+            await browse(path: currentPath)
+        } catch {
+            append("文件夹上传失败：\(error.localizedDescription)")
+        }
+    }
+
+    func createDirectory(name: String) async {
+        guard let client else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let remote = joined(currentPath, trimmed)
+            _ = try await client.shell("mkdir -p \(adbShellQuote(remote))")
+            append("已创建目录 \(remote)")
+            await browse(path: currentPath)
+        } catch {
+            append("创建失败：\(error.localizedDescription)")
+        }
+    }
+
+    func renameEntry(_ entry: FileEntry, to newName: String) async {
+        guard let client else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let dest = joined(parentDir(entry.fullPath), trimmed)
+            _ = try await client.shell("mv \(adbShellQuote(entry.fullPath)) \(adbShellQuote(dest))")
+            append("已重命名 → \(dest)")
+            renameTarget = nil
+            await browse(path: currentPath)
+        } catch {
+            append("重命名失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteEntry(_ entry: FileEntry) async {
+        guard let client else { return }
+        do {
+            _ = try await client.shell("rm -rf \(adbShellQuote(entry.fullPath))")
+            append("已删除 \(entry.fullPath)")
+            await browse(path: currentPath)
+        } catch {
+            append("删除失败：\(error.localizedDescription)")
+        }
+    }
+
+    func exportApk(_ package: String) async {
+        guard let client else {
+            exportNotice = "还没连上设备"
+            return
+        }
+        exportingPackage = package
+        busy = true
+        defer { busy = false; exportingPackage = nil }
+        do {
+            let pathOutput = try await client.shell("pm path \(adbShellQuote(package)) 2>&1")
+            var remotePaths: [String] = []
+            for raw in pathOutput.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if let range = line.range(of: "package:") {
+                    let path = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    if !path.isEmpty { remotePaths.append(path) }
+                }
+            }
+            guard remotePaths.first != nil else {
+                let detail = pathOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let msg = "导出失败：\(detail.isEmpty ? "pm path 没有返回路径，这个包可能是系统预装且不可读" : detail)"
+                append(msg)
+                exportNotice = msg
+                return
+            }
+            let dir = AppDirs.documents
+            var exported: [String] = []
+            var failures: [String] = []
+            for (index, remotePath) in remotePaths.enumerated() {
+                let name = index == 0 ? "\(package).apk" : "\(package)-split\(index).apk"
+                let dest = uniqueDestination(dir: dir, name: name)
+                do {
+                    try await client.pullFile(remotePath: remotePath, to: dest)
+                    exported.append(dest.lastPathComponent)
+                } catch {
+                    failures.append(error.localizedDescription)
+                }
+            }
+            guard let first = exported.first else {
+                let msg = "导出失败：一个文件都没拉下来（\(failures.first ?? "未知错误")）"
+                append(msg)
+                exportNotice = msg
+                return
+            }
+            let msg = exported.count == 1
+                ? "已导出 \(first)\n\n在「文件」App › 我的 iPhone › Adb Toolkit 里能找到。"
+                : "已导出 \(exported.count) 个文件（base + split）：\(exported.joined(separator: "、"))\n\n都在「文件」App › 我的 iPhone › Adb Toolkit 里。"
+            append(exported.count == 1 ? "已导出 \(first)" : "已导出 \(exported.count) 个文件：\(exported.joined(separator: "、"))")
+            exportNotice = msg
+        } catch {
+            let msg = "导出失败：\(error.localizedDescription)"
+            append(msg)
+            exportNotice = msg
+        }
+    }
+
+    func expandNotifications() async { await run("cmd statusbar expand-notifications") }
+    func collapseNotifications() async { await run("cmd statusbar collapse") }
+
+    // MARK: - 路径辅助
+
+    func joined(_ parent: String, _ child: String) -> String {
+        let p = parent.hasSuffix("/") ? String(parent.dropLast()) : parent
+        return p + "/" + child
+    }
+
+    func uniqueDestination(dir: URL, name: String) -> URL {
+        let fm = FileManager.default
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        let first = dir.appendingPathComponent(name)
+        guard fm.fileExists(atPath: first.path) else { return first }
+        var index = 2
+        while true {
+            let newName = ext.isEmpty ? "\(base)-\(index)" : "\(base)-\(index).\(ext)"
+            let candidate = dir.appendingPathComponent(newName)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
+    }
+
+    func parentDir(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let slash = trimmed.lastIndex(of: "/") else { return "/" }
+        let parent = String(trimmed[..<slash])
+        return parent.isEmpty ? "/" : "/" + parent
+    }
+
+    // MARK: - Shell / 遥控
+
+    func run(_ command: String) async {
+        guard let client else { append("先连接一台设备"); return }
+        guard !busy else { return }
+        let trimmed = command.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        // clear / cls 是本地清屏，不用打到设备上
+        if trimmed == "clear" || trimmed == "cls" { clearConsole(); return }
+        if shellHistory.last != trimmed {
+            shellHistory.append(trimmed)
+            if shellHistory.count > 200 { shellHistory.removeFirst(shellHistory.count - 200) }
+        }
+        // 先回显命令再执行：以前执行完才回显，慢命令期间屏幕上什么都没有，像卡死
+        append("$ \(trimmed)")
+        busy = true
+        do {
+            let output = try await client.shell(trimmed)
+            let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { append("(无输出)") } else {
+                for line in text.split(separator: "\n") { append(String(line)) }
+            }
+        } catch {
+            append("失败：\(error.localizedDescription)")
+            if !client.isConnected { disconnect() }
+        }
+        busy = false
+    }
+
+    /// 遥控按键不进 shell 历史、不占终端的串行队列：
+    /// 连按音量/方向键时一条条排队会丢键，历史里也会灌满 input keyevent
+    func key(_ code: Int) async {
+        guard let client else { return }
+        _ = try? await client.shell("input keyevent \(code)")
+    }
+
+    // MARK: - Logcat
+
+    func toggleLogcat() async {
+        if logcatOn {
+            stopLogcat()
+            return
+        }
+        guard let client else { append("先连接一台设备"); return }
+        do {
+            let stream = try await client.openLogcatStream()
+            logcatStream = stream
+            logcatOn = true
+            logcatTask = Task { await readLogcat(stream) }
+        } catch {
+            append("日志打开失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func readLogcat(_ stream: ADBStream) async {
+        while !Task.isCancelled && !stream.isClosed {
+            do {
+                let message = try await stream.readMessage(timeout: 20)
+                if message.command == ADBCommand.write.rawValue {
+                    try await stream.sendReady()
+                    let text = String(data: message.data, encoding: .utf8) ?? ""
+                    for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+                        appendLogcat(String(line))
+                    }
+                } else if message.command == ADBCommand.close.rawValue {
+                    break
+                }
+            } catch {
+                break
+            }
+        }
+        // 这条流可能是被停掉之后才退出的（刚关又立刻重开的情况）。
+        // 那时界面上的已经是新流，别把新流的状态一起清掉
+        if logcatStream === stream {
+            logcatStream = nil
+            logcatOn = false
+        }
+    }
+
+    private func stopLogcat() {
+        logcatTask?.cancel()
+        logcatTask = nil
+        if let stream = logcatStream {
+            logcatStream = nil
+            Task { try? await stream.close() }
+        }
+        logcatOn = false
+    }
+
+    // MARK: - 断开
+
+    func disconnect() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        stopLogcat()
+        // 录制中直接断开时任务还挂着，界面会永远停在“停止录制”
+        if recording { stopRecording() }
+        recordTask?.cancel()
+        recordTask = nil
+        recording = false
+        installTask?.cancel()
+        installTask = nil
+        installName = nil
+        busy = false
+        // 先抓局部变量再置空：直接在 Task 里读 client 的话，执行时它已经是 nil，
+        // 旧连接永远关不掉（adbd 那边会一直挂着这个会话）
+        let doomed = client
+        client = nil
+        if let doomed {
+            Task { await doomed.disconnect() }
+        }
+        connectedHost = nil
+        info = [:]
+        packages = []
+        screenshot = nil
+        perf = [:]
+        processes = []
+        files = []
+        thumbnails = [:]
+        statusRows = []
+        selectedPackages = []
+        appDetail = nil
+        logcatLines.removeAll()
+        currentPath = "/sdcard"
+        append("已断开")
+    }
+
+    func clearConsole() { lines.removeAll() }
+    func clearLogcat() {
+        logcatLines.removeAll()
+        logcatExportURL = nil
+    }
+
+    func append(_ text: String) {
+        lines.append(text)
+        // 终端要留得住长输出（getprop / dumpsys 一动就几百行）
+        if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
+    }
+
+    private func appendLogcat(_ text: String) {
+        logcatLines.append(text)
+        if logcatLines.count > 300 { logcatLines.removeFirst(logcatLines.count - 300) }
+    }
+}
+
+// MARK: - 界面
+
+struct AdbView: View {
+
+    @ObservedObject var model: CastModel
+    @ObservedObject var adb: AdbModel
+    var onClose: (() -> Void)? = nil
+
+    @State private var pairHost = ""
+    @State private var pairPort = ""
+    @State private var pairCode = ""
+    @State private var connectPort = ""
+    @State private var dirName = ""
+    @State private var renameName = ""
+    @State private var showSortMenu = false
+    @State private var showFileMenu = false
+    @State private var fileMenuTarget: FileEntry?
+    @State private var shellText = ""
+    @State private var page: AdbPage = .info
+    @State private var showCast = false
+    @State private var showMirror = false
+    @State private var showAbout = false
+    @State private var showQRPairing = false {
+        didSet { if showQRPairing { adb.closeOtherSheets(except: "qr") } }
+    }
+
+    private func installBanner(_ name: String) -> some View {
+        HStack(spacing: 10) {
+            MDIndeterminateBar()
+                .frame(width: 54)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("正在安装 \(name)")
+                    .font(MDType.label)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("等设备确认，不会卡住")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+            }
+            Spacer(minLength: 0)
+            MDTextAction("取消", tint: .red) { adb.installTask?.cancel() }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.md3Container)
+    }
+
+    private var topSubtitle: String {
+        guard let host = adb.connectedHost else { return "未连接" }
+        return "\(host):\(adb.connectedPort)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                MDTopBar(adb.connectedHost == nil ? "控制台" : "设备",
+                         subtitle: topSubtitle) {
+                    HStack(spacing: 0) {
+                        topBarIcon("link", "配对设备") {
+                            adb.showPairing = true
+                        }
+                        if adb.connectedHost != nil {
+                            topBarIcon("power", "断开连接", tint: .red) {
+                                adb.disconnect()
+                                page = .info
+                            }
+                        }
+                        if let onClose {
+                            topBarIcon("xmark", "关闭控制台") { onClose() }
+                        } else {
+                            topBarIcon("rectangle.on.rectangle", "投屏") { showCast = true }
+                        }
+                        topBarIcon("info.circle", "关于") { showAbout = true }
+                    }
+                }
+
+                if let name = adb.installName {
+                    installBanner(name)
+                }
+
+                if adb.connectedHost != nil {
+                    MDTabRow(items: AdbPage.allCases,
+                             title: { $0.title },
+                             selection: $page)
+                }
+
+                if adb.connectedHost != nil, page == .terminal {
+                    // 终端是命令行，自己管滚动和底部输入行，不能跟着整页一起滚
+                    TerminalView(adb: adb)
+                } else {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if adb.connectedHost != nil {
+                            pageContent
+                                .transition(.opacity)
+                                .animation(.easeOut(duration: 0.2), value: page)
+                        } else {
+                            deviceList
+                            scanStatus
+                        }
+                        // 已连接时整个未连接区块都不渲染，灰字不会残留
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                }
+                    }
+            }
+            .background(AppBackground())
+            .toolbar(.hidden, for: .navigationBar)
+            .fullScreenCover(isPresented: $showCast) {
+                ContentView(model: model, adb: adb)
+            }
+            .fullScreenCover(isPresented: $showMirror) {
+                MirrorView(adb: adb)
+            }
+            .sheet(isPresented: $showAbout) { AboutView(adb: adb) }
+            .sheet(isPresented: $adb.showPairing) { pairingSheet }
+            .sheet(isPresented: $showQRPairing) { QRCodePairingView(adb: adb) }
+            .sheet(isPresented: $adb.showRecordOptions) { AdbRecordOptionsSheet(adb: adb) }
+            .sheet(isPresented: $adb.showInstallOptions) { AdbInstallOptionsSheet(adb: adb) }
+            .sheet(item: $adb.appDetail) { detail in
+                AdbAppDetailSheet(adb: adb, package: detail.package)
+            }
+            .onAppear {
+                adb.closeQRPairing = { showQRPairing = false }
+                adb.qrPairingOpen = { showQRPairing }
+                adb.loadHistory()
+                adb.startDiscovery()
+                adb.startPortScan()
+                Task {
+                    // 扫描是异步的，2.5 秒时可能还没扫到上次那台；多等几轮再放弃
+                    for _ in 0..<4 {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        if adb.connectedHost != nil { return }
+                        await adb.tryAutoConnect(extraHosts: [])
+                    }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { adb.pickerIntent != nil },
+                set: { if !$0 { adb.pickerIntent = nil } }
+            )) {
+                // 一律按「所有文件」打开：iOS 没有 apk 的 UTType，限定类型会让文件变灰点不动
+                DocumentPicker(allowsMultiple: false,
+                               asCopy: adb.pickerIntent != .uploadFolder,
+                               contentTypes: adb.pickerIntent == .uploadFolder ? [.folder] : [.item]) { urls in
+                    let intent = adb.pendingPicker
+                    adb.clearPendingPicker()
+                    adb.pickerIntent = nil
+                    guard let url = urls.first else { return }
+                    Task {
+                        switch intent {
+                        case .installApk:
+                            adb.installName = url.lastPathComponent
+                            adb.installTask = Task {
+                                await adb.installApkWithOptions(url)
+                                adb.installName = nil
+                                adb.installTask = nil
+                            }
+                        case .uploadFile: await adb.uploadFile(localURL: url)
+                        case .uploadFolder: await adb.uploadFolder(localURL: url)
+                        case .none: break
+                        }
+                    }
+                }
+            }
+            .md3Dialog(
+                title: "导出 APK",
+                message: adb.exportNotice ?? "",
+                isPresented: Binding(
+                    get: { adb.exportNotice != nil },
+                    set: { if !$0 { adb.exportNotice = nil } }
+                ),
+                actions: [MDDialogAction(title: "好") { adb.exportNotice = nil }]
+            )
+            .md3Dialog(
+                title: "相册",
+                message: adb.mediaNotice ?? "",
+                isPresented: Binding(
+                    get: { adb.mediaNotice != nil },
+                    set: { if !$0 { adb.mediaNotice = nil } }
+                ),
+                actions: [MDDialogAction(title: "好") { adb.mediaNotice = nil }]
+            )
+            .md3Dialog(
+                title: "新建目录",
+                field: MDDialogField(placeholder: "目录名", text: $dirName),
+                isPresented: $adb.showNewDir,
+                actions: [
+                    MDDialogAction(title: "取消") { dirName = ""; adb.showNewDir = false },
+                    MDDialogAction(title: "创建") {
+                        Task { await adb.createDirectory(name: dirName) }
+                        dirName = ""
+                        adb.showNewDir = false
+                    }
+                ]
+            )
+            .md3Dialog(
+                title: "重命名",
+                field: MDDialogField(placeholder: "新名称", text: $renameName),
+                isPresented: Binding(
+                    get: { adb.renameTarget != nil },
+                    set: { if !$0 { adb.renameTarget = nil } }
+                ),
+                actions: [
+                    MDDialogAction(title: "取消") { adb.renameTarget = nil },
+                    MDDialogAction(title: "确定") {
+                        if let target = adb.renameTarget {
+                            Task { await adb.renameEntry(target, to: renameName) }
+                        }
+                        renameName = ""
+                        adb.renameTarget = nil
+                    }
+                ]
+            )
+            .md3Menu(
+                title: "排序方式",
+                isPresented: $showSortMenu,
+                items: FileSortMode.allCases.map { mode in
+                    MDDialogAction(title: mode.rawValue) { adb.fileSort = mode }
+                }
+            )
+            .md3Menu(
+                isPresented: $showFileMenu,
+                items: [
+                    MDDialogAction(title: "重命名") {
+                        if let e = fileMenuTarget {
+                            renameName = e.name
+                            adb.renameTarget = e
+                        }
+                        fileMenuTarget = nil
+                    },
+                    MDDialogAction(title: "删除", destructive: true) {
+                        if let e = fileMenuTarget {
+                            Task { await adb.deleteEntry(e) }
+                        }
+                        fileMenuTarget = nil
+                    },
+                    MDDialogAction(title: "取消") { fileMenuTarget = nil }
+                ]
+            )
+        }
+    }
+
+    // MARK: 未连接时的状态
+
+    /// 没连上时只给状态和下一步，不把终端和命令堆在首页
+    private var scanStatus: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                if adb.busy {
+                    MDIndeterminateBar().frame(width: 40)
+                } else {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                }
+                Text(scanStatusText)
+                    .font(MDType.label)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .lineLimit(1)
+            }
+
+            if adb.discovered.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("手机端要打开「无线调试」")
+                        .font(MDType.bodyStrong)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text("Android 11 以上在开发者选项里打开无线调试，勾选“始终允许”；老机型先用 USB 执行 adb tcpip 5555。")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 2)
+            }
+
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(adb.lines.suffix(20).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+            } label: {
+                Text("扫描日志")
+                    .font(MDType.label)
+                    .foregroundStyle(Color.md3Primary)
+            }
+        }
+        .padding(14)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow)
+        }
+    }
+
+    /// 5555 扫描的三种状态要说对：还在扫 / 扫到几台 / 扫完一台没有
+    private var scanStatusText: String {
+        if !adb.probedHosts.isEmpty {
+            return "扫到 \(adb.probedHosts.count) 台开着 5555 的主机"
+        }
+        if adb.portScanDone {
+            return "本网段没扫到 5555（新机型端口是随机的，用无线调试广播或手动配对）"
+        }
+        return "正在扫描本网段的无线调试端口…"
+    }
+
+    // MARK: 分页
+
+    /// 连上之后像甲壳虫那样按功能分栏，不再把所有东西堆在一页里
+    private var pageBar: some View {
+        // 参考 scrcpy / 甲壳虫：分页用一条横向胶囊，选中的填实色。
+        // 之前是 3×2 的网格，跟下面的工具网格叠在一起，整屏全是格子，看着乱。
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(AdbPage.allCases) { item in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.22)) { page = item }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 12, weight: .medium))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(page == item
+                                         ? Color.md3OnPrimaryContainer
+                                         : Color.md3OnSurfaceVariant)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(page == item
+                                      ? Color.md3PrimaryContainer
+                                      : Color.md3ContainerHigh)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 1)
+        }
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
+        switch page {
+        case .info:
+            VStack(alignment: .leading, spacing: 20) {
+                infoCard
+                AdbPerfCard(adb: adb)
+                actionRow
+                if adb.screenshot != nil { screenshotCard }
+                AdbStatusCard(adb: adb)
+            }
+        case .apps:
+            VStack(alignment: .leading, spacing: 14) {
+                packageSection
+                AdbProcessCard(adb: adb)
+            }
+        case .files:
+            fileSection
+        case .logs:
+            logcatSection
+        case .remote:
+            VStack(alignment: .leading, spacing: 14) {
+                AdbTouchPad(adb: adb)
+                keypad
+            }
+        case .terminal:
+            console
+        }
+    }
+
+    // MARK: 设备列表
+
+    private var deviceList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("ADB 无线调试设备")
+                    .font(MDType.labelSmall)
+                    .tracking(0.6)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                Spacer()
+                if !adb.probedHosts.isEmpty {
+                    Text("扫描 \(adb.probedHosts.count)")
+                        .font(MDType.labelSmall)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background { Capsule().fill(Color.md3ContainerHigh) }
+                }
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    adb.startDiscovery()
+                    adb.lastPortScanAt = nil
+                    adb.startPortScan(force: true)
+                } label: {
+                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
+                        adb.startDiscovery()
+                        adb.lastPortScanAt = nil
+                        adb.startPortScan(force: true)
+                    }
+                }
+                .accessibilityLabel("重新搜索设备")
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                TextField("IP 或 IP:端口", text: $connectPort)
+                    .keyboardType(.numbersAndPunctuation)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .font(.system(size: 13, design: .monospaced))
+                Button(adb.busy && adb.connectedHost == nil ? "连接中" : "连接") {
+                    let raw = connectPort.trimmingCharacters(in: .whitespaces)
+                    guard !raw.isEmpty, !adb.busy else { return }
+                    let parts = raw.split(separator: ":")
+                    guard let first = parts.first else { return }
+                    let host = String(first)
+                    if parts.count > 1 {
+                        guard let port = UInt16(parts[1]) else {
+                            adb.append("端口写成 1–65535 的数字")
+                            return
+                        }
+                        Task { await adb.connect(host: host, port: port) }
+                    } else {
+                        Task { await adb.connect(host: host, port: 5555) }
+                    }
+                }
+                .font(MDType.label)
+                .foregroundStyle(Color.md3OnPrimaryContainer)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background { Capsule().fill(Color.md3PrimaryContainer) }
+                .disabled(adb.busy)
+                .opacity(adb.busy ? 0.5 : 1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.md3ContainerHigh)
+            }
+
+            // 连接失败这类信息以前只在终端页可见，这里给一行状态，别让人干等着
+            if adb.connectedHost == nil, let notice = adb.discoveryNotice {
+                Text(notice)
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            } else if adb.connectedHost == nil, let last = adb.lines.last, !last.isEmpty {
+                Text(last)
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(last.contains("连接失败") || last.contains("错误")
+                                     ? Color.md3Error : Color.md3OnSurfaceVariant)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            }
+
+            let rows = mergedRows
+
+            if rows.isEmpty {
+                Text("正在查找无线调试广播，同时扫本网段 5555…")
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3ContainerLow))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await adb.connect(host: row.host, port: row.port) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color.md3ContainerHigh)
+                                    Image(systemName: "terminal")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                                .frame(width: 38, height: 38)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(verbatim: "\(row.host):\(row.port)")
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        if !row.source.isEmpty {
+                                            Text(row.source)
+                                                .font(MDType.labelSmall)
+                                                .foregroundStyle(Color.md3OnSurfaceVariant.opacity(0.8))
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                                if adb.connectedHost == row.host {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.md3Primary)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Color.md3Outline)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if index < rows.count - 1 { MDDivider() }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.md3ContainerLow))
+            }
+        }
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let name: String
+        let host: String
+        let port: UInt16
+        var source: String = ""
+    }
+
+    /// ADB 设备只有三种来源：mDNS 广播（_adb-tls-connect）、本网段 5555 自扫、上次连过的记录。
+    /// 投屏那边的 DLNA / SSDP 结果一律不进这里——协议不同，设备也不同。
+    private var mergedRows: [Row] {
+        var rows = adb.discovered.map {
+            Row(id: $0.id, name: $0.name, host: $0.host, port: $0.port, source: "无线调试广播")
+        }
+        var knownHosts = Set(rows.map(\.host))
+
+        for host in adb.probedHosts where !knownHosts.contains(host) {
+            if host == "127.0.0.1" {
+                rows.append(Row(id: "scan-\(host)", name: "本机虚拟机", host: host, port: 5555, source: "本机回环"))
+            } else {
+                rows.append(Row(id: "scan-\(host)", name: "ADB 设备", host: host, port: 5555, source: "网段扫描"))
+            }
+            knownHosts.insert(host)
+        }
+
+        if let last = adb.history.first, !knownHosts.contains(last.host) {
+            rows.append(Row(id: "history-\(last.id)", name: last.name, host: last.host,
+                            port: last.port, source: "上次连接"))
+        }
+        return rows
+    }
+
+    // MARK: 信息与操作
+
+    private func topBarIcon(_ symbol: String, _ label: String,
+                            tint: Color = Color.md3OnSurfaceVariant,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(label)
+    }
+
+    private var infoCard: some View {
+        MDSection("设备信息") {
+            let keys = adb.info.keys.sorted()
+            ForEach(Array(keys.enumerated()), id: \.offset) { index, key in
+                if index > 0 { MDDivider() }
+                MDRow(key) {
+                    Text(adb.info[key] ?? "")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+    }
+
+    private var actionRow: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+            spacing: 10
+        ) {
+            actionButton("play.rectangle", "实时镜像") { showMirror = true }
+            actionButton("camera", "截图") { Task { await adb.captureScreenshot() } }
+            actionButton("record.circle", adb.recording ? "停止录制" : "录屏") {
+                if adb.recording { adb.stopRecording() } else { adb.showRecordOptions = true }
+            }
+            actionButton("square.and.arrow.up", "装 APK") { adb.requestPicker(.installApk) }
+            actionButton("gearshape", "安装选项") { adb.showInstallOptions = true }
+            actionButton("arrow.clockwise.circle", "重启") { Task { await adb.reboot() } }
+            actionButton("bell", "通知栏") { Task { await adb.expandNotifications() } }
+            actionButton("bell.slash", "收起") { Task { await adb.collapseNotifications() } }
+            actionButton("rectangle.on.rectangle", "最近任务") { Task { await adb.key(187) } }
+            actionButton("lock", "亮灭屏") { Task { await adb.key(26) } }
+            actionButton("gauge", "状态") { Task { await adb.refreshStatus() } }
+            actionButton("speaker.plus", "音量+") { Task { await adb.key(24) } }
+        }
+    }
+
+    private func actionButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 20, weight: .regular))
+                Text(title)
+                    .font(MDType.label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(Color.md3OnSecondaryContainer)
+            .frame(maxWidth: .infinity, minHeight: 62)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3SecondaryContainer))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var screenshotCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("截图")
+                .font(MDType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+            if let image = adb.screenshot {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 180)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            }
+        }
+    }
+
+    // MARK: 应用管理
+
+    private var visiblePackages: [String] {
+        let query = adb.packageQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return adb.packages }
+        return adb.packages.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var packageSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MDPageHeader("应用") {
+                MDTextAction(adb.showSystemApps ? "含系统" : "去系统") {
+                    Task { await adb.toggleSystemApps() }
+                }
+                MDTextAction(adb.batchMode ? "完成" : "批量") {
+                    adb.batchMode.toggle()
+                    if !adb.batchMode { adb.selectedPackages.removeAll() }
+                }
+            }
+
+            MDSearchField(text: $adb.packageQuery, placeholder: "搜索包名", mono: true)
+
+            if adb.batchMode {
+                HStack(spacing: 8) {
+                    Text("已选 \(adb.selectedPackages.count)")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    Spacer()
+                    miniButton("全选") { adb.selectedPackages = Set(visiblePackages) }
+                    miniButton("清空") { adb.selectedPackages.removeAll() }
+                    miniButton("导出") { Task { await adb.exportSelected(Array(adb.selectedPackages)) } }
+                    miniButton("卸载", destructive: true) {
+                        Task { await adb.uninstallSelected(Array(adb.selectedPackages)) }
+                    }
+                }
+            }
+
+            if adb.packages.isEmpty {
+                Text("没有读取到应用包")
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3ContainerLow))
+            } else {
+                let list = visiblePackages
+                VStack(spacing: 0) {
+                    if list.isEmpty {
+                        Text("没有匹配的应用")
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(Array(list.enumerated()), id: \.offset) { index, package in
+                        VStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                if adb.batchMode {
+                                    Image(systemName: adb.selectedPackages.contains(package)
+                                          ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(adb.selectedPackages.contains(package)
+                                                         ? Color.md3Primary : Color.md3Outline)
+                                }
+                                Text(package)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button {
+                                    Task { await adb.loadAppDetail(package) }
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("应用详情")
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if adb.batchMode {
+                                    adb.toggleSelection(package)
+                                } else {
+                                    Task { await adb.loadAppDetail(package) }
+                                }
+                            }
+
+                            if !adb.batchMode {
+                                HStack(spacing: 10) {
+                                    miniButton("停止") { Task { await adb.forceStop(package) } }
+                                    miniButton("清除数据") { Task { await adb.clearData(package) } }
+                                    miniButton(adb.exportingPackage == package ? "导出中…" : "导出 APK") {
+                                        Task { await adb.exportApk(package) }
+                                    }
+                                    miniButton("卸载", destructive: true) { Task { await adb.uninstall(package) } }
+                                    Spacer()
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+
+                        if index < list.count - 1 { MDDivider() }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.md3ContainerLow))
+            }
+        }
+    }
+
+    private func miniButton(_ title: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(destructive ? Color.md3Error : Color.md3OnSurface)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.md3ContainerHigh))
+        }
+        .buttonStyle(.plain)
+    }
+
+
+    // MARK: 文件管理
+
+    private var fileSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MDPageHeader("文件") {
+                MDIconAction("square.and.arrow.up", "上传文件") { adb.requestPicker(.uploadFile) }
+                MDIconAction("folder.badge.plus", "传文件夹") { adb.requestPicker(.uploadFolder) }
+                MDIconAction("folder.badge.plus", "新建目录") { adb.showNewDir = true }
+                if adb.currentPath != "/" && adb.currentPath != "/sdcard" {
+                    MDIconAction("arrow.up.left", "上级目录") {
+                        Task { await adb.browse(path: parentPath(adb.currentPath)) }
+                    }
+                }
+            }
+
+            Text(adb.currentPath)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .padding(.leading, 4)
+
+            HStack(spacing: 8) {
+                MDSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
+                Button { showSortMenu = true } label: {
+                    HStack(spacing: 3) {
+                        Text(adb.fileSort.rawValue)
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .font(MDType.label)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .padding(.horizontal, 12)
+                    .frame(height: 48)
+                    .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.md3ContainerHigh))
+                }
+                .buttonStyle(PressScaleStyle())
+            }
+
+            if adb.files.isEmpty {
+                Text("目录为空或没有访问权限")
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.md3ContainerLow))
+            } else {
+                let list = adb.filteredFiles()
+                VStack(spacing: 0) {
+                    if list.isEmpty {
+                        Text("没有匹配的文件")
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(list) { entry in
+                        HStack(spacing: 8) {
+                            Button {
+                                if entry.isDirectory {
+                                    Task { await adb.browse(path: entry.fullPath) }
+                                } else {
+                                    Task { await adb.downloadFile(entry) }
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    fileIcon(entry)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                            .font(.system(size: 13))
+                                            .lineLimit(1)
+                                        if !entry.isDirectory {
+                                            Text(dateText(entry.modificationDate))
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(Color.md3Outline)
+                                        }
+                                    }
+                                    Spacer()
+                                    if !entry.isDirectory {
+                                        Text(sizeText(entry.size))
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    }
+                                }
+                                .padding(.leading, 14)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                fileMenuTarget = entry
+                                showFileMenu = true
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .frame(width: 36, height: 36)
+                                    .padding(.trailing, 8)
+                            }
+                            .buttonStyle(PressScaleStyle())
+                        }
+                        .task {
+                            if !entry.isDirectory {
+                                await adb.loadThumbnail(entry)
+                            }
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.md3ContainerLow))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileIcon(_ entry: FileEntry) -> some View {
+        if entry.isDirectory {
+            Image(systemName: "folder")
+                .font(.system(size: 14))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 26)
+        } else if let thumb = adb.thumbnails[entry.fullPath] {
+            if thumb.size.width > 0 {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            } else {
+                MDIndeterminateBar()
+                    .frame(width: 22)
+            }
+        } else {
+            Image(systemName: "doc.text")
+                .font(.system(size: 14))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 26)
+        }
+    }
+
+    private func dateText(_ date: Date) -> String {
+        Self.fileDateFormatter.string(from: date)
+    }
+
+    private static let fileDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private func parentPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let slash = trimmed.lastIndex(of: "/") else { return "/" }
+        let parent = String(trimmed[..<slash])
+        return parent.isEmpty ? "/" : "/" + parent
+    }
+
+    private func sizeText(_ bytes: UInt64) -> String {
+        let kb = Double(bytes) / 1024
+        if kb < 1024 { return String(format: "%.0f KB", kb) }
+        let mb = kb / 1024
+        return String(format: "%.1f MB", mb)
+    }
+
+    // MARK: 日志
+
+    private var logcatSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MDPageHeader("日志") {
+                MDTextAction(adb.logcatOn ? "停止" : "开始",
+                             tint: adb.logcatOn ? .red : Color.md3Primary) {
+                    Task { await adb.toggleLogcat() }
+                }
+            }
+
+            HStack(spacing: 8) {
+                MDChip(title: "清空", selected: false) { adb.clearLogcat() }
+                MDChip(title: "导出过滤", selected: false) { adb.exportLogcat() }
+                MDChip(title: "导出全部", selected: false) { adb.exportAllLogcat() }
+                if let url = adb.logcatExportURL {
+                    ShareLink(item: url) {
+                        Text("分享").font(MDType.label)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.md3ContainerHigh))
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(["全部", "V", "I", "W", "E"], id: \.self) { level in
+                    MDChip(title: level, selected: adb.logcatLevel == level) {
+                        adb.logcatLevel = level
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            MDSearchField(text: $adb.logcatQuery, placeholder: "按 tag 或关键字过滤", mono: true)
+
+            let lines = adb.filteredLogcat
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    if lines.isEmpty {
+                        Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Color.md3Outline)
+                    }
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .frame(height: 150)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.md3ContainerLow))
+        }
+    }
+
+    // MARK: 遥控键
+
+    private var keypad: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MDPageHeader("遥控") { EmptyView() }
+
+            VStack(spacing: 8) {
+                keyRow([("chevron.up", 19)])
+                keyRow([("chevron.left", 21), ("circle.circle.fill", 23), ("chevron.right", 22)])
+                keyRow([("chevron.down", 20)])
+                keyRow([("house", 3), ("arrow.uturn.backward", 4), ("minus.circle", 25), ("plus.circle", 24)])
+            }
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow))
+        }
+    }
+
+    private func keyRow(_ items: [(String, Int)]) -> some View {
+        HStack(spacing: 22) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await adb.key(item.1) }
+                } label: {
+                    Image(systemName: item.0)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.md3OnSurface)
+                        .frame(width: 46, height: 44)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.md3ContainerHigh))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: 输出台
+
+    private var console: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MDPageHeader("终端") {
+                MDTextAction("清空") { adb.clearConsole() }
+            }
+
+            let canRun = !shellText.trimmingCharacters(in: .whitespaces).isEmpty
+
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("$")
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.md3Primary)
+                    TextField("shell 命令", text: $shellText)
+                        .font(.system(size: 13, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit {
+                            guard canRun else { return }
+                            Task { await adb.run(shellText); shellText = "" }
+                        }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(Color.md3ContainerHigh))
+
+                MDButton(title: "执行", style: .filled) {
+                    Task { await adb.run(shellText); shellText = "" }
+                }
+                .disabled(!canRun)
+                .opacity(canRun ? 1 : 0.38)
+            }
+
+            Text("常用命令")
+                .font(MDType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .padding(.top, 2)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 3), spacing: 7) {
+                ForEach(AdbModel.quickCommands, id: \.command) { item in
+                    Button {
+                        Task { await adb.run(item.command) }
+                    } label: {
+                        Text(item.label)
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3OnSecondaryContainer)
+                            .lineLimit(1)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.md3SecondaryContainer))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    if adb.lines.isEmpty {
+                        Text("连接后可以执行 shell 命令")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Color.md3Outline)
+                    }
+                    ForEach(Array(adb.lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .frame(height: 140)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.md3ContainerLow))
+        }
+    }
+
+    // MARK: 配对表单
+
+    private var pairingSheet: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("配对设备")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(Color.md3OnSurface)
+                Spacer()
+                MDIconAction("xmark", "关闭") { adb.showPairing = false }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    MDSection(footer: "手机：开发者选项 › 无线调试 › 使用二维码配对设备，扫这个码。") {
+                        Button {
+                            // 二维码 sheet 与配对 sheet 平级，都挂在 AdbView 根上。
+                            // 注意不能在同一帧里"关配对 + 开二维码"：UIKit 正在 dismiss 时收到
+                            // present 请求会直接吞掉，表现就是点一下配对页闪一下又回来。
+                            // 先关，等 dismiss 动画走完再弹。
+                            adb.showPairing = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                showQRPairing = true
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "qrcode")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(Color.md3Primary)
+                                    .frame(width: 24)
+                                Text("二维码配对")
+                                    .font(MDType.body)
+                                    .foregroundStyle(Color.md3OnSurface)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressScaleStyle())
+                    }
+
+                    let candidates = adb.discovered.filter { $0.pairingPort != nil }
+                    if !candidates.isEmpty {
+                        MDSection("广播里发现") {
+                            ForEach(Array(candidates.enumerated()), id: \.element.id) { index, device in
+                                if index > 0 { MDDivider() }
+                                Button {
+                                    pairHost = device.host
+                                    pairPort = String(device.pairingPort ?? 0)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(device.name)
+                                                .font(MDType.body)
+                                                .foregroundStyle(Color.md3OnSurface)
+                                            Text("\(device.host):\(device.pairingPort ?? 0)")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        }
+                                        Spacer(minLength: 8)
+                                        if pairHost == device.host,
+                                           pairPort == String(device.pairingPort ?? 0) {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(Color.md3Primary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PressScaleStyle())
+                            }
+                        }
+                    }
+
+                    MDSection("手动配对", footer: "电视上打开无线调试后会显示配对端口和 6 位配对码。") {
+                        mdField("设备 IP", text: $pairHost, keyboard: .numbersAndPunctuation)
+                        MDDivider()
+                        mdField("配对端口", text: $pairPort, keyboard: .numberPad)
+                        MDDivider()
+                        mdField("配对码", text: $pairCode, keyboard: .numberPad)
+                    }
+
+                    MDButton(title: adb.busy ? "配对中…" : "开始配对",
+                             symbol: "link",
+                             style: .filled) {
+                        guard let port = UInt16(pairPort), port > 0 else {
+                            adb.append("配对端口填错了：应该是电视上显示的 5 位数字")
+                            return
+                        }
+                        Task { await adb.pair(host: pairHost, port: port, code: pairCode) }
+                    }
+                    .disabled(adb.busy || pairHost.isEmpty || pairCode.isEmpty || UInt16(pairPort) == nil)
+
+                    if let notice = adb.pairingNotice {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: notice.hasPrefix("已配对")
+                                  ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                .font(.system(size: 14))
+                                .foregroundStyle(notice.hasPrefix("已配对") ? Color.md3Primary : Color.md3Error)
+                            Text(notice)
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurface)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(notice.hasPrefix("已配对")
+                                      ? Color.md3PrimaryContainer : Color.md3Error.opacity(0.08))
+                        }
+                    }
+
+                    AdbHistoryList(adb: adb, autoReconnect: $adb.autoReconnect) { record in
+                        adb.showPairing = false
+                        Task { await adb.connect(host: record.host, port: record.port) }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(AppBackground())
+        .presentationDetents([.large])
+    }
+
+    private func mdField(_ label: String, text: Binding<String>,
+                         keyboard: UIKeyboardType = .default) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(MDType.body)
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 96, alignment: .leading)
+            TextField("", text: text)
+                .font(MDType.body)
+                .foregroundStyle(Color.md3OnSurface)
+                .keyboardType(keyboard)
+                .multilineTextAlignment(.trailing)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+}
+
+// MARK: - 分页定义
+
+enum AdbPage: String, CaseIterable, Identifiable {
+    case info, apps, files, logs, remote, terminal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .info: return "信息"
+        case .apps: return "应用"
+        case .files: return "文件"
+        case .logs: return "日志"
+        case .remote: return "遥控"
+        case .terminal: return "终端"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .info: return "info.circle"
+        case .apps: return "square.grid.2x2"
+        case .files: return "folder"
+        case .logs: return "doc.text"
+        case .remote: return "circle.grid.cross"
+        case .terminal: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+}

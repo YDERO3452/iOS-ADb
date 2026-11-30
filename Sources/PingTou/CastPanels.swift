@@ -1,0 +1,460 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 播放队列
+
+struct QueueSheet: View {
+    @ObservedObject var model: CastModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("播放队列")
+                    .font(MDType.headline)
+                    .foregroundStyle(Color.md3OnSurface)
+                Spacer()
+                MDTextAction("清空", tint: Color.md3OnSurfaceVariant) {
+                    if model.isCasting { Task { await model.stopCasting() } }
+                    model.queue.removeAll()
+                }
+                MDIconAction("xmark", "关闭") { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    MDSection("共 \(model.queue.count) 条") {
+                        if model.queue.isEmpty {
+                            Text("队列是空的")
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ForEach(Array(model.queue.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { MDDivider() }
+                            queueRow(item)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(AppBackground())
+        .presentationDetents([.medium, .large])
+    }
+
+    private func queueRow(_ item: MediaItem) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: Self.icon(item.kind))
+                .font(.system(size: 15))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurface)
+                    .lineLimit(1)
+                Text(Self.kindLabel(item.kind))
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+            }
+            Spacer(minLength: 8)
+            let playing = model.queueIndex == model.queue.firstIndex(where: { $0.id == item.id })
+            if playing {
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.md3Primary)
+            }
+            MDIconButton(symbol: "xmark", size: 32, style: .plain, tint: Color.md3OnSurfaceVariant) {
+                if let index = model.queue.firstIndex(where: { $0.id == item.id }) {
+                    model.removeQueueItem(at: IndexSet(integer: index))
+                }
+            }
+            .accessibilityLabel("移除 \(item.title)")
+        }
+        .padding(.leading, 14)
+        .contentShape(Rectangle())
+        .onTapGesture { Task { await model.playQueueItem(item) } }
+    }
+
+    static func icon(_ kind: MediaKind) -> String {
+        switch kind {
+        case .photo: return "photo"
+        case .video: return "film"
+        case .audio: return "hifispeaker"
+        }
+    }
+
+    static func kindLabel(_ kind: MediaKind) -> String {
+        switch kind {
+        case .photo: return "照片"
+        case .video: return "视频"
+        case .audio: return "音乐"
+        }
+    }
+}
+
+// MARK: - 网址直投
+
+struct URLCastSheet: View {
+    @ObservedObject var model: CastModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var title = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("网址直投")
+                    .font(MDType.headline)
+                    .foregroundStyle(Color.md3OnSurface)
+                Spacer()
+                MDIconAction("xmark", "关闭") { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    MDSection(footer: "电视能直接访问这个网址时才能播；内网地址、需要登录或 DRM 保护的内容不保证成功。") {
+                        fieldRow("网址", text: $url, placeholder: "http(s)://…", keyboard: .URL)
+                        MDDivider()
+                        fieldRow("标题", text: $title, placeholder: "可留空", keyboard: .default)
+                    }
+
+                    MDButton(title: "投屏", symbol: "play.fill", style: .filled) {
+                        let u = url
+                        let t = title
+                        dismiss()
+                        Task { await model.castRemote(urlString: u, title: t) }
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(AppBackground())
+        .presentationDetents([.medium])
+    }
+
+    private func fieldRow(_ label: String, text: Binding<String>,
+                          placeholder: String, keyboard: UIKeyboardType) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(MDType.body)
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 44, alignment: .leading)
+            TextField(placeholder, text: text)
+                .font(MDType.body)
+                .keyboardType(keyboard)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+    }
+}
+
+// MARK: - WebDAV 浏览
+
+struct WebDAVSheet: View {
+    @ObservedObject var model: CastModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var host = UserDefaults.standard.string(forKey: "webdav.host") ?? ""
+    @State private var user = UserDefaults.standard.string(forKey: "webdav.user") ?? ""
+    @State private var pass = ""
+    @State private var path = ""
+    @State private var entries: [WebDAVEntry] = []
+    @State private var loading = false
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("WebDAV")
+                    .font(MDType.headline)
+                    .foregroundStyle(Color.md3OnSurface)
+                Spacer()
+                MDIconAction("xmark", "关闭") { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        MDFilledField(label: "地址", placeholder: "https://dav.example.com",
+                                      text: $host, keyboard: .URL)
+                        MDFilledField(label: "用户名", placeholder: "可留空", text: $user)
+                        MDFilledField(label: "密码", placeholder: "可留空", text: $pass, secure: true)
+                        HStack(spacing: 8) {
+                            MDButton(title: loading ? "连接中…" : "浏览", style: .filled) {
+                                Task { await browse() }
+                            }
+                            .disabled(loading || host.trimmingCharacters(in: .whitespaces).isEmpty)
+                            if !path.isEmpty {
+                                MDTextAction("上级", tint: Color.md3Primary) {
+                                    path = parent(path)
+                                    Task { await browse() }
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(.top, 4)
+
+                    if let errorText {
+                        Text(errorText)
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3Error)
+                            .padding(.horizontal, 4)
+                    }
+
+                    if !entries.isEmpty {
+                        MDSection(path.isEmpty ? "根目录" : path) {
+                            ForEach(Array(entries.enumerated()), id: \.element.name) { index, entry in
+                                if index > 0 { MDDivider() }
+                                Button {
+                                    if entry.isDirectory {
+                                        path = join(path, entry.name)
+                                        Task { await browse() }
+                                    } else {
+                                        Task { await download(entry) }
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: entry.isDirectory ? "folder" : "doc.text")
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .frame(width: 24)
+                                        Text(entry.name)
+                                            .font(MDType.body)
+                                            .foregroundStyle(Color.md3OnSurface)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if entry.isDirectory {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Color.md3Outline)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(AppBackground())
+        .presentationDetents([.medium, .large])
+        .task {
+            if !host.isEmpty, entries.isEmpty { await browse() }
+        }
+    }
+
+    private func browse() async {
+        guard let base = URL(string: host.trimmingCharacters(in: .whitespaces)) else {
+            errorText = "地址格式不对"
+            return
+        }
+        loading = true
+        errorText = nil
+        do {
+            entries = try await WebDAVClient.list(base: base, path: path, user: user, pass: pass)
+            UserDefaults.standard.set(host, forKey: "webdav.host")
+            UserDefaults.standard.set(user, forKey: "webdav.user")
+        } catch {
+            errorText = error.localizedDescription
+            entries = []
+        }
+        loading = false
+    }
+
+    private func download(_ entry: WebDAVEntry) async {
+        guard let base = URL(string: host.trimmingCharacters(in: .whitespaces)) else { return }
+        guard let url = URL(string: entry.href, relativeTo: base) else { return }
+        do {
+            let localURL = try await WebDAVClient.downloadFile(url, user: user, pass: pass)
+            defer { try? FileManager.default.removeItem(at: localURL) }
+            let item = try model.enqueueFile(at: localURL,
+                                             title: entry.name,
+                                             kind: CastModel.kind(for: url))
+            model.enqueue([item])
+            await model.playQueueItem(item)
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func join(_ parent: String, _ child: String) -> String {
+        parent.isEmpty ? child : "\(parent)/\(child)"
+    }
+
+    private func parent(_ path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<slash])
+    }
+}
+
+// MARK: - 目标选择（AirPlay 式多目标）
+
+struct TargetPickerSheet: View {
+    @ObservedObject var model: CastModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("投到")
+                    .font(MDType.headline)
+                    .foregroundStyle(Color.md3OnSurface)
+                Spacer()
+                if !model.targetDevices.isEmpty {
+                    MDTextAction("全不选", tint: .red) {
+                        if model.isCasting {
+                            Task { await model.stopCasting() }
+                        }
+                        model.selectedDevice = nil
+                        model.extraTargetIDs.removeAll()
+                    }
+                }
+                MDIconAction("xmark", "关闭") { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    MDSection(footer: "第一台是主设备，进度、音量、轮播只控它；其它设备跟着播和停。") {
+                        if model.devices.isEmpty {
+                            Text("还没发现可投的设备")
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ForEach(Array(model.devices.enumerated()), id: \.element.id) { index, device in
+                            if index > 0 { MDDivider() }
+                            row(for: device)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(AppBackground())
+        .presentationDetents([.medium, .large])
+    }
+
+    private func isSelected(_ device: CastDevice) -> Bool {
+        device.id == model.selectedDevice?.id || model.extraTargetIDs.contains(device.id)
+    }
+
+    private func row(for device: CastDevice) -> some View {
+        HStack(spacing: 12) {
+            // 勾选只绑在左侧这块，右侧停止按钮是独立点击区，不会一次点击动两个状态
+            Button {
+                model.toggleTarget(device)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "tv")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .frame(width: 26)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(device.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(device.isReady ? Color.md3OnSurface : Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                    if device.id == model.selectedDevice?.id {
+                        Text("主")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.md3OnPrimaryContainer)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background {
+                                Capsule().fill(Color.md3PrimaryContainer)
+                            }
+                    }
+                }
+                if let state = model.targetStatus[device.id], state != .idle {
+                    Text(statusText(state))
+                        .font(.system(size: 11))
+                        .foregroundStyle(statusColor(state))
+                        .lineLimit(1)
+                } else if !device.subtitle.isEmpty {
+                    Text(device.subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            if device.isReady, device.controlURL != nil {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await model.stopPlayback(on: device) }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .frame(width: 30, height: 30)
+                        .background {
+                            Circle().fill(Color.md3ContainerHigh)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("停止 \(device.name) 上正在播的内容")
+            }
+
+            Image(systemName: isSelected(device) ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 18))
+                .foregroundStyle(isSelected(device) ? Color.md3Primary : Color.md3Outline)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .opacity(device.isReady && device.controlURL != nil ? 1 : 0.4)
+    }
+
+    private func statusText(_ state: TargetState) -> String {
+        switch state {
+        case .casting: return "正在投"
+        case .failed(let message): return "没投上：\(message)"
+        case .idle: return ""
+        }
+    }
+
+    private func statusColor(_ state: TargetState) -> Color {
+        switch state {
+        case .casting: return Color.md3Primary
+        case .failed: return .red
+        case .idle: return Color.md3OnSurfaceVariant
+        }
+    }
+}

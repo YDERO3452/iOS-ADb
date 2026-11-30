@@ -1,0 +1,81 @@
+// swift-tools-version: 6.0
+
+import PackageDescription
+
+let packageDir = Context.packageDirectory
+let scrcpyLibDir = "\(packageDir)/Vendor/scrcpy-mobile/libs/iphoneos/arm64"
+
+let package = Package(
+    name: "PingTou",
+    platforms: [
+        .iOS(.v17),
+        .macOS(.v14),
+    ],
+    products: [
+        .library(
+            name: "PingTou",
+            targets: ["PingTou"]
+        ),
+    ],
+    dependencies: [
+        // 投屏协议层（设备描述 / SOAP / DIDL / MediaRenderer）直接用成熟开源实现
+        .package(url: "https://github.com/CreatureSurvive/UPnPCast.git", from: "1.0.0"),
+        // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
+        .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
+    ],
+    targets: [
+        .target(
+            name: "ScrcpyBridge",
+            path: "Sources/ScrcpyBridge",
+            publicHeadersPath: "include",
+            cSettings: [
+                .headerSearchPath("../../Vendor/scrcpy-mobile/include"),
+                .define("SDL_USE_BUILTIN_OPENGL_DEFINITIONS"),
+            ],
+            linkerSettings: [
+                .linkedLibrary("c++"),
+                .linkedFramework("VideoToolbox"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("QuartzCore"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("GameController"),
+                .linkedFramework("CoreHaptics"),
+                .linkedFramework("CoreMotion"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("UniformTypeIdentifiers"),
+            ]
+        ),
+        .target(
+            name: "PingTou",
+            dependencies: [
+                "ScrcpyBridge",
+                .product(name: "UPnPCast", package: "UPnPCast"),
+                .product(name: "FlyingFox", package: "FlyingFox"),
+            ],
+            resources: [
+                .copy("Resources/scrcpy-server"),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L\(scrcpyLibDir)",
+                    "-lscrcpy", "-lSDL3",
+                    // adb-mobile：scrcpy 的 ADB 连接/配对/通道实现，原样链接
+                    "-ladb", "-lbase", "-lzip", "-lfmtd", "-lfmt",
+                    "-lprotobuf", "-lcrypto", "-lssl", "-ldecrepit",
+                    "-llz4", "-lzstd",
+                    "-lbrotlienc-static", "-lbrotlidec-static", "-lbrotlicommon-static",
+                    "-lavformat", "-lavcodec", "-lavfilter", "-lavdevice",
+                    "-lswscale", "-lswresample", "-lavutil",
+                    "-lz", "-lbz2", "-liconv", "-llzma", "-lxml2",
+                ]),
+            ]
+        ),
+    ]
+)

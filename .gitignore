@@ -1,0 +1,24 @@
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved.bak
+
+# xtool 构建产物
+xtool/
+PingTou-unsigned.ipa
+*.ipa
+.build-number
+
+# macOS / Xcode
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+
+# 本地签名与签名材料（绝不能进仓库）
+*.mobileprovision
+*.p12
+*.cer
+*.pem
+*.key
+Entitlements.plist
