@@ -1,0 +1,11 @@
+# 第三方依赖（静态库与上游头文件）不参与 GitHub 语言统计，
+# 否则首页语言标签会显示成 C，掩盖本项目的 Swift 主体。
+Vendor/**            linguist-vendored
+*.a                   binary
+*.h                   linguist-vendored
+*.c                   linguist-vendored
+*.cmakein             linguist-vendored
+
+# 许可文本按纯文本处理
+LICENSE*              linguist-documentation
+THIRD_PARTY_NOTICES.md linguist-documentation
