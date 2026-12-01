@@ -151,7 +151,7 @@ final class AdbModel: ObservableObject {
                 guard let self else { return }
                 switch event {
                 case .devices(let list):
-                    self.discovered = list
+                    self.discovered = list.filter { !Self.isUnroutableHost($0.host) }
                     self.discoveryNotice = nil
                     self.discoveryRetries = 0
                     Task { await self.tryAutoConnect(extraHosts: []) }
@@ -199,6 +199,11 @@ final class AdbModel: ObservableObject {
 
     func connect(host: String, port: UInt16 = 5555) async {
         guard !busy else { return }
+        if Self.isUnroutableHost(host) {
+            lastError = "\(host) 是链路本地 IPv6 地址，iPhone 这边连不上。用 192.168.x.x 这种 IPv4 地址，或重新扫码配对。"
+            append(lastError ?? "")
+            return
+        }
         busy = true
         lastError = nil
         // 换设备前先把旧的日志流停掉，否则重连后续还会往同一个列表里灌旧数据

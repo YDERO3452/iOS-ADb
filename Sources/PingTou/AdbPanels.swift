@@ -500,7 +500,7 @@ struct AdbHistoryList: View {
                             Text(record.name)
                                 .font(MDType.bodyStrong)
                                 .foregroundStyle(Color.md3OnSurface)
-                            Text("\(record.host):\(record.port)")
+                            Text(verbatim: "\(record.host):\(record.port)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                         }

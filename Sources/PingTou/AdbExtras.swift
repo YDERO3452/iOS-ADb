@@ -735,13 +735,27 @@ extension AdbModel {
 
     // MARK: 配对历史 / 自动重连
 
+    /// 链路本地 IPv6（fe80::）和带 % 接口后缀的地址在 iOS 的 ADB 通道上连不通，
+    /// 169.254 是 IPv4 自动私有地址，同样不落地。这些既不进发现列表也不进历史。
     func loadHistory() {
         guard let data = UserDefaults.standard.data(forKey: Self.historyKey),
               let list = try? JSONDecoder().decode([PairRecord].self, from: data) else { return }
-        history = list
+        history = list.filter { !Self.isUnroutableHost($0.host) }
+        if history.count != list.count, let encoded = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(encoded, forKey: Self.historyKey)
+        }
+    }
+
+    nonisolated static func isUnroutableHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower.hasPrefix("fe80:")
+            || lower.contains("%")
+            || lower.hasPrefix("169.254.")
+            || lower == "::1"
     }
 
     func recordHistory(host: String, port: UInt16, name: String) {
+        guard !Self.isUnroutableHost(host) else { return }
         var list = history
         list.removeAll { $0.host == host }
         list.insert(PairRecord(host: host, port: port, name: name, date: Date()), at: 0)
