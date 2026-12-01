@@ -226,7 +226,7 @@ struct MirrorQualitySheet: View {
             HStack {
                 Text(title).font(MDType.body).foregroundStyle(Color.md3OnSurface)
                 Spacer()
-                Text("\(Int(value.wrappedValue))\(unit)")
+                Text(verbatim: "\(Int(value.wrappedValue))\(unit)")
                     .font(MDType.label)
                     .foregroundStyle(Color.md3Primary)
             }

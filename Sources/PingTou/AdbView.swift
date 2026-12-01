@@ -200,7 +200,7 @@ final class AdbModel: ObservableObject {
     func connect(host: String, port: UInt16 = 5555) async {
         guard !busy else { return }
         if Self.isUnroutableHost(host) {
-            lastError = "\(host) 是链路本地 IPv6 地址，iPhone 这边连不上。用 192.168.x.x 这种 IPv4 地址，或重新扫码配对。"
+            lastError = "\(host) 这个地址 iPhone 连不上（链路本地 IPv6 或自动私有地址），换 192.168.x.x 这种 IPv4，或重新扫码配对。"
             append(lastError ?? "")
             return
         }
@@ -1295,7 +1295,7 @@ struct AdbView: View {
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                 Spacer()
                 if !adb.probedHosts.isEmpty {
-                    Text("扫描 \(adb.probedHosts.count)")
+                    Text(verbatim: "扫描 \(adb.probedHosts.count)")
                         .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .padding(.horizontal, 8)
@@ -1329,10 +1329,18 @@ struct AdbView: View {
                 Button(adb.busy && adb.connectedHost == nil ? "连接中" : "连接") {
                     let raw = connectPort.trimmingCharacters(in: .whitespaces)
                     guard !raw.isEmpty, !adb.busy else { return }
-                    let parts = raw.split(separator: ":")
-                    guard let first = parts.first else { return }
-                    let host = String(first)
-                    if parts.count > 1 {
+                    // IPv6 自带冒号，不能再按 ":" 拆端口，整体当地址、端口走默认
+                    if raw.filter({ $0 == ":" }).count >= 2 {
+                        Task { await adb.connect(host: raw, port: 5555) }
+                        return
+                    }
+                    let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+                    let host = String(parts[0]).trimmingCharacters(in: .whitespaces)
+                    guard !host.isEmpty else {
+                        adb.append("先填设备 IP")
+                        return
+                    }
+                    if parts.count > 1, !parts[1].isEmpty {
                         guard let port = UInt16(parts[1]) else {
                             adb.append("端口写成 1–65535 的数字")
                             return
@@ -1380,7 +1388,7 @@ struct AdbView: View {
                     ProgressView(value: adb.uploadPercent)
                         .tint(Color.md3Primary)
                         .frame(maxWidth: .infinity)
-                    Text("传 \(name) \(Int(adb.uploadPercent * 100))%")
+                    Text(verbatim: "传 \(name) \(Int(adb.uploadPercent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .lineLimit(1)
@@ -1639,7 +1647,7 @@ struct AdbView: View {
 
             if adb.batchMode {
                 HStack(spacing: 8) {
-                    Text("已选 \(adb.selectedPackages.count)")
+                    Text(verbatim: "已选 \(adb.selectedPackages.count)")
                         .font(MDType.label)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                     Spacer()
@@ -1787,7 +1795,7 @@ struct AdbView: View {
                     ProgressView(value: adb.downloadPercent)
                         .tint(Color.md3Primary)
                         .frame(maxWidth: .infinity)
-                    Text("\(name) \(Int(adb.downloadPercent * 100))%")
+                    Text(verbatim: "\(name) \(Int(adb.downloadPercent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .lineLimit(1)
@@ -1888,7 +1896,7 @@ struct AdbView: View {
                                 } label: {
                                     Group {
                                         if adb.downloadingName == entry.name {
-                                            Text("\(Int(adb.downloadPercent * 100))%")
+                                            Text(verbatim: "\(Int(adb.downloadPercent * 100))%")
                                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                                 .foregroundStyle(Color.md3Primary)
                                         } else {
@@ -2225,7 +2233,7 @@ struct AdbView: View {
                                             Text(device.name)
                                                 .font(MDType.body)
                                                 .foregroundStyle(Color.md3OnSurface)
-                                            Text("\(device.host):\(device.pairingPort ?? 0)")
+                                            Text(verbatim: device.pairingPort.map { "\(device.host):\($0)" } ?? device.host)
                                                 .font(.system(size: 11, design: .monospaced))
                                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                         }

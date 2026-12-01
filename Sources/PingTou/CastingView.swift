@@ -182,7 +182,7 @@ struct CastingView: View {
             }
             .overlay(alignment: .topTrailing) {
                 if model.queue.count > 1 {
-                    Text("\((model.queueIndex ?? 0) + 1)/\(model.queue.count)")
+                    Text(verbatim: "\((model.queueIndex ?? 0) + 1)/\(model.queue.count)")
                         .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .padding(.horizontal, 5)
@@ -207,7 +207,7 @@ struct CastingView: View {
                 Text("正在换成 MP4 容器")
                     .font(MDType.label)
                 Spacer(minLength: 0)
-                Text("\(Int(model.prepareFraction * 100))%")
+                Text(verbatim: "\(Int(model.prepareFraction * 100))%")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Color.md3OnSurfaceVariant)
             }
@@ -375,7 +375,7 @@ struct CastingView: View {
                     Image(systemName: model.sleepTimerMinutes == nil ? "moon" : "moon.fill")
                         .font(.system(size: 15, weight: .medium))
                     if let minutes = model.sleepTimerMinutes {
-                        Text("\(minutes)")
+                        Text(verbatim: "\(minutes)")
                             .font(MDType.label)
                     }
                 }
@@ -444,7 +444,7 @@ struct CastingView: View {
                 Task { await model.adjustVolume(by: 8) }
             }
 
-            Text("\(Int(model.volume))")
+            Text(verbatim: "\(Int(model.volume))")
                 .font(MDType.label)
                 .monospacedDigit()
                 .foregroundStyle(Color.md3OnSurfaceVariant)

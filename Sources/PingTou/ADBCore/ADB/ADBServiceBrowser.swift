@@ -153,14 +153,19 @@ public final class ADBServiceBrowser: @unchecked Sendable {
 
                         guard Self.matchesServiceName(name, target: serviceName, type: type) else { continue }
 
-                        let connection = NWConnection(to: result.endpoint, using: .tcp)
+                        let params = NWParameters.tcp
+                        params.allowLocalEndpointReuse = true
+                        if let ipOptions = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+                            ipOptions.version = .v4
+                        }
+                        let connection = NWConnection(to: result.endpoint, using: params)
                         guard session.attach(resolver: connection, endpoint: result.endpoint) else {
                             connection.cancel()
                             continue
                         }
                         connection.stateUpdateHandler = { state in
                             switch state {
-                            case .ready:
+                            case .ready, .waiting:
                                 guard let path = connection.currentPath,
                                       let endpoint = path.remoteEndpoint,
                                       case .hostPort(let host, let port) = endpoint else {

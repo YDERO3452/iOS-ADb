@@ -757,7 +757,7 @@ extension AdbModel {
     func recordHistory(host: String, port: UInt16, name: String) {
         guard !Self.isUnroutableHost(host) else { return }
         var list = history
-        list.removeAll { $0.host == host }
+        list.removeAll { $0.host == host || ($0.name == name && $0.port == port) }
         list.insert(PairRecord(host: host, port: port, name: name, date: Date()), at: 0)
         if list.count > 12 { list = Array(list.prefix(12)) }
         history = list

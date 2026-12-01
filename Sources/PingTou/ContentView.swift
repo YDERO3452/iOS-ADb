@@ -204,7 +204,7 @@ struct ContentView: View {
                     .tracking(0.6)
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                 if !unifiedDevices.isEmpty {
-                    Text("\(unifiedDevices.count)")
+                    Text(verbatim: "\(unifiedDevices.count)")
                         .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .padding(.horizontal, 7)

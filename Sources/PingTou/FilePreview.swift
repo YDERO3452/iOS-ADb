@@ -301,7 +301,7 @@ struct FilePreviewScreen: View {
                 .disabled(imageIndex <= 0 || imageLoading)
                 .opacity(imageIndex <= 0 ? 0.4 : 1)
 
-                Text("\(imageIndex + 1) / \(target.siblings.count)")
+                Text(verbatim: "\(imageIndex + 1) / \(target.siblings.count)")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.8))
 
@@ -366,7 +366,7 @@ struct FilePreviewScreen: View {
                         .progressViewStyle(.linear)
                         .tint(Color.md3Primary)
                         .frame(width: 220)
-                    Text("正在拷到 iPhone \(Int(percent * 100))%")
+                    Text(verbatim: "正在拷到 iPhone \(Int(percent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.7))
                 }

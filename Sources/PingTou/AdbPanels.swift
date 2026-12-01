@@ -85,7 +85,7 @@ struct AdbTouchPad: View {
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                 Spacer()
                 if adb.devicePixelSize.width > 0 {
-                    Text("\(Int(adb.devicePixelSize.width))×\(Int(adb.devicePixelSize.height))")
+                    Text(verbatim: "\(Int(adb.devicePixelSize.width))×\(Int(adb.devicePixelSize.height))")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                 }
@@ -180,7 +180,7 @@ struct AdbProcessCard: View {
                 } else {
                     ForEach(visible) { row in
                         HStack(spacing: 8) {
-                            Text("\(row.pid)")
+                            Text(verbatim: "\(row.pid)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .frame(width: 46, alignment: .trailing)
@@ -195,7 +195,7 @@ struct AdbProcessCard: View {
                         }
                     }
                     if adb.processes.count > visible.count {
-                        Text("只显示前 \(visible.count) 条，输入关键词缩小范围")
+                        Text(verbatim: "只显示前 \(visible.count) 条，输入关键词缩小范围")
                             .font(MDType.labelSmall)
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                     }
@@ -210,7 +210,7 @@ struct AdbProcessCard: View {
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                 Spacer()
                 if !adb.processes.isEmpty {
-                    Text("\(adb.processes.count)")
+                    Text(verbatim: "\(adb.processes.count)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                 }
