@@ -1193,7 +1193,7 @@ struct AdbView: View {
                     Text("手机端要打开「无线调试」")
                         .font(MDType.bodyStrong)
                         .foregroundStyle(Color.md3OnSurface)
-                    Text("Android 11 以上在开发者选项里打开无线调试，勾选“始终允许”；老机型先用 USB 执行 adb tcpip 5555。")
+                    Text("Android 11 以上：开发者选项 → 无线调试，勾选“始终允许”。老机型先 USB 执行 adb tcpip 5555。")
                         .font(MDType.label)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1225,15 +1225,18 @@ struct AdbView: View {
         }
     }
 
-    /// 5555 扫描的三种状态要说对：还在扫 / 扫到几台 / 扫完一台没有
+    /// 唯一的状态来源：只报结果，不解释协议，也不再和下面的空状态卡片说同一件事
     private var scanStatusText: String {
+        if !adb.discovered.isEmpty {
+            return "发现 \(adb.discovered.count) 台设备"
+        }
         if !adb.probedHosts.isEmpty {
-            return "扫到 \(adb.probedHosts.count) 个开着 5555 的地址"
+            return "发现 \(adb.probedHosts.count) 个 5555 地址"
         }
         if adb.portScanDone {
-            return "本网段没扫到 5555（新机型端口是随机的，用无线调试广播或手动配对）"
+            return "没找到设备"
         }
-        return "正在扫描本网段的无线调试端口…"
+        return "正在查找设备…"
     }
 
     // MARK: 分页
@@ -1457,7 +1460,7 @@ struct AdbView: View {
             let rows = mergedRows
 
             if rows.isEmpty {
-                Text("正在查找无线调试广播，同时扫本网段 5555…")
+                Text("还没有设备")
                     .font(MDType.body)
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                     .frame(maxWidth: .infinity, alignment: .leading)

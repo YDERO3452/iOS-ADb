@@ -922,7 +922,11 @@ extension AdbModel {
                 }
             }
             if !Task.isCancelled {
-                self.append("扫描结束，\(self.probedHosts.count) 个 5555 候选")
+                if self.probedHosts.isEmpty {
+                    self.append("扫描完成：没发现开着 5555 的设备")
+                } else {
+                    self.append("扫描完成：\(self.probedHosts.count) 个地址开着 5555")
+                }
             }
             // 任务收尾必须把指针放掉，否则下一次扫描永远被"已在扫"挡住
             self.portScanDone = true
