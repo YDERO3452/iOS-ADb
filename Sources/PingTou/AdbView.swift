@@ -24,7 +24,8 @@ final class AdbModel: ObservableObject {
     @Published var showSystemApps = false
     @Published var screenshot: UIImage?
     @Published var logcatOn = false
-    @Published var logcatLines: [String] = []
+    @Published var logcatLines: [LogcatLine] = []
+    private var logcatSeq = 0
     @Published var files: [FileEntry] = []
     @Published var currentPath = "/sdcard"
     /// 选文件的目的。SwiftUI 同一个视图上挂多个 .fileImporter 会互相压制，
@@ -107,6 +108,8 @@ final class AdbModel: ObservableObject {
     @Published var selectedPackages: Set<String> = []
     @Published var batchMode = false
     @Published var appDetail: AppDetail?
+    /// 详情请求序号：后点的应用要能抢掉前一个还在跑的请求（extension 里也要用，不能 private）
+    var detailSeq = 0
     @Published var detailLoading = false
     @Published var statusRows: [StatusRow] = []
     @Published var processes: [ProcessRow] = []
@@ -495,10 +498,20 @@ final class AdbModel: ObservableObject {
         }
     }
 
+    /// 存相册也进 downloadTask：顶部横幅的取消按钮才管得到，也不能并发两个
+    func startDownloadToAlbum(_ entry: FileEntry) {
+        guard downloadTask == nil else { return }
+        downloadTask = Task {
+            await downloadAndSaveToAlbum(entry)
+            downloadTask = nil
+        }
+    }
+
     /// 下载后直接存相册，不在 Documents 留副本
     func downloadAndSaveToAlbum(_ entry: FileEntry) async {
         guard let client else { append("先连接一台设备"); return }
         downloadingName = entry.name
+        downloadPercent = entry.size > 0 ? 0 : 1
         defer { downloadingName = nil }
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("album-\(UUID().uuidString)-\(entry.name)")
@@ -510,6 +523,8 @@ final class AdbModel: ObservableObject {
                 await model.applyDownloadProgress(Double(p.completedUnits) / Double(total))
             }
             try await saveDownloadToAlbum(tmp)
+        } catch is CancellationError {
+            append("已取消存相册 \(entry.name)")
         } catch {
             append("存相册失败：\(error.localizedDescription)")
         }
@@ -862,6 +877,15 @@ final class AdbModel: ObservableObject {
         installTask?.cancel()
         installTask = nil
         installName = nil
+        // 传输任务挂在旧 client 上，不断掉的话横幅会一直停在某个百分比
+        downloadTask?.cancel()
+        downloadTask = nil
+        downloadingName = nil
+        downloadPercent = 0
+        uploadTask?.cancel()
+        uploadTask = nil
+        uploadingName = nil
+        uploadPercent = 0
         busy = false
         // 先抓局部变量再置空：直接在 Task 里读 client 的话，执行时它已经是 nil，
         // 旧连接永远关不掉（adbd 那边会一直挂着这个会话）
@@ -899,7 +923,9 @@ final class AdbModel: ObservableObject {
     }
 
     private func appendLogcat(_ text: String) {
-        logcatLines.append(text)
+        logcatSeq += 1
+        logcatLines.append(LogcatLine(id: logcatSeq, text: text))
+        // 淘汰后下标会整体前移，所以 id 必须自带、不能用下标
         if logcatLines.count > 300 { logcatLines.removeFirst(logcatLines.count - 300) }
     }
 }
@@ -944,7 +970,7 @@ struct AdbView: View {
             })
             if isMedia {
                 items.append(MDDialogAction(title: "存到相册") {
-                    if let target = fileMenuTarget { Task { await adb.downloadAndSaveToAlbum(target) } }
+                    if let target = fileMenuTarget { adb.startDownloadToAlbum(target) }
                     fileMenuTarget = nil
                 })
             }
@@ -982,7 +1008,7 @@ struct AdbView: View {
                     .foregroundStyle(Color.md3OnSurfaceVariant)
             }
             Spacer(minLength: 0)
-            MDTextAction("取消", tint: .red) {
+            MDTextAction("取消", tint: Color.md3Error) {
                 if isDownload { adb.cancelDownload() } else { adb.cancelUpload() }
             }
         }
@@ -1005,7 +1031,7 @@ struct AdbView: View {
                     .foregroundStyle(Color.md3OnSurfaceVariant)
             }
             Spacer(minLength: 0)
-            MDTextAction("取消", tint: .red) { adb.installTask?.cancel() }
+            MDTextAction("取消", tint: Color.md3Error) { adb.installTask?.cancel() }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1027,7 +1053,7 @@ struct AdbView: View {
                             adb.showPairing = true
                         }
                         if adb.connectedHost != nil {
-                            topBarIcon("power", "断开连接", tint: .red) {
+                            topBarIcon("power", "断开连接", tint: Color.md3Error) {
                                 adb.disconnect(userInitiated: true)
                                 page = .info
                             }
@@ -2058,7 +2084,7 @@ struct AdbView: View {
         VStack(alignment: .leading, spacing: 12) {
             MDPageHeader("日志") {
                 MDTextAction(adb.logcatOn ? "停止" : "开始",
-                             tint: adb.logcatOn ? .red : Color.md3Primary) {
+                             tint: adb.logcatOn ? Color.md3Error : Color.md3Primary) {
                     Task { await adb.toggleLogcat() }
                 }
             }
@@ -2099,8 +2125,8 @@ struct AdbView: View {
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(Color.md3Outline)
                     }
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                    ForEach(lines) { line in
+                        Text(line.text)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                             .textSelection(.enabled)

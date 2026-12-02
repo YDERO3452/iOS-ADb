@@ -609,7 +609,7 @@ struct DeviceRow: View {
     private func statusColor(_ state: TargetState) -> Color {
         switch state {
         case .casting: return Color.md3Primary
-        case .failed: return .red
+        case .failed: return Color.md3Error
         case .idle: return Color.md3Outline
         }
     }

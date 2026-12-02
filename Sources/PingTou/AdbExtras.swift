@@ -369,9 +369,13 @@ extension AdbModel {
     // MARK: 应用详情
 
     func loadAppDetail(_ package: String) async {
-        guard let client, !detailLoading else { return }
+        guard let client else { return }
+        // 同一个包正在刷就不重复拉；换了包则让新请求抢掉旧的
+        if detailLoading, appDetail?.package == package { return }
+        detailSeq += 1
+        let seq = detailSeq
         detailLoading = true
-        defer { detailLoading = false }
+        defer { if seq == detailSeq { detailLoading = false } }
 
         var detail = AppDetail(package: package)
         let out = (try? await client.shell("dumpsys package \(adbShellQuote(package))")) ?? ""
@@ -426,6 +430,8 @@ extension AdbModel {
             detail.size = String(first).split(separator: "\t").first.map(String.init)
                 ?? first.trimmingCharacters(in: .whitespaces)
         }
+        // 期间用户又点了别的应用，这份结果已经过期，丢掉
+        guard seq == detailSeq else { return }
         appDetail = detail
     }
 
@@ -692,22 +698,32 @@ extension AdbModel {
 
         // 先占位，避免列表滚动时重复拉取
         thumbnails[entry.fullPath] = UIImage()
-        guard let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: 6_000_000) else { return }
-        guard let image = UIImage(data: data) else { return }
-        let thumb = image.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? image
+        guard let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: 6_000_000),
+              let image = UIImage(data: data) else {
+            // 占位要撤掉，否则失败一次就永远空着、重进目录也不再重试
+            thumbnails[entry.fullPath] = nil
+            return
+        }
+        // 6MB 图在主线程同步解码会卡列表，改异步缩略图
+        let thumb = await image.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) ?? image
         thumbnails[entry.fullPath] = thumb
+        // 上千张图的目录不能把每张都常驻内存
+        if thumbnails.count > 240 {
+            thumbnails.removeAll()
+            thumbnails[entry.fullPath] = thumb
+        }
     }
 
     // MARK: 日志筛选与导出
 
-    var filteredLogcat: [String] {
+    var filteredLogcat: [LogcatLine] {
         var result = logcatLines
         let query = logcatQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
-            result = result.filter { $0.localizedCaseInsensitiveContains(query) }
+            result = result.filter { $0.text.localizedCaseInsensitiveContains(query) }
         }
         if logcatLevel != "全部" {
-            result = result.filter { $0.contains(" \(logcatLevel) ") }
+            result = result.filter { $0.text.contains(" \(logcatLevel) ") }
         }
         return result
     }
@@ -721,8 +737,8 @@ extension AdbModel {
         exportLogcat(lines: logcatLines, suffix: "all")
     }
 
-    private func exportLogcat(lines: [String], suffix: String) {
-        let text = lines.joined(separator: "\n")
+    private func exportLogcat(lines: [LogcatLine], suffix: String) {
+        let text = lines.map(\.text).joined(separator: "\n")
         let stamp = Self.logStamp.string(from: Date())
         let dir = AppDirs.documents
         let url = dir.appendingPathComponent("logcat-\(suffix)-\(stamp).txt")

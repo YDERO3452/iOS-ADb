@@ -191,3 +191,9 @@ enum TargetState: Equatable {
     case casting
     case failed(String)
 }
+
+/// logcat 行：id 自增，列表淘汰头部时不会让所有行的身份漂移
+struct LogcatLine: Identifiable, Equatable {
+    let id: Int
+    let text: String
+}

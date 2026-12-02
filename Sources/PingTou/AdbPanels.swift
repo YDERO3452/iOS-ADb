@@ -189,7 +189,7 @@ struct AdbProcessCard: View {
                                 .foregroundStyle(Color.md3OnSurface)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
-                            MDTextAction("强杀", tint: .red) {
+                            MDTextAction("强杀", tint: Color.md3Error) {
                                 Task { await adb.killProcess(row) }
                             }
                         }
@@ -247,7 +247,7 @@ struct AdbAppDetailSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    if adb.detailLoading {
+                    if adb.detailLoading && adb.appDetail == nil {
                         HStack(spacing: 10) {
                             MDIndeterminateBar().frame(width: 54)
                             Text("读取中…")
@@ -509,7 +509,7 @@ struct AdbHistoryList: View {
                         }
                         Spacer(minLength: 8)
                         MDTextAction("连接") { onConnect(record) }
-                        MDTextAction("删除", tint: .red) { adb.forgetHistory(record) }
+                        MDTextAction("删除", tint: Color.md3Error) { adb.forgetHistory(record) }
                     }
                     .padding(.leading, 14)
                 }
