@@ -21,7 +21,8 @@ final class MirrorSession: ObservableObject {
     private var overlayWindow: UIWindow?
     /// 兼容触摸：直接走 ADB input tap/swipe，不依赖 scrcpy 控制流。
     /// 任一通道生效即可用，用户不必为「哪条链路坏了」反复出包试。
-    private var compatTouch = false
+    /// 兼容触摸选的是用户的习惯，退出镜像重进不该悄悄重置回实时模式
+    private var compatTouch = UserDefaults.standard.bool(forKey: "mirror.compatTouch")
     private var screenOff = false
     private var gestureStart: CGPoint = .zero
     private var gestureStartTime: CFTimeInterval = 0
@@ -238,6 +239,8 @@ final class MirrorSession: ObservableObject {
         controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         controller.loadViewIfNeeded()
         controller.onToggleCompat = { [weak self] in self?.toggleCompatTouch() }
+        // 恢复上次的兼容开关状态，图标颜色一起同步
+        controller.setCompat(compatTouch)
         controller.onPower = { [weak self] in self?.toggleScreenOff() }
         controller.onClipboard = {
             // 手动兜底：iOS 从其它 App 复制时系统通知有时不触发
@@ -267,7 +270,15 @@ final class MirrorSession: ObservableObject {
     }
 
     private func toggleCompatTouch() {
+        // 从实时切走前，把当前按在画面上的手指补一个抬起事件；
+        // 否则设备端会停在按下状态，表现为拖拽残留或长按误触
+        if !compatTouch {
+            ScrcpyADBClient.injectTouchAction(2, fingerID: 1,
+                                              x: Float(gestureStart.x), y: Float(gestureStart.y),
+                                              pressure: 0)
+        }
         compatTouch.toggle()
+        UserDefaults.standard.set(compatTouch, forKey: "mirror.compatTouch")
         overlay?.setCompat(compatTouch)
     }
 

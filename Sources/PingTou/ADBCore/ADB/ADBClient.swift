@@ -207,8 +207,8 @@ public final class ADBClient: @unchecked Sendable {
 extension ADBClient {
 
     /// Выполняет команду shell v2 и возвращает её текстовый вывод.
-    public func shell(_ command: String) async throws -> String {
-        try await shellV2(command)
+    public func shell(_ command: String, timeout: TimeInterval? = nil) async throws -> String {
+        try await shellV2(command, timeout: timeout)
     }
 
     /// Выполняет команду shell v2 с потоковой выдачей stdout, stderr и кода выхода.
@@ -274,12 +274,12 @@ extension ADBClient {
         }
     }
 
-    private func shellV2(_ command: String) async throws -> String {
+    private func shellV2(_ command: String, timeout: TimeInterval? = nil) async throws -> String {
         let stream = try await openStream(destination: "shell,v2,raw:\(command)")
-        return try await shellV2(over: stream)
+        return try await shellV2(over: stream, timeout: timeout)
     }
 
-    private func shellV2(over stream: ADBStream) async throws -> String {
+    private func shellV2(over stream: ADBStream, timeout: TimeInterval? = nil) async throws -> String {
         let decoder = ShellV2Decoder()
         var output = Data()
         var exitCode: Int?
@@ -287,7 +287,7 @@ extension ADBClient {
         do {
             while exitCode == nil {
                 try Task.checkCancellation()
-                let message = try await stream.readMessage()
+                let message = try await stream.readMessage(timeout: timeout)
                 switch message.commandType {
                 case .write:
                     try await stream.sendReady()

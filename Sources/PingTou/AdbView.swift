@@ -763,17 +763,21 @@ final class AdbModel: ObservableObject {
         // 先回显命令再执行：以前执行完才回显，慢命令期间屏幕上什么都没有，像卡死
         append("$ \(trimmed)")
         busy = true
+        defer { busy = false }
         do {
-            let output = try await client.shell(trimmed)
+            // 没有上限的话，logcat / sleep / top 这类命令会把 busy 永久占住，
+            // 整页按钮全灰掉，自动重连也会被 !busy 挡住
+            let output = try await client.shell(trimmed, timeout: 120)
             let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { append("(无输出)") } else {
                 for line in text.split(separator: "\n") { append(String(line)) }
             }
+        } catch ADBError.timeout {
+            append("命令超过 120 秒，已中断（长驻命令建议用日志页或加 --time-limit）")
         } catch {
             append("失败：\(error.localizedDescription)")
             if !client.isConnected { disconnect() }
         }
-        busy = false
     }
 
     /// 遥控按键不进 shell 历史、不占终端的串行队列：
