@@ -42,6 +42,8 @@ struct PairRecord: Codable, Identifiable, Hashable {
     let port: UInt16
     let name: String
     let date: Date
+    /// 设备序列号（ro.serialno），用来在 IP 变了之后找回同一台
+    var serial: String? = nil
     var id: String { "\(host):\(port)" }
 }
 
@@ -754,11 +756,15 @@ extension AdbModel {
             || lower == "::1"
     }
 
-    func recordHistory(host: String, port: UInt16, name: String) {
+    func recordHistory(host: String, port: UInt16, name: String, serial: String? = nil) {
         guard !Self.isUnroutableHost(host) else { return }
         var list = history
-        list.removeAll { $0.host == host || ($0.name == name && $0.port == port) }
-        list.insert(PairRecord(host: host, port: port, name: name, date: Date()), at: 0)
+        list.removeAll {
+            $0.host == host
+            || ($0.name == name && $0.port == port)
+            || (serial != nil && $0.serial == serial)
+        }
+        list.insert(PairRecord(host: host, port: port, name: name, date: Date(), serial: serial), at: 0)
         if list.count > 12 { list = Array(list.prefix(12)) }
         history = list
         if let data = try? JSONEncoder().encode(list) {
@@ -799,6 +805,8 @@ extension AdbModel {
 
         history.removeAll()
         autoConnectTried = false
+        autoConnectLastAttempt = nil
+        autoConnectSuppressed = false
         pairingNotice = nil
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Self.historyKey)
@@ -818,17 +826,40 @@ extension AdbModel {
     }
 
     func tryAutoConnect(extraHosts: [String]) async {
-        guard autoReconnect, connectedHost == nil, !autoConnectTried, let last = history.first else { return }
+        guard autoReconnect, connectedHost == nil, !busy, !autoConnectSuppressed else { return }
+        guard let last = history.first else { return }
         // 用户正在配对面板/二维码页里操作时别自动连，连上会改一堆状态把人正在用的面板挤掉
         guard !showPairing, !showRecordOptions, !showInstallOptions,
               qrPairingOpen?() != true, pickerIntent == nil else { return }
-        var candidates = Set(discovered.map(\.host))
-        candidates.formUnion(probedHosts)
-        candidates.formUnion(extraHosts)
-        guard candidates.contains(last.host) else { return }
+        // 失败后冷却 20 秒，mDNS 结果一抖就猛连一轮会很吵
+        if let attempt = autoConnectLastAttempt, Date().timeIntervalSince(attempt) < 20 { return }
+
+        var targetHost = last.host
+        var targetPort = last.port
+        var matched = false
+
+        if let device = discovered.first(where: { $0.host == last.host }) {
+            // 同一个 IP 在线：无线调试端口每次重启都会变，必须用广播里的新端口，
+            // 拿历史里那个旧端口去连是必失败的
+            targetPort = device.port
+            matched = true
+        } else if let serial = last.serial, !serial.isEmpty,
+                  let device = discovered.first(where: { $0.name == serial }) {
+            // 路由器重新分配 IP 后靠 mDNS 里的序列号把同一台找回来
+            targetHost = device.host
+            targetPort = device.port
+            matched = true
+        } else if probedHosts.contains(last.host) || extraHosts.contains(last.host) {
+            // 5555 端口自己扫出来的老式设备，端口是固定的
+            targetPort = 5555
+            matched = true
+        }
+
+        guard matched else { return }
         autoConnectTried = true
-        append("自动重连上次设备 \(last.name)")
-        await connect(host: last.host, port: last.port)
+        autoConnectLastAttempt = Date()
+        append("自动重连上次设备 \(last.name)（\(targetHost):\(targetPort)）")
+        await connect(host: targetHost, port: targetPort)
     }
 }
 

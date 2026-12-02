@@ -123,13 +123,25 @@ final class AdbModel: ObservableObject {
     @Published var perf: [String: String] = [:]
     @Published var perfLoading = false
     @Published var autoReconnect: Bool = (UserDefaults.standard.object(forKey: "adb.autoReconnect") as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(autoReconnect, forKey: "adb.autoReconnect") }
+        didSet {
+            UserDefaults.standard.set(autoReconnect, forKey: "adb.autoReconnect")
+            // 重新打开开关就该重新获得自动重连资格，否则关一次再开就永远不连了
+            if autoReconnect {
+                autoConnectTried = false
+                autoConnectLastAttempt = nil
+                autoConnectSuppressed = false
+            }
+        }
     }
     /// 本网段 5555 端口自己扫出来的 ADB 候选（与 DLNA 无关）
     @Published var probedHosts: [String] = []
     /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
     @Published var portScanDone = false
     var autoConnectTried = false
+    /// 上次自动重连尝试的时间，失败后给冷却
+    var autoConnectLastAttempt: Date?
+    /// 用户主动点了"断开"，别让发现回调立刻把连接又连回去
+    var autoConnectSuppressed = false
 
     var client: ADBClient?
     private var discovery: ADBDeviceDiscovery?
@@ -217,6 +229,7 @@ final class AdbModel: ObservableObject {
             client = candidate
             connectedHost = host
             connectedPort = port
+            autoConnectSuppressed = false
             screenshot = nil
             packages = []
             info = [:]
@@ -231,7 +244,7 @@ final class AdbModel: ObservableObject {
             await browse(path: "/sdcard")
             await refreshScreenGeometry()
             await refreshStatus()
-            recordHistory(host: host, port: port, name: info["型号"] ?? host)
+            recordHistory(host: host, port: port, name: info["型号"] ?? host, serial: info["序列号"])
             append("已连接 \(info["型号"] ?? host)")
             startHeartbeat()
         } catch {
@@ -816,7 +829,8 @@ final class AdbModel: ObservableObject {
 
     // MARK: - 断开
 
-    func disconnect() {
+    func disconnect(userInitiated: Bool = false) {
+        if userInitiated { autoConnectSuppressed = true }
         heartbeatTask?.cancel()
         heartbeatTask = nil
         stopLogcat()
@@ -969,7 +983,7 @@ struct AdbView: View {
                         }
                         if adb.connectedHost != nil {
                             topBarIcon("power", "断开连接", tint: .red) {
-                                adb.disconnect()
+                                adb.disconnect(userInitiated: true)
                                 page = .info
                             }
                         }
@@ -2295,7 +2309,16 @@ struct AdbView: View {
 
                     AdbHistoryList(adb: adb, autoReconnect: $adb.autoReconnect) { record in
                         adb.showPairing = false
-                        Task { await adb.connect(host: record.host, port: record.port) }
+                        var host = record.host
+                        var port = record.port
+                        if let live = adb.discovered.first(where: { $0.host == record.host }) {
+                            port = live.port
+                        } else if let serial = record.serial, !serial.isEmpty,
+                                  let live = adb.discovered.first(where: { $0.name == serial }) {
+                            host = live.host
+                            port = live.port
+                        }
+                        Task { await adb.connect(host: host, port: port) }
                     }
                 }
                 .padding(.horizontal, 16)
