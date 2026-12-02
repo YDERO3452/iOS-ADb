@@ -44,6 +44,8 @@ struct PairRecord: Codable, Identifiable, Hashable {
     let date: Date
     /// 设备序列号（ro.serialno），用来在 IP 变了之后找回同一台
     var serial: String? = nil
+    /// 发现时的 mDNS 实例名（adb- 前缀已去掉），非标准广播的设备也能认回来
+    var mdnsName: String? = nil
     var id: String { "\(host):\(port)" }
 }
 
@@ -319,6 +321,21 @@ extension AdbModel {
         }
     }
 
+    /// 把 pm uninstall 的失败码翻成人话，别只丢原始英文
+    nonisolated static func uninstallFailureReason(_ text: String) -> String {
+        let lower = text.lowercased()
+        if lower.contains("delete_failed_internal_error") || lower.contains("not installed for") {
+            return "系统应用或受管应用不能卸载"
+        }
+        if lower.contains("delete_failed_device_policy_manager") {
+            return "设备策略禁止卸载"
+        }
+        if lower.contains("delete_failed_user_restricted") {
+            return "当前用户不允许卸载"
+        }
+        return text.isEmpty ? "设备没有返回结果" : text
+    }
+
     func uninstallSelected(_ packages: [String]) async {
         guard let client, !packages.isEmpty else { return }
         busy = true
@@ -328,7 +345,12 @@ extension AdbModel {
         for package in targets {
             do {
                 let result = try await client.uninstallPackage(package)
-                append("卸载 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+                let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.contains("Success") {
+                    append("已卸载 \(package)")
+                } else {
+                    append("卸载 \(package) 失败：\(Self.uninstallFailureReason(trimmed))")
+                }
             } catch {
                 append("卸载 \(package) 失败：\(error.localizedDescription)")
             }
@@ -347,7 +369,7 @@ extension AdbModel {
     // MARK: 应用详情
 
     func loadAppDetail(_ package: String) async {
-        guard let client else { return }
+        guard let client, !detailLoading else { return }
         detailLoading = true
         defer { detailLoading = false }
 
@@ -756,15 +778,18 @@ extension AdbModel {
             || lower == "::1"
     }
 
-    func recordHistory(host: String, port: UInt16, name: String, serial: String? = nil) {
+    func recordHistory(host: String, port: UInt16, name: String,
+                       serial: String? = nil, mdnsName: String? = nil) {
         guard !Self.isUnroutableHost(host) else { return }
         var list = history
         list.removeAll {
             $0.host == host
             || ($0.name == name && $0.port == port)
             || (serial != nil && $0.serial == serial)
+            || (mdnsName != nil && $0.mdnsName == mdnsName)
         }
-        list.insert(PairRecord(host: host, port: port, name: name, date: Date(), serial: serial), at: 0)
+        list.insert(PairRecord(host: host, port: port, name: name, date: Date(),
+                               serial: serial, mdnsName: mdnsName), at: 0)
         if list.count > 12 { list = Array(list.prefix(12)) }
         history = list
         if let data = try? JSONEncoder().encode(list) {
@@ -841,6 +866,12 @@ extension AdbModel {
         if let device = discovered.first(where: { $0.host == last.host }) {
             // 同一个 IP 在线：无线调试端口每次重启都会变，必须用广播里的新端口，
             // 拿历史里那个旧端口去连是必失败的
+            targetPort = device.port
+            matched = true
+        } else if let mdns = last.mdnsName, !mdns.isEmpty,
+                  let device = discovered.first(where: { $0.name == mdns }) {
+            // 实例名比序列号更贴近广播本身，电视/盒子注册非标准名时也能认回来
+            targetHost = device.host
             targetPort = device.port
             matched = true
         } else if let serial = last.serial, !serial.isEmpty,

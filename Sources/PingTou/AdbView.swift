@@ -246,7 +246,9 @@ final class AdbModel: ObservableObject {
             await browse(path: "/sdcard")
             await refreshScreenGeometry()
             await refreshStatus()
-            recordHistory(host: host, port: port, name: info["型号"] ?? host, serial: info["序列号"])
+            recordHistory(host: host, port: port, name: info["型号"] ?? host,
+                          serial: info["序列号"],
+                          mdnsName: discovered.first(where: { $0.host == host })?.name)
             append("已连接 \(info["型号"] ?? host)")
             startHeartbeat()
         } catch {
@@ -387,7 +389,12 @@ final class AdbModel: ObservableObject {
         guard let client else { return }
         do {
             let result = try await client.uninstallPackage(package)
-            append("卸载 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.contains("Success") else {
+                append("卸载 \(package) 失败：\(Self.uninstallFailureReason(trimmed))")
+                return
+            }
+            append("已卸载 \(package)")
             await loadPackages()
             if appDetail?.package == package { appDetail = nil }
         } catch {
@@ -959,6 +966,31 @@ struct AdbView: View {
         return items
     }
 
+    /// 下载/上传切到别的分页后也要能看到，不然任务在跑、界面上什么都没有
+    private func transferBanner(name: String, percent: Double, isDownload: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: isDownload ? "arrow.down.circle" : "arrow.up.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(Color.md3Primary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(isDownload ? "正在下载" : "正在上传") \(name)")
+                    .font(MDType.label)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: "\(Int(percent * 100))%")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+            }
+            Spacer(minLength: 0)
+            MDTextAction("取消", tint: .red) {
+                if isDownload { adb.cancelDownload() } else { adb.cancelUpload() }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.md3Container)
+    }
+
     private func installBanner(_ name: String) -> some View {
         HStack(spacing: 10) {
             MDIndeterminateBar()
@@ -1011,6 +1043,10 @@ struct AdbView: View {
 
                 if let name = adb.installName {
                     installBanner(name)
+                } else if let name = adb.downloadingName {
+                    transferBanner(name: name, percent: adb.downloadPercent, isDownload: true)
+                } else if let name = adb.uploadingName {
+                    transferBanner(name: name, percent: adb.uploadPercent, isDownload: false)
                 }
 
                 if adb.connectedHost != nil {
@@ -2328,6 +2364,10 @@ struct AdbView: View {
                         var host = record.host
                         var port = record.port
                         if let live = adb.discovered.first(where: { $0.host == record.host }) {
+                            port = live.port
+                        } else if let mdns = record.mdnsName, !mdns.isEmpty,
+                                  let live = adb.discovered.first(where: { $0.name == mdns }) {
+                            host = live.host
                             port = live.port
                         } else if let serial = record.serial, !serial.isEmpty,
                                   let live = adb.discovered.first(where: { $0.name == serial }) {

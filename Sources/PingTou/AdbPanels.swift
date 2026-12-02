@@ -236,6 +236,9 @@ struct AdbAppDetailSheet: View {
                     .font(MDType.headline)
                     .foregroundStyle(Color.md3OnSurface)
                 Spacer()
+                MDIconAction("arrow.clockwise", "刷新") {
+                    Task { await adb.loadAppDetail(package) }
+                }
                 MDIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
