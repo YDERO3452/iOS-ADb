@@ -896,29 +896,32 @@ final class CastModel: ObservableObject {
         // 停止要发给"正在播的那台"，用户中途在列表里换了选中设备也不能发错
         let playing = nowPlayingDeviceID.flatMap { id in devices.first(where: { $0.id == id }) }
             ?? selectedDevice
-        guard let device = playing else { return }
         pollTask?.cancel()
         slideshowTask?.cancel()
         slideshowTask = nil
         sleepTask?.cancel()
         sleepTask = nil
         sleepTimerMinutes = nil
-        do {
-            try await SOAP.stop(device: device)
-        } catch {
-            show(error.localizedDescription)
-        }
-        // 同投的几台也要停，不然主设备停了别的还在播。
-        // 光看 castingExtraIDs 会漏：换主设备、换片之后有些设备其实还留在旧内容上，
-        // 集合里已经没有它们了，但它们标记过"正在投"，得一起停掉
-        var alsoStop = castingExtraIDs
-        for (id, state) in targetStatus {
-            if case .casting = state { alsoStop.insert(id) }
-        }
-        alsoStop.remove(device.id)
-        for id in alsoStop {
-            guard let target = devices.first(where: { $0.id == id }) else { continue }
-            try? await SOAP.stop(device: target)
+        // 设备从列表里消失（换网、电视关机）时也要能退出投屏态，
+        // 否则控制台一直显示"正在投屏"，却没有任何一台可停
+        if let device = playing {
+            do {
+                try await SOAP.stop(device: device)
+            } catch {
+                show(error.localizedDescription)
+            }
+            // 同投的几台也要停，不然主设备停了别的还在播。
+            // 光看 castingExtraIDs 会漏：换主设备、换片之后有些设备其实还留在旧内容上，
+            // 集合里已经没有它们了，但它们标记过"正在投"，得一起停掉
+            var alsoStop = castingExtraIDs
+            for (id, state) in targetStatus {
+                if case .casting = state { alsoStop.insert(id) }
+            }
+            alsoStop.remove(device.id)
+            for id in alsoStop {
+                guard let target = devices.first(where: { $0.id == id }) else { continue }
+                try? await SOAP.stop(device: target)
+            }
         }
         castingExtraIDs.removeAll()
         castedExtraCount = 0

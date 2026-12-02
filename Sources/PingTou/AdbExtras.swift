@@ -430,8 +430,8 @@ extension AdbModel {
             detail.size = String(first).split(separator: "\t").first.map(String.init)
                 ?? first.trimmingCharacters(in: .whitespaces)
         }
-        // 期间用户又点了别的应用，这份结果已经过期，丢掉
-        guard seq == detailSeq else { return }
+        // 期间用户又点了别的应用，或者干脆换了设备，这份结果都不该弹出来
+        guard seq == detailSeq, self.client === client else { return }
         appDetail = detail
     }
 
@@ -538,12 +538,16 @@ extension AdbModel {
             rows.append(StatusRow(label: "CPU 架构", value: abi))
         }
 
+        var freshStayAwake: Bool?
         if let stay = try? await client.shell("settings get global stay_on_while_plugged_in") {
             let value = stay.trimmingCharacters(in: .whitespacesAndNewlines)
-            stayAwake = !(value == "0" || value == "null" || value.isEmpty)
+            freshStayAwake = !(value == "0" || value == "null" || value.isEmpty)
             // "屏幕常亮"不放进状态表：卡片里已经有独立开关行，再列一次就成了两个开关
         }
 
+        // 刷状态要几十条 shell，期间切了设备就整份丢掉
+        guard self.client === client else { return }
+        if let fresh = freshStayAwake { stayAwake = fresh }
         statusRows = rows
     }
 
@@ -652,6 +656,7 @@ extension AdbModel {
             }
             if !rows.isEmpty { break }
         }
+        guard self.client === client else { return }
         processes = rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -741,6 +746,18 @@ extension AdbModel {
         let text = lines.map(\.text).joined(separator: "\n")
         let stamp = Self.logStamp.string(from: Date())
         let dir = AppDirs.documents
+        // 每导一次就落一份，翻几轮以后 Documents 里全是 logcat-xxx.txt；只留最近三份
+        if let olds = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let same = olds
+                .filter { $0.lastPathComponent.hasPrefix("logcat-\(suffix)-") }
+                .sorted {
+                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return a > b
+                }
+            for old in same.dropFirst(2) { try? FileManager.default.removeItem(at: old) }
+        }
         let url = dir.appendingPathComponent("logcat-\(suffix)-\(stamp).txt")
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)

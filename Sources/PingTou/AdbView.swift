@@ -287,17 +287,23 @@ final class AdbModel: ObservableObject {
 
     private func loadInfo() async {
         guard let client else { return }
-        if let model = try? await client.getDeviceProperty("ro.product.model") { info["型号"] = model }
-        if let android = try? await client.getAndroidVersion() { info["系统"] = "Android \(android)" }
-        if let serial = try? await client.getDeviceSerial() { info["序列号"] = serial }
+        var fresh: [String: String] = [:]
+        if let model = try? await client.getDeviceProperty("ro.product.model") { fresh["型号"] = model }
+        if let android = try? await client.getAndroidVersion() { fresh["系统"] = "Android \(android)" }
+        if let serial = try? await client.getDeviceSerial() { fresh["序列号"] = serial }
         if let battery = try? await client.getBatteryLevel() {
-            info["电量"] = battery.replacingOccurrences(of: "level:", with: "").trimmingCharacters(in: .whitespaces)
+            fresh["电量"] = battery.replacingOccurrences(of: "level:", with: "").trimmingCharacters(in: .whitespaces)
         }
+        guard self.client === client else { return }
+        info = fresh
     }
 
     func loadPackages() async {
         guard let client else { return }
-        packages = (try? await client.listPackages(includeSystem: showSystemApps)) ?? []
+        let list = (try? await client.listPackages(includeSystem: showSystemApps)) ?? []
+        // 拉列表期间换了设备：这是上一台的应用，写进去会对着错设备卸载/导出
+        guard self.client === client else { return }
+        packages = list
     }
 
     func toggleSystemApps() async {
@@ -414,7 +420,7 @@ final class AdbModel: ObservableObject {
         let generation = browseGeneration
         do {
             let entries = try await client.listDirectoryEntries(path)
-            guard generation == browseGeneration else { return }
+            guard self.client === client, generation == browseGeneration else { return }
             files = entries.sorted { lhs, rhs in
                 if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
