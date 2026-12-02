@@ -138,6 +138,8 @@ final class AdbModel: ObservableObject {
     /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
     @Published var portScanDone = false
     var autoConnectTried = false
+    /// 目录请求代际：快速连点两个目录时，后返回的旧请求不许把新目录的列表盖掉
+    var browseGeneration = 0
     /// 上次自动重连尝试的时间，失败后给冷却
     var autoConnectLastAttempt: Date?
     /// 用户主动点了"断开"，别让发现回调立刻把连接又连回去
@@ -397,14 +399,18 @@ final class AdbModel: ObservableObject {
 
     func browse(path: String) async {
         guard let client else { append("先连接一台设备"); return }
+        browseGeneration += 1
+        let generation = browseGeneration
         do {
             let entries = try await client.listDirectoryEntries(path)
+            guard generation == browseGeneration else { return }
             files = entries.sorted { lhs, rhs in
                 if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
             currentPath = path
         } catch {
+            guard generation == browseGeneration else { return }
             append("打开目录失败：\(error.localizedDescription)")
         }
     }

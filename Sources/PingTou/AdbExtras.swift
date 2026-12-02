@@ -991,12 +991,13 @@ enum PhotoSaver {
                 return
             } catch {
                 // 两种都失败：重写一遍容器再试一次（Android 出来的 mp4 有些 iOS 不认）
-                if let rewritten = try? await rewriteContainer(tmp),
-                   (try? await PHPhotoLibrary.shared().performChanges {
-                       PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: rewritten)
-                   }) != nil {
-                    try? FileManager.default.removeItem(at: rewritten)
-                    return
+                if let rewritten = try? await rewriteContainer(tmp) {
+                    defer { try? FileManager.default.removeItem(at: rewritten) }
+                    if (try? await PHPhotoLibrary.shared().performChanges {
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: rewritten)
+                    }) != nil {
+                        return
+                    }
                 }
                 throw NSError(domain: "PHPhotosErrorDomain", code: 3302,
                               userInfo: [NSLocalizedDescriptionKey:

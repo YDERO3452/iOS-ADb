@@ -249,9 +249,17 @@ struct FilePreviewScreen: View {
             }
         }
         .onDisappear {
+            // 下滑手势关闭不会走 close()，这里必须自己收：否则视频还在后台往临时目录里写，
+            // 写完也没人删，下一次进同一个视频还可能读到半截文件
+            downloadTask?.cancel()
+            downloadTask = nil
             player?.pause()
             player = nil
             if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
+            if let temp = adb.previewTempURL {
+                try? FileManager.default.removeItem(at: temp)
+                adb.previewTempURL = nil
+            }
             if target.deletesOnClose, let url = target.localURL {
                 try? FileManager.default.removeItem(at: url)
             }
