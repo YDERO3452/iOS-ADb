@@ -389,6 +389,7 @@ final class AdbModel: ObservableObject {
             let result = try await client.uninstallPackage(package)
             append("卸载 \(package)：\(result.trimmingCharacters(in: .whitespacesAndNewlines))")
             await loadPackages()
+            if appDetail?.package == package { appDetail = nil }
         } catch {
             append("卸载失败：\(error.localizedDescription)")
         }
@@ -409,6 +410,8 @@ final class AdbModel: ObservableObject {
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
             currentPath = path
+            // 换了目录还留着上一目录的搜索词，会直接显示"没有匹配的文件"，看着像目录空了
+            fileQuery = ""
         } catch {
             guard generation == browseGeneration else { return }
             append("打开目录失败：\(error.localizedDescription)")

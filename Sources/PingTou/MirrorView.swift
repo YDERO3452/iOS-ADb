@@ -417,6 +417,8 @@ private final class MirrorOverlayController: UIViewController {
         let recent = makeNavButton(symbol: "square")
         let power = makeNavButton(symbol: "moon.zzz")
         let clipboard = makeNavButton(symbol: "doc.on.clipboard")
+        let compat = makeNavButton(symbol: "hand.tap")
+        compatButton = compat
 
         close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         back.addAction(UIAction { [weak self] _ in self?.onKey?(4) }, for: .touchUpInside)
@@ -425,6 +427,8 @@ private final class MirrorOverlayController: UIViewController {
         power.addAction(UIAction { [weak self] _ in self?.onPower?() }, for: .touchUpInside)
         powerButton = power
         clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
+        compat.addAction(UIAction { [weak self] _ in self?.onToggleCompat?() }, for: .touchUpInside)
+        compat.accessibilityLabel = "兼容触摸" 
 
         // 侧栏是一条独立面板：46pt 宽的深色圆角竖条，按钮嵌在里面，
         // 不再是散落在画面上的按钮
@@ -436,7 +440,7 @@ private final class MirrorOverlayController: UIViewController {
         panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
         panel.layer.borderWidth = 0.5
 
-        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard])
+        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard, compat])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
         sideBar.spacing = 0
@@ -454,7 +458,7 @@ private final class MirrorOverlayController: UIViewController {
         panel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             panel.widthAnchor.constraint(equalToConstant: 54),
-            panel.heightAnchor.constraint(equalToConstant: 330),
+            panel.heightAnchor.constraint(equalToConstant: 376),
         ])
 
         // 收起态只留一道贴边细条；热区 44pt，点得中
@@ -505,7 +509,7 @@ private final class MirrorOverlayController: UIViewController {
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
     private let panelWidth: CGFloat = 54
     /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let panelHeight: CGFloat = 330
+    private let panelHeight: CGFloat = 376
     private let edgeInset: CGFloat = 8
 
     private func layoutSideBar() {
@@ -585,7 +589,7 @@ private final class MirrorOverlayController: UIViewController {
     func setCompat(_ on: Bool) {
         passThroughView?.interceptAll = on
         guard let button = compatButton else { return }
-        button.configuration?.baseForegroundColor = on ? UIColor(Color.md3Primary) : UIColor(Color.md3OnSurfaceVariant)
+        button.configuration?.baseForegroundColor = on ? UIColor(Color.md3Primary) : .white
         button.accessibilityValue = on ? "已开启" : "已关闭"
     }
 

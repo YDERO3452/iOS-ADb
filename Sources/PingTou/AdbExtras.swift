@@ -1085,7 +1085,7 @@ extension AdbModel {
                           userInfo: [NSLocalizedDescriptionKey:
                             "screencap 和 screenrecord 都没出东西（screenrecord rc=\(rc)），这台电视可能屏蔽了抓屏"])
         }
-        _ = try? await client.shell("rm -f \(remote)")
+        _ = try? await client.shell("rm -f \(adbShellQuote(remote))")
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("frame-\(UUID().uuidString).mp4")
