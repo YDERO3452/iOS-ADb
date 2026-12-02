@@ -21,10 +21,10 @@ enum MirrorQuality: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .dataSaver: return "2M · 720p · 30fps"
-        case .balanced: return "4M · 1080p · 30fps"
-        case .high: return "8M · 1080p · 60fps"
-        case .ultra: return "16M · 1440p · 90fps"
+        case .dataSaver: return "2M · 长边 720 · 30fps"
+        case .balanced: return "4M · 长边 1080 · 30fps"
+        case .high: return "8M · 长边 1080 · 60fps"
+        case .ultra: return "16M · 长边 1440 · 90fps"
         }
     }
 
@@ -102,6 +102,23 @@ final class MirrorQualitySettings: ObservableObject {
         d.set(codec, forKey: Keys.codec)
     }
 
+    /// 当前三个值是不是正好等于某档预设。拖过滑杆就不该再打勾
+    func matches(_ quality: MirrorQuality) -> Bool {
+        let rate = Double(quality.bitRate.dropLast()) ?? 0
+        let size = Double(quality.maxSize) ?? 0
+        let fps = Double(quality.maxFPS) ?? 0
+        return bitRate == rate && maxSize == size && maxFPS == fps
+    }
+
+    var codecLabel: String {
+        Self.codecOptions.first(where: { $0.value == codec })?.label ?? codec
+    }
+
+    /// 面板顶部展示真正会下发的值，避免"设了不知道生效没有"
+    var summaryText: String {
+        "\(Int(bitRate))M · 长边 \(Int(maxSize)) · \(Int(maxFPS))fps · \(codecLabel)"
+    }
+
     func applyPreset(_ quality: MirrorQuality) {
         preset = quality
         bitRate = Double(quality.bitRate.dropLast()) ?? 4
@@ -136,6 +153,17 @@ struct MirrorQualitySheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
+                    MDSection("当前生效值", footer: "改完在下次进入镜像时生效，已经开着的镜像不会中途换参数。") {
+                        HStack {
+                            Text(verbatim: settings.summaryText)
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 48)
+                    }
+
                     MDSection("预设") {
                         VStack(spacing: 0) {
                             ForEach(MirrorQuality.allCases) { quality in
@@ -152,7 +180,7 @@ struct MirrorQualitySheet: View {
                                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                         }
                                         Spacer()
-                                        if settings.preset == quality {
+                                        if settings.matches(quality) {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 13, weight: .semibold))
                                                 .foregroundStyle(Color.md3Primary)
@@ -170,16 +198,16 @@ struct MirrorQualitySheet: View {
                         }
                     }
 
-                    MDSection("自定义", footer: "拖动滑杆会保留当前预设名，但按下方的值下发。") {
+                    MDSection("自定义", footer: "拖滑杆后按下面的值下发，预设勾选会消失；scrcpy 的分辨率按长边算，和手机标称的分辨率不是一回事。") {
                         VStack(spacing: 16) {
                             sliderRow("码率", value: $settings.bitRate, range: 1...20, unit: "M")
-                            sliderRow("分辨率", value: $settings.maxSize, range: 480...2160, step: 120, unit: "p")
+                            sliderRow("长边分辨率", value: $settings.maxSize, range: 480...2160, step: 120, unit: "")
                             sliderRow("帧率", value: $settings.maxFPS, range: 15...120, step: 5, unit: "fps")
                         }
                         .padding(.vertical, 14)
                     }
 
-                    MDSection("编码器") {
+                    MDSection("编码器", footer: "H.265 / AV1 要设备端有对应的硬编。选了以后黑屏或连不上，换回 H.264。") {
                         VStack(spacing: 10) {
                             ForEach(MirrorQualitySettings.codecOptions, id: \.value) { option in
                                 Button {
@@ -209,7 +237,7 @@ struct MirrorQualitySheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
             }
-            .background(Color.md3Surface)
+            .background(AppBackground())
             .navigationTitle("镜像画质")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -158,7 +158,11 @@ final class MirrorSession: ObservableObject {
             } else {
                 let host = adb?.connectedHost ?? "设备"
                 let port = adb?.connectedPort ?? 5555
-                message = "镜像通道连接失败：\(host):\(port)\n主 ADB 已连接，可返回后重试"
+                // 非默认编码器连不上时，十有八九是设备没有这个硬编，别让人去查通道
+                let codec = MirrorQualitySettings.shared.codec
+                let codecHint = codec == "h264" ? ""
+                    : "\n当前编码器 \(MirrorQualitySettings.shared.codecLabel) 可能不被设备支持，换回 H.264 再试"
+                message = "镜像通道连接失败：\(host):\(port)\n主 ADB 已连接，可返回后重试\(codecHint)"
             }
         case 3: // SDL window created：此时就切窗口，别等首帧落到 SwiftUI 上
             showOverlay()
