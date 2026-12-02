@@ -555,7 +555,9 @@ private final class MirrorOverlayController: UIViewController {
         case .began, .changed:
             let half = host.bounds.width / 2
             onRightEdge = point.x >= half
-            handleCenterY = clampY(point.y, handleHeight)
+            // 按面板高度夹，不按把手高度：否则把手能拖到贴顶，展开的面板却被夹回中间，
+            // 面板和把手差出一两百点，看着像凭空挪位
+            handleCenterY = clampY(point.y, panelHeight)
             layoutHandle()
         case .ended, .cancelled:
             layoutHandle()
@@ -566,10 +568,14 @@ private final class MirrorOverlayController: UIViewController {
 
     /// 把手贴当前边，垂直位置跟随拖动
     private func layoutHandle() {
-        guard let host = view, host.bounds.width > 0 else { return }
+        guard let host = view, host.bounds.width > 0, host.bounds.height > 0 else { return }
+        // 旋转、分屏、安全区变化后旧的中心点可能落在屏幕外，这里夹回来并写回，
+        // 不然横屏后把手整个跑出可视区，点不到也看不到
+        let centerY = clampY(handleCenterY, handleHeight)
+        handleCenterY = centerY
         // 44pt 热区整块留在屏内，保证点得中；细条画在靠边那一侧
         let x = onRightEdge ? host.bounds.width - handleWidth : 0
-        let y = handleCenterY - handleHeight / 2
+        let y = centerY - handleHeight / 2
         handleView?.frame = CGRect(x: x, y: y, width: handleWidth, height: handleHeight)
 
         guard let bar = handleBar else { return }

@@ -27,6 +27,8 @@ final class CastModel: ObservableObject {
     @Published var duration: Double = 0
     @Published var isBusy = false
     @Published var volume: Int = 0
+    /// 用户刚调完音量时给轮询留一段静默期，否则 1.2 秒后的旧值会把滑块弹回去
+    private var volumeHoldUntil = Date.distantPast
     @Published var isSeeking = false
     @Published var toast: String?
     @Published var didScanOnce = false
@@ -884,6 +886,7 @@ final class CastModel: ObservableObject {
         let clamped = max(0, min(100, target))
         guard clamped != previous else { return }
         volume = clamped
+        volumeHoldUntil = Date().addingTimeInterval(2.5)
         do {
             try await SOAP.setVolume(device: device, volume: clamped)
         } catch {
@@ -1034,7 +1037,7 @@ final class CastModel: ObservableObject {
                     }
                     self.duration = position.duration
                 }
-                if let current = await SOAP.volume(device: device) {
+                if let current = await SOAP.volume(device: device), Date() >= self.volumeHoldUntil {
                     self.volume = current
                 }
             }
