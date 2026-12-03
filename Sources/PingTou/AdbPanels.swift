@@ -500,9 +500,15 @@ struct AdbHistoryList: View {
                     if index > 0 { MDDivider() }
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(record.name)
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                            HStack(spacing: 6) {
+                                Text(record.name)
+                                    .font(MDType.bodyStrong)
+                                    .foregroundStyle(Color.md3OnSurface)
+                                // 历史里可能留着早就关机的设备，标一下省得一个个试
+                                Text(isOnline(record) ? "在线" : "离线")
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(isOnline(record) ? Color.md3Primary : Color.md3Outline)
+                            }
                             Text(verbatim: "\(record.host):\(record.port)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
@@ -524,6 +530,14 @@ struct AdbHistoryList: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+        }
+    }
+
+    private func isOnline(_ record: PairRecord) -> Bool {
+        adb.discovered.contains { device in
+            device.host == record.host
+            || record.mdnsName.map { device.name == $0 } == true
+            || record.serial.map { device.name == $0 } == true
         }
     }
 }

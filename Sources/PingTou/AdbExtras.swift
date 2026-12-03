@@ -797,10 +797,32 @@ extension AdbModel {
     func loadHistory() {
         guard let data = UserDefaults.standard.data(forKey: Self.historyKey),
               let list = try? JSONDecoder().decode([PairRecord].self, from: data) else { return }
-        history = list.filter { !Self.isUnroutableHost($0.host) }
-        if history.count != list.count, let encoded = try? JSONEncoder().encode(history) {
+        // 老记录里可能存了空串 / "unknown" 这类占位序列号，先洗掉，
+        // 否则下面按序列号去重会把所有读不到序列号的设备当成同一台
+        var cleaned = list.filter { !Self.isUnroutableHost($0.host) }.map { record -> PairRecord in
+            var copy = record
+            copy.serial = Self.sanitizedIdentity(record.serial)
+            copy.mdnsName = Self.sanitizedIdentity(record.mdnsName)
+            return copy
+        }
+        // 同一个 host:port 只留最新一条（老版本可能写进过重复项）
+        var seen = Set<String>()
+        cleaned = cleaned.filter { seen.insert($0.id).inserted }
+        history = cleaned
+        if let encoded = try? JSONEncoder().encode(cleaned) {
             UserDefaults.standard.set(encoded, forKey: Self.historyKey)
         }
+    }
+
+    /// 空串、"unknown"、"null" 这些不是设备身份：多台读不到序列号的设备会共用同一个值，
+    /// 拿它去重就会互相顶掉，历史里只剩最后一次连的那台
+    nonisolated static func sanitizedIdentity(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "-" else { return nil }
+        let lower = trimmed.lowercased()
+        guard lower != "unknown", lower != "null", lower != "none" else { return nil }
+        return trimmed
     }
 
     nonisolated static func isUnroutableHost(_ host: String) -> Bool {
@@ -814,15 +836,24 @@ extension AdbModel {
     func recordHistory(host: String, port: UInt16, name: String,
                        serial: String? = nil, mdnsName: String? = nil) {
         guard !Self.isUnroutableHost(host) else { return }
+        let cleanSerial = Self.sanitizedIdentity(serial)
+        let cleanMDNS = Self.sanitizedIdentity(mdnsName)
         var list = history
-        list.removeAll {
-            $0.host == host
-            || ($0.name == name && $0.port == port)
-            || (serial != nil && $0.serial == serial)
-            || (mdnsName != nil && $0.mdnsName == mdnsName)
+        list.removeAll { old in
+            if old.host == host { return true }
+            if let cleanSerial, old.serial == cleanSerial { return true }
+            // mDNS 实例名不是唯一的（不少盒子固定叫 adb-Android），必须连型号一起对上
+            if let cleanMDNS, let oldMDNS = old.mdnsName,
+               oldMDNS == cleanMDNS, old.name == name { return true }
+            // 双方都没有任何身份信息时才退回"同型号同端口"：
+            // 否则两台同型号手机（都叫 Redmi Note 12）会互相删掉对方的记录
+            if cleanSerial == nil, cleanMDNS == nil,
+               old.serial == nil, old.mdnsName == nil,
+               old.name == name, old.port == port { return true }
+            return false
         }
         list.insert(PairRecord(host: host, port: port, name: name, date: Date(),
-                               serial: serial, mdnsName: mdnsName), at: 0)
+                               serial: cleanSerial, mdnsName: cleanMDNS), at: 0)
         if list.count > 12 { list = Array(list.prefix(12)) }
         history = list
         if let data = try? JSONEncoder().encode(list) {
@@ -885,45 +916,50 @@ extension AdbModel {
 
     func tryAutoConnect(extraHosts: [String]) async {
         guard autoReconnect, connectedHost == nil, !busy, !autoConnectSuppressed else { return }
-        guard let last = history.first else { return }
+        guard !history.isEmpty else { return }
         // 用户正在配对面板/二维码页里操作时别自动连，连上会改一堆状态把人正在用的面板挤掉
         guard !showPairing, !showRecordOptions, !showInstallOptions,
               qrPairingOpen?() != true, pickerIntent == nil else { return }
         // 失败后冷却 20 秒，mDNS 结果一抖就猛连一轮会很吵
         if let attempt = autoConnectLastAttempt, Date().timeIntervalSince(attempt) < 20 { return }
 
-        var targetHost = last.host
-        var targetPort = last.port
-        var matched = false
-
-        if let device = discovered.first(where: { $0.host == last.host }) {
-            // 同一个 IP 在线：无线调试端口每次重启都会变，必须用广播里的新端口，
-            // 拿历史里那个旧端口去连是必失败的
-            targetPort = device.port
-            matched = true
-        } else if let mdns = last.mdnsName, !mdns.isEmpty,
-                  let device = discovered.first(where: { $0.name == mdns }) {
-            // 实例名比序列号更贴近广播本身，电视/盒子注册非标准名时也能认回来
-            targetHost = device.host
-            targetPort = device.port
-            matched = true
-        } else if let serial = last.serial, !serial.isEmpty,
-                  let device = discovered.first(where: { $0.name == serial }) {
-            // 路由器重新分配 IP 后靠 mDNS 里的序列号把同一台找回来
-            targetHost = device.host
-            targetPort = device.port
-            matched = true
-        } else if probedHosts.contains(last.host) || extraHosts.contains(last.host) {
-            // 5555 端口自己扫出来的老式设备，端口是固定的
-            targetPort = 5555
-            matched = true
+        // 不能只看 history.first：最近连的那台关机了，后面的记录就永远轮不到。
+        // 依次看历史，谁在线就连谁
+        var picked: (record: PairRecord, host: String, port: UInt16)?
+        for record in history {
+            if let target = resolveAutoConnectTarget(for: record, extraHosts: extraHosts) {
+                picked = (record, target.host, target.port)
+                break
+            }
         }
 
-        guard matched else { return }
+        guard let picked else { return }
         autoConnectTried = true
         autoConnectLastAttempt = Date()
-        append("自动重连上次设备 \(last.name)（\(targetHost):\(targetPort)）")
-        await connect(host: targetHost, port: targetPort)
+        append("自动重连上次设备 \(picked.record.name)（\(picked.host):\(picked.port)）")
+        await connect(host: picked.host, port: picked.port)
+    }
+
+    /// 一条历史记录现在能连到哪：同 IP 优先用新端口，其次按 mDNS 名/序列号换 IP，
+    /// 最后才是扫描命中的 5555 老设备
+    private func resolveAutoConnectTarget(for record: PairRecord,
+                                          extraHosts: [String]) -> (host: String, port: UInt16)? {
+        if let device = discovered.first(where: { $0.host == record.host }) {
+            // 无线调试端口每次重启都会变，拿历史里那个旧端口去连是必失败的
+            return (device.host, device.port)
+        }
+        if let mdns = record.mdnsName, !mdns.isEmpty,
+           let device = discovered.first(where: { $0.name == mdns }) {
+            return (device.host, device.port)
+        }
+        if let serial = record.serial, !serial.isEmpty,
+           let device = discovered.first(where: { $0.name == serial }) {
+            return (device.host, device.port)
+        }
+        if probedHosts.contains(record.host) || extraHosts.contains(record.host) {
+            return (record.host, 5555)
+        }
+        return nil
     }
 }
 
