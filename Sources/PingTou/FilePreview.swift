@@ -179,6 +179,8 @@ struct FilePreviewScreen: View {
     @State private var imageIndex = 0
     @State private var shownImage: UIImage?
     @State private var imageLoading = false
+    /// 翻页请求序号：快速连滑时只认最后一次，旧请求回来不能把图换回去
+    @State private var imageSeq = 0
 
     var body: some View {
         ZStack {
@@ -411,13 +413,17 @@ struct FilePreviewScreen: View {
     // MARK: 动作
 
     private func goImage(_ delta: Int) {
-        guard !imageLoading else { return }
+        // 不能再被 imageLoading 挡住：上一张还在拉的时候快速滑第二下，
+        // 原来会直接吞掉这次翻页，手感像卡住
         let next = imageIndex + delta
         guard target.siblings.indices.contains(next) else { return }
         imageIndex = next
+        imageSeq += 1
+        let seq = imageSeq
         imageLoading = true
         Task {
             let image = await adb.loadPreviewImage(target.siblings[next])
+            guard seq == imageSeq else { return }
             shownImage = image
             imageLoading = false
             if image == nil { notice = "这一张读不出来" }
@@ -447,7 +453,9 @@ struct FilePreviewScreen: View {
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(target.entry.name)
+        // 不能直接用文件名：/DCIM 和 /Download 下的 video.mp4 同名，
+        // 后一个的 removeItem 会把正在播的那个删掉
+        let url = dir.appendingPathComponent("\(UUID().uuidString)-\(target.entry.name)")
         try? FileManager.default.removeItem(at: url)
 
         do {
@@ -489,7 +497,12 @@ struct FilePreviewScreen: View {
         guard let url else { return }
         Task {
             do {
-                try await PhotoSaver.saveVideo(url)
+                // 本地图片之前也走 saveVideo，写进相册直接失败；按类型分开
+                if target.kind == .image, let image = UIImage(contentsOfFile: url.path) {
+                    try await PhotoSaver.saveImage(image)
+                } else {
+                    try await PhotoSaver.saveVideo(url)
+                }
                 notice = "已存进相册"
                 adb.append("已存进相册")
             } catch {
@@ -552,8 +565,10 @@ struct ZoomableImageView: UIViewRepresentable {
         guard let imageView = context.coordinator.imageView else { return }
         if imageView.image !== image {
             imageView.image = image
-            // 翻到下一张时把上一张的缩放状态清掉
+            // 翻到下一张时把上一张的缩放状态清掉；只重置 zoom 不重置 offset，
+            // 上一张放大后的偏移还在，下一张会偏出可视区
             scroll.setZoomScale(scroll.minimumZoomScale, animated: false)
+            scroll.setContentOffset(.zero, animated: false)
         }
     }
 
@@ -569,6 +584,8 @@ struct ZoomableImageView: UIViewRepresentable {
             guard let scroll = scrollView else { return }
             if scroll.zoomScale > scroll.minimumZoomScale {
                 scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+                // 缩回原大小时偏移不归零会停在半屏外
+                scroll.setContentOffset(.zero, animated: true)
                 return
             }
             let point = gesture.location(in: imageView)
