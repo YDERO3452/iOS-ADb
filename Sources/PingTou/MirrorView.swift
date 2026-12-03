@@ -481,9 +481,22 @@ private final class MirrorPassThroughView: UIView {
             onGesture?(phase, CGPoint(x: p.x / bounds.width, y: p.y / bounds.height))
             return
         }
-        let nx = (p.x - rect.minX) / rect.width
+        var nx = (p.x - rect.minX) / rect.width
         let ny = (p.y - rect.minY) / rect.height
-        guard nx >= -0.02, nx <= 1.02, ny >= -0.02, ny <= 1.02 else { return }
+        // hitTest 接管的 18pt 贴边带必须送进边缘状态机，两个口径要对齐：
+        // ① 画面左右有黑边（横屏视频投竖屏）时，这条带子整个落在黑边上，
+        //    原来的范围守卫会把触摸整个丢掉，侧滑返回直接失效；
+        // ② 18pt 换算成归一化坐标在窄屏上可能超过 0.05（18/320≈0.056），
+        //    isEdgePoint/trackEdgeBack 的 0.05 区判 false → 触摸被 hitTest
+        //    吃掉又不算边缘，成死区。
+        // 带内触摸夹进边缘判定区 [0, 0.05] / [0.95, 1]，尽量贴近真实位置。
+        let inEdgeBand = p.x <= 18 || p.x >= bounds.width - 18
+        if inEdgeBand {
+            nx = p.x <= 18
+                ? min(max(nx, 0), 0.05)
+                : max(min(nx, 1), 0.95)
+        }
+        guard inEdgeBand || (nx >= -0.02 && nx <= 1.02 && ny >= -0.02 && ny <= 1.02) else { return }
         onGesture?(phase, CGPoint(x: min(max(nx, 0), 1), y: min(max(ny, 0), 1)))
     }
 

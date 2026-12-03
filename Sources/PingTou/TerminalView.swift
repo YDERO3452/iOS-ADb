@@ -86,13 +86,12 @@ struct TerminalView: View {
                                 .foregroundStyle(dim)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        ForEach(Array(adb.lines.enumerated()), id: \.offset) { index, line in
-                            Text(line.isEmpty ? " " : line)
+                        ForEach(adb.lines) { line in
+                            Text(line.text.isEmpty ? " " : line.text)
                                 .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(color(of: line))
+                                .foregroundStyle(color(of: line.text))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
-                                .id(index)
                         }
                         if adb.busy {
                             Text("…")
@@ -106,7 +105,9 @@ struct TerminalView: View {
                     .padding(.vertical, 10)
                 }
                 .background(bg)
-                .onChange(of: adb.lines.count) { _, _ in
+                .onChange(of: adb.lines.last?.id) { _, _ in
+                    // 不能用 lines.count 触发：缓冲区满 1000 行后每次都是 +1 再 -1，
+                    // count 一直不变，自动滚动就永远不触发了
                     proxy.scrollTo("terminal.bottom", anchor: .bottom)
                 }
                 .onTapGesture { focused = false }

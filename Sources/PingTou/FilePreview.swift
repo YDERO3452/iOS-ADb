@@ -147,7 +147,9 @@ extension AdbModel {
     private func downloadToTemp(entry: FileEntry, client: ADBClient) async -> URL? {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(entry.name)
+        // 和 prepareVideo 同理：/DCIM/x.png 与 /Download/x.png 同名，
+        // 直接用文件名会互相覆盖、甚至删掉对方正在读的那份
+        let url = dir.appendingPathComponent("\(UUID().uuidString)-\(entry.name)")
         try? FileManager.default.removeItem(at: url)
         do {
             let model = self

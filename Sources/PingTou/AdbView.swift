@@ -8,7 +8,9 @@ final class AdbModel: ObservableObject {
 
     // MARK: - 状态
 
-    @Published var lines: [String] = []
+    @Published var lines: [ConsoleLine] = []
+    /// 终端行 id 自增源；缓冲区淘汰头部后下标会整体平移，身份必须自带
+    private var consoleSeq = 0
     /// 终端输入历史，最新的在最后，供 ↑ 翻回上一条
     @Published var shellHistory: [String] = []
     @Published var discovered: [DiscoveredDevice] = []
@@ -133,6 +135,9 @@ final class AdbModel: ObservableObject {
     @Published var fileQuery = ""
     @Published var fileSort: FileSortMode = .name
     @Published var thumbnails: [String: UIImage] = [:]
+    /// 缩略图插入顺序，超限时按最旧淘汰；直接 removeAll 会把屏幕上正在显示的
+    /// 缩略图一起清掉，列表当场闪白并集体重拉（AdbExtras 的 loadThumbnail 也用）
+    var thumbnailOrder: [String] = []
     @Published var history: [PairRecord] = []
     /// 性能快照（CPU / 内存 / 存储 / 电量 / 温度）
     @Published var perf: [String: String] = [:]
@@ -180,7 +185,9 @@ final class AdbModel: ObservableObject {
                 guard let self else { return }
                 switch event {
                 case .devices(let list):
-                    self.discovered = list.filter { !Self.isUnroutableHost($0.host) }
+                    self.discovered = list
+                        .map { Self.normalizedDiscovered($0) }
+                        .filter { !Self.isUnroutableHost($0.host) }
                     self.discoveryNotice = nil
                     self.discoveryRetries = 0
                     Task { await self.tryAutoConnect(extraHosts: []) }
@@ -191,6 +198,16 @@ final class AdbModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 发现层拿到的 host 偶尔带 %en0 接口后缀，统一剥掉，列表显示和连接用同一个值。
+    /// id 和 pairingPort 保持原样，只动 host
+    private static func normalizedDiscovered(_ device: DiscoveredDevice) -> DiscoveredDevice {
+        let clean = normalizedHost(device.host)
+        guard clean != device.host else { return device }
+        return DiscoveredDevice(id: device.id, name: device.name,
+                                host: clean, port: device.port,
+                                pairingPort: device.pairingPort)
     }
 
     /// mDNS 是系统服务，随时可能被回收（-65569 DefunctConnection）。
@@ -226,10 +243,13 @@ final class AdbModel: ObservableObject {
     private var heartbeatTask: Task<Void, Never>?
     private var discoveryRetries = 0
 
-    func connect(host: String, port: UInt16 = 5555) async {
+    func connect(host rawHost: String, port: UInt16 = 5555) async {
         guard !busy else { return }
+        // 解析层可能拼出 `192.168.1.2%en0` 这种带接口后缀的地址，先归一化再判连通性，
+        // 否则一台正常的局域网设备会被误判成"连不上"
+        let host = Self.normalizedHost(rawHost)
         if Self.isUnroutableHost(host) {
-            lastError = "\(host) 这个地址 iPhone 连不上（链路本地 IPv6 或自动私有地址），换 192.168.x.x 这种 IPv4，或重新扫码配对。"
+            lastError = "\(host) 是链路本地地址（fe80:: / 169.254.x），iPhone 连不了；请改用 192.168.x.x 这样的局域网 IPv4，或重新扫码配对。"
             append(lastError ?? "")
             return
         }
@@ -251,6 +271,7 @@ final class AdbModel: ObservableObject {
             packages = []
             info = [:]
             thumbnails = [:]
+            thumbnailOrder = []
             selectedPackages = []
             appDetail = nil
             statusRows = []
@@ -830,7 +851,9 @@ final class AdbModel: ObservableObject {
             let output = try await client.shell(trimmed, timeout: 120)
             let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { append("(无输出)") } else {
-                appendLines(text.split(separator: "\n").map(String.init))
+                // split 默认丢空行，dumpsys / getprop 里的空行分隔会整段消失；
+                // 首尾空行已被上面的 trim 去掉，直接按 \n 切不会多出空尾巴
+                appendLines(text.components(separatedBy: "\n"))
             }
         } catch ADBError.timeout {
             append("命令超过 120 秒，已中断（长驻命令建议用日志页或加 --time-limit）")
@@ -941,6 +964,7 @@ final class AdbModel: ObservableObject {
         processes = []
         files = []
         thumbnails = [:]
+        thumbnailOrder = []
         statusRows = []
         selectedPackages = []
         appDetail = nil
@@ -958,7 +982,8 @@ final class AdbModel: ObservableObject {
     }
 
     func append(_ text: String) {
-        lines.append(text)
+        consoleSeq += 1
+        lines.append(ConsoleLine(id: consoleSeq, text: text))
         // 终端要留得住长输出（getprop / dumpsys 一动就几百行）
         if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
     }
@@ -967,7 +992,10 @@ final class AdbModel: ObservableObject {
     /// objectWillChange，SwiftUI 每行重建一次终端视图，主线程直接卡住
     func appendLines(_ newLines: [String]) {
         guard !newLines.isEmpty else { return }
-        lines.append(contentsOf: newLines)
+        for text in newLines {
+            consoleSeq += 1
+            lines.append(ConsoleLine(id: consoleSeq, text: text))
+        }
         if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
     }
 
@@ -1341,8 +1369,8 @@ struct AdbView: View {
 
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(adb.lines.suffix(20).enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                    ForEach(adb.lines.suffix(20)) { line in
+                        Text(line.text)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                             .textSelection(.enabled)
@@ -1534,7 +1562,7 @@ struct AdbView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
-            } else if adb.connectedHost == nil, let last = adb.lines.last, !last.isEmpty {
+            } else if adb.connectedHost == nil, let last = adb.lines.last?.text, !last.isEmpty {
                 Text(last)
                     .font(MDType.labelSmall)
                     .foregroundStyle(last.contains("连接失败") || last.contains("错误")
@@ -2295,8 +2323,8 @@ struct AdbView: View {
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(Color.md3Outline)
                     }
-                    ForEach(Array(adb.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                    ForEach(adb.lines) { line in
+                        Text(line.text)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                             .textSelection(.enabled)

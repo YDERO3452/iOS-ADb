@@ -197,3 +197,10 @@ struct LogcatLine: Identifiable, Equatable {
     let id: Int
     let text: String
 }
+
+/// 终端行：和 LogcatLine 同理。用下标当身份的话，缓冲区淘汰头部那一瞬间
+/// 所有行的 id 整体平移，SwiftUI 把整个终端列表重建一遍
+struct ConsoleLine: Identifiable, Equatable {
+    let id: Int
+    let text: String
+}

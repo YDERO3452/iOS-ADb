@@ -38,7 +38,7 @@ struct AppDetail: Identifiable, Hashable {
 }
 
 struct PairRecord: Codable, Identifiable, Hashable {
-    let host: String
+    var host: String
     let port: UInt16
     let name: String
     let date: Date
@@ -775,10 +775,14 @@ extension AdbModel {
         // 6MB 图在主线程同步解码会卡列表，改异步缩略图
         let thumb = await image.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) ?? image
         thumbnails[entry.fullPath] = thumb
-        // 上千张图的目录不能把每张都常驻内存
+        thumbnailOrder.removeAll { $0 == entry.fullPath }
+        thumbnailOrder.append(entry.fullPath)
+        // 上千张图的目录不能把每张都常驻内存；按最旧淘汰一半，
+        // 不能 removeAll：屏幕上的缩略图会被一起清掉，闪白后集体重拉
         if thumbnails.count > 240 {
-            thumbnails.removeAll()
-            thumbnails[entry.fullPath] = thumb
+            let doomed = thumbnailOrder.prefix(120)
+            for key in doomed { thumbnails.removeValue(forKey: key) }
+            thumbnailOrder.removeFirst(min(120, thumbnailOrder.count))
         }
     }
 
@@ -821,7 +825,9 @@ extension AdbModel {
                 }
             for old in same.dropFirst(2) { try? FileManager.default.removeItem(at: old) }
         }
-        let url = dir.appendingPathComponent("logcat-\(suffix)-\(stamp).txt")
+        // 同一秒里导两次会得到同一个文件名，后一次直接覆盖前一次；
+        // 走 uniqueDestination 让重名自动加序号
+        let url = uniqueDestination(dir: dir, name: "logcat-\(suffix)-\(stamp).txt")
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
             logcatExportURL = url
@@ -864,6 +870,7 @@ extension AdbModel {
         // 否则下面按序列号去重会把所有读不到序列号的设备当成同一台
         var cleaned = list.filter { !Self.isUnroutableHost($0.host) }.map { record -> PairRecord in
             var copy = record
+            copy.host = Self.normalizedHost(record.host)
             copy.serial = Self.sanitizedIdentity(record.serial)
             copy.mdnsName = Self.sanitizedIdentity(record.mdnsName)
             return copy
@@ -888,16 +895,27 @@ extension AdbModel {
         return trimmed
     }
 
-    nonisolated static func isUnroutableHost(_ host: String) -> Bool {
-        let lower = host.lowercased()
-        return lower.hasPrefix("fe80:")
-            || lower.contains("%")
-            || lower.hasPrefix("169.254.")
-            || lower == "::1"
+    /// 解析层偶尔会给 IPv4 拼上接口后缀，比如 `192.168.110.146%en0`。
+    /// 这种地址本身完全可达，连接、存历史前先把 % 及后面的去掉。
+    nonisolated static func normalizedHost(_ host: String) -> String {
+        guard let percent = host.firstIndex(of: "%") else { return host }
+        let base = String(host[..<percent])
+        return base.isEmpty ? host : base
     }
 
-    func recordHistory(host: String, port: UInt16, name: String,
+    /// 只有链路本地 IPv6（fe80::）、IPv4 自动私有（169.254.x）和回环（::1）真的连不上。
+    /// 原来 `contains("%")` 一律拒，`192.168.x.x%en0` 这种被误杀
+    nonisolated static func isUnroutableHost(_ host: String) -> Bool {
+        let lower = normalizedHost(host).lowercased()
+        return lower.hasPrefix("fe80:")
+            || lower.hasPrefix("169.254.")
+            || lower == "::1"
+            || lower.isEmpty
+    }
+
+    func recordHistory(host rawHost: String, port: UInt16, name: String,
                        serial: String? = nil, mdnsName: String? = nil) {
+        let host = Self.normalizedHost(rawHost)
         guard !Self.isUnroutableHost(host) else { return }
         let cleanSerial = Self.sanitizedIdentity(serial)
         let cleanMDNS = Self.sanitizedIdentity(mdnsName)

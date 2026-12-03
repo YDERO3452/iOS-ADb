@@ -1018,13 +1018,15 @@ final class CastModel: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 if let state = await SOAP.transportState(device: device) {
                     if state == .stopped || state == .noMedia {
-                        // 起播 3 秒内电视还没切状态是常态；之后也要连续两次才认，避免误判播完
-                        guard Date().timeIntervalSince(startedAt) > 3 else { continue }
-                        stoppedStreak += 1
-                        self.transport = state
-                        if stoppedStreak >= 2 {
-                            self.handleStopped()
-                            return
+                        // 起播 3 秒内电视还没切状态是常态；之后也要连续两次才认，避免误判播完。
+                        // 只跳过「判停」，不能 continue：否则这 3 秒里位置/音量整个不更新
+                        if Date().timeIntervalSince(startedAt) > 3 {
+                            stoppedStreak += 1
+                            self.transport = state
+                            if stoppedStreak >= 2 {
+                                self.handleStopped()
+                                return
+                            }
                         }
                     } else {
                         stoppedStreak = 0
