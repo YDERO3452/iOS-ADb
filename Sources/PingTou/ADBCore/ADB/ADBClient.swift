@@ -814,9 +814,12 @@ extension ADBClient {
     public func takeScreenshot() async throws -> Data {
         var notes: [String] = []
 
-        // 1) exec 裸流：多数手机 / 部分盒子上最干净
+        // 1) exec 裸流：多数手机 / 部分盒子上最干净。
+        // 注意 `screencap` 不带 -p 输出的是原始 RGBA（宽×高×4 字节），
+        // 光看长度会把它当成 PNG 返回，上层 UIImage 解码必失败，所以这里校验 PNG 头
         for command in ["exec:screencap -p", "exec:screencap"] {
-            if let data = try? await screencapStreamData(command: command), data.count > 8 {
+            if let data = try? await screencapStreamData(command: command),
+               data.count > 8, Self.looksLikePNG(data) {
                 return data
             }
         }
@@ -852,6 +855,15 @@ extension ADBClient {
 
         let env = await runCapture("id; getenforce")
         throw ADBError.protocolError("截图失败：\(notes.joined(separator: " | ")) ‖ \(env.0)")
+    }
+
+    /// PNG 魔数：89 50 4E 47
+    private static func looksLikePNG(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        return data[data.startIndex] == 0x89
+            && data[data.startIndex + 1] == 0x50
+            && data[data.startIndex + 2] == 0x4E
+            && data[data.startIndex + 3] == 0x47
     }
 
     /// 收集设备上所有可能的 display id：SurfaceFlinger 的长 id 和 display 服务的 mDisplayId 都要

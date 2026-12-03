@@ -25,6 +25,9 @@ final class MirrorSession: ObservableObject {
     private var compatTouch = UserDefaults.standard.bool(forKey: "mirror.compatTouch")
     private var screenOff = false
     private var gestureStart: CGPoint = .zero
+    /// 边缘侧滑返回的追踪状态
+    private var edgeStart: CGPoint?
+    private var edgeBackFired = false
     private var gestureStartTime: CFTimeInterval = 0
     private var arguments: [String: Any] = [:]
     private var attempt = 0
@@ -226,7 +229,7 @@ final class MirrorSession: ObservableObject {
         }
         let controller = MirrorOverlayController()
         controller.onClose = { [weak self] in self?.stop() }
-        controller.onKey = { [weak self] code in self?.client.sendNavigationKey(code) }
+        controller.onKey = { [weak self] code in self?.sendNavKey(code) }
         controller.onKeyboard = { ScrcpyADBClient.toggleScreenKeyboard() }
 
         // 照上游 ScrcpyMenuView 的 [window addSubview:self]：控件直接加在 SDL 窗口上，
@@ -288,6 +291,7 @@ final class MirrorSession: ObservableObject {
 
     /// phase: 0=按下 1=移动 2=抬起/取消；point 为 0~1 归一化坐标
     private func handleGesture(phase: Int, point: CGPoint) {
+        if trackEdgeBack(phase: phase, point: point) { return }
         if compatTouch {
             // 兼容通道：ADB input tap / swipe，设备端一定接受
             switch phase {
@@ -318,6 +322,55 @@ final class MirrorSession: ObservableObject {
         ScrcpyADBClient.injectTouchAction(Int(phase), fingerID: finger, x: Float(point.x), y: Float(point.y), pressure: pressure)
     }
 
+    /// SDL 的 Ctrl+B 快捷键要求窗口拿到键盘焦点，iOS 上这个焦点经常是 nil，
+    /// sendNavigationKey 于是直接 return，按钮点了没有任何反应。
+    /// ADB shell 这条不依赖焦点，一定能到设备；只有 ADB 掉线才退回 SDL 通道。
+    private func sendNavKey(_ code: Int) {
+        if let adbClient = adb?.client {
+            Task { _ = try? await adbClient.shell("input keyevent \(code)") }
+            return
+        }
+        client.sendNavigationKey(code)
+    }
+
+    /// 侧滑返回：Android 的手势导航（EdgeBackGestureHandler）会丢弃注入类触摸事件，
+    /// scrcpy 桌面版从边缘滑同样触发不了返回。所以在 iPhone 侧把「边缘起手 + 横向内滑」
+    /// 识别出来，直接发 KEYCODE_BACK，不再把这段触摸继续喂给设备。
+    /// 返回 true 表示本次触摸已被消费。
+    private func trackEdgeBack(phase: Int, point: CGPoint) -> Bool {
+        let zone: CGFloat = 0.05
+        switch phase {
+        case 0:
+            edgeBackFired = false
+            edgeStart = (point.x <= zone || point.x >= 1 - zone) ? point : nil
+            return false
+        case 1:
+            guard let start = edgeStart else { return false }
+            if edgeBackFired { return true }
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            guard abs(dx) >= 0.10, abs(dx) > abs(dy) * 1.8 else { return false }
+            // 方向必须是「从边缘往里」，向外滑（离开画面）不算
+            if start.x <= zone, dx <= 0 { return false }
+            if start.x >= 1 - zone, dx >= 0 { return false }
+            edgeBackFired = true
+            // 实时通道已经发过 DOWN，补一个 UP 把这次触摸收干净
+            if !compatTouch {
+                ScrcpyADBClient.injectTouchAction(2, fingerID: 1,
+                                                  x: Float(point.x), y: Float(point.y),
+                                                  pressure: 0)
+            }
+            sendNavKey(4)
+            return true
+        case 2:
+            edgeStart = nil
+            if edgeBackFired { edgeBackFired = false; return true }
+            return false
+        default:
+            return false
+        }
+    }
+
     private func removeOverlay() {
         overlayWindow?.isHidden = true
         overlayWindow = nil
@@ -342,7 +395,13 @@ private final class MirrorPassThroughView: UIView {
         // 放在 hitTest 里是因为实时模式下触摸会直接交给 SDL 视图，
         // touchesBegan 不会回到这里，靠它收不到。
         if hit == nil || hit === self { onTouchScreen?() }
-        if hit === self { return interceptAll ? self : nil }
+        if hit === self {
+            if interceptAll { return self }
+            // 实时模式平时把触摸让给 SDL，只有贴边的一小条自己接管：
+            // 这一条专门用来识别「侧滑返回」，否则安卓手势导航收不到
+            if bounds.width > 1, point.x <= 18 || point.x >= bounds.width - 18 { return self }
+            return nil
+        }
         return hit
     }
 

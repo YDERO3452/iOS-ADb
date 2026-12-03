@@ -79,6 +79,14 @@ extension AdbModel {
         if let effective = sizes.last {
             devicePixelSize = effective
         }
+        // 当前旋转：`input tap` 的坐标系是旋转后的显示坐标，
+        // 横屏（1/3）必须把宽高对调，否则点击整体偏移
+        let rotationOut = (try? await client.shell(
+            "dumpsys input 2>/dev/null | grep -m1 -oE 'SurfaceOrientation: ?[0-9]+'")) ?? ""
+        if let digits = rotationOut.range(of: #"[0-9]+"#, options: .regularExpression),
+           let value = Int(rotationOut[digits]), (0...3).contains(value) {
+            deviceRotation = value
+        }
         let densityOut = (try? await client.shell("wm density")) ?? ""
         let densities: [Int] = densityOut.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
             guard let range = line.range(of: #"\d+"#, options: .regularExpression) else { return nil }
@@ -89,20 +97,31 @@ extension AdbModel {
         }
     }
 
+    /// 当前显示方向的坐标尺寸：旋转 90/270 度时宽高互换
+    private var displaySize: CGSize {
+        let size = devicePixelSize
+        if deviceRotation == 1 || deviceRotation == 3 {
+            return CGSize(width: size.height, height: size.width)
+        }
+        return size
+    }
+
     func tap(normalized point: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
-        let x = Int((point.x * devicePixelSize.width).rounded())
-        let y = Int((point.y * devicePixelSize.height).rounded())
+        let size = displaySize
+        let x = Int((point.x * size.width).rounded())
+        let y = Int((point.y * size.height).rounded())
         _ = try? await client.shell("input tap \(x) \(y)")
         touchLog = "点按 (\(x), \(y))"
     }
 
     func swipe(normalized from: CGPoint, to: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
-        let x1 = Int((from.x * devicePixelSize.width).rounded())
-        let y1 = Int((from.y * devicePixelSize.height).rounded())
-        let x2 = Int((to.x * devicePixelSize.width).rounded())
-        let y2 = Int((to.y * devicePixelSize.height).rounded())
+        let size = displaySize
+        let x1 = Int((from.x * size.width).rounded())
+        let y1 = Int((from.y * size.height).rounded())
+        let x2 = Int((to.x * size.width).rounded())
+        let y2 = Int((to.y * size.height).rounded())
         _ = try? await client.shell("input swipe \(x1) \(y1) \(x2) \(y2) 320")
         touchLog = "滑动 (\(x1), \(y1)) → (\(x2), \(y2))"
     }

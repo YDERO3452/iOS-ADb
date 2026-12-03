@@ -93,6 +93,10 @@ final class AdbModel: ObservableObject {
 
     @Published var devicePixelSize: CGSize = .zero
     @Published var deviceDensity: Int = 0
+    /// 设备当前旋转（0/1/2/3，来自 dumpsys SurfaceOrientation）。
+    /// `wm size` 给的是自然方向尺寸，横屏下 `input tap` 的坐标系是旋转过的，
+    /// 不换宽高就会整体错位。
+    @Published var deviceRotation: Int = 0
     @Published var touchLog: String?
     @Published var recordSeconds = 30
     @Published var recordResolution = "native"
