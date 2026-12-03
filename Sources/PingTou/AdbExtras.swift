@@ -194,6 +194,12 @@ extension AdbModel {
         defer { recording = false }
 
         let stamp = Int(Date().timeIntervalSince1970)
+        // 熄屏时 screenrecord 录的也是黑屏，先点亮再录
+        if await screenIsOff(client) {
+            _ = try? await client.shell("input keyevent KEYCODE_WAKEUP")
+            append("屏幕是灭的，已点亮后再录")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
         var args = "--time-limit \(max(5, recordSeconds)) --bit-rate \(max(1, recordBitrate) * 1_000_000)"
         if recordResolution != "native" {
             args += " --size \(recordResolution)"
@@ -1259,6 +1265,37 @@ extension AdbModel {
 // MARK: - 截图（screencap 坏掉的设备改用 screenrecord 抽帧）
 
 extension AdbModel {
+    /// 熄屏时 screencap 只能拿到黑帧，先查一下电源状态
+    func screenIsOff(_ client: ADBClient) async -> Bool {
+        let text = (try? await client.shell(
+            "dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state='")) ?? ""
+        return text.contains("mWakefulness=Asleep") || text.contains("Display Power: state=OFF")
+    }
+
+    /// 当前前台窗口包名：截出黑帧时告诉用户是哪个应用禁止截屏
+    func foregroundPackage(_ client: ADBClient) async -> String? {
+        let text = (try? await client.shell("dumpsys window 2>/dev/null | grep mCurrentFocus")) ?? ""
+        guard let range = text.range(of: #"[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+"#,
+                                    options: .regularExpression) else { return nil }
+        return String(text[range]).components(separatedBy: "/").first
+    }
+
+    /// 整帧近全黑判定：抽样 16×16，所有像素都贴近 0 视为无效空帧
+    /// （区分「深色界面」和「黑帧」：深色 UI 的文字/图标像素必然超过阈值）
+    nonisolated static func isBlankFrame(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage else { return false }
+        var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
+        guard let ctx = CGContext(data: &pixels, width: 16, height: 16, bitsPerComponent: 8,
+                                  bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            if pixels[i] > 6 || pixels[i + 1] > 6 || pixels[i + 2] > 6 { return false }
+        }
+        return true
+    }
+
     /// 先走 screencap；本机 screencap 抓帧失败（0 字节文件）时，用 screenrecord 录 1 秒再抽第一帧
     func grabScreenshot() async throws -> UIImage {
         if let client,

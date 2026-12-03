@@ -377,9 +377,31 @@ final class AdbModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            let image = try await grabScreenshot()
-            screenshot = image
+            var image = try await grabScreenshot()
 
+            // 黑帧不存相册：要么屏幕息着，要么前台应用禁止截屏（FLAG_SECURE），
+            // 以前原样存进相册的是一张纯黑图，用户只会以为 App 坏了
+            if Self.isBlankFrame(image) {
+                if let client, await screenIsOff(client) {
+                    // 熄屏抓到的就是黑屏：点亮屏幕重截一次
+                    append("屏幕是灭的，点亮后重新截图…")
+                    _ = try? await client.shell("input keyevent KEYCODE_WAKEUP")
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    image = try await grabScreenshot()
+                }
+                if Self.isBlankFrame(image) {
+                    var pkg: String?
+                    if let client { pkg = await foregroundPackage(client) }
+                    let appText = pkg.map { "（\($0)）" } ?? ""
+                    let msg = "截出来是全黑的：\(appText)这个界面禁止截屏，"
+                        + "银行/支付类 App 和加密视频常见，系统层面拿不到画面"
+                    append(msg)
+                    notice = AppNotice(title: "截图是黑的", message: msg)
+                    return
+                }
+            }
+
+            screenshot = image
             let size = "\(Int(image.size.width))×\(Int(image.size.height))"
             append("截图完成 \(size)")
             do {
