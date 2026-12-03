@@ -205,6 +205,10 @@ final class MirrorSession: ObservableObject {
 
     /// 远端横屏就把界面转横，竖屏转回竖屏；画面铺满后重新对齐视频层
     private func applyOrientation(landscape: Bool) {
+        // 兼容触摸的点按坐标要按当前显示方向换算，镜像这里已经知道横竖，
+        // 直接告诉 AdbModel，省掉点击前那次 dumpsys 查询
+        let rotation = landscape ? 1 : 0
+        if let adb, adb.deviceRotation != rotation { adb.deviceRotation = rotation }
         let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
         OrientationStore.shared.set(mask)
         guard let scene = mirrorWindow?.windowScene

@@ -76,7 +76,7 @@ extension AdbModel {
             guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
             return CGSize(width: CGFloat(parts[0]), height: CGFloat(parts[1]))
         }
-        if let effective = sizes.last {
+        if let effective = sizes.last, effective != devicePixelSize {
             devicePixelSize = effective
         }
 
@@ -85,7 +85,7 @@ extension AdbModel {
             guard let range = line.range(of: #"\d+"#, options: .regularExpression) else { return nil }
             return Int(line[range])
         }
-        if let effective = densities.last {
+        if let effective = densities.last, effective != deviceDensity {
             deviceDensity = effective
         }
     }
@@ -95,13 +95,15 @@ extension AdbModel {
     /// 1.5 秒内复用上一次结果。
     private func ensureRotation() async {
         guard let client else { return }
-        if Date().timeIntervalSince(rotationCheckedAt) < 1.5 { return }
+        // 只兜底查一次：正常情况由镜像旋转通知直接写 deviceRotation，
+        // 每次点击都跑 dumpsys 会让点击延迟一到几秒
+        guard rotationCheckedAt == .distantPast else { return }
         rotationCheckedAt = Date()
         let rotationOut = (try? await client.shell(
             "dumpsys input 2>/dev/null | grep -m1 -oE 'SurfaceOrientation: ?[0-9]+'")) ?? ""
         guard let digits = rotationOut.range(of: #"[0-9]+"#, options: .regularExpression),
               let value = Int(rotationOut[digits]), (0...3).contains(value) else { return }
-        deviceRotation = value
+        if deviceRotation != value { deviceRotation = value }
     }
 
     /// 当前显示方向的坐标尺寸：旋转 90/270 度时宽高互换
@@ -585,8 +587,9 @@ extension AdbModel {
 
         // 刷状态要几十条 shell，期间切了设备就整份丢掉
         guard self.client === client else { return }
-        if let fresh = freshStayAwake { stayAwake = fresh }
-        statusRows = rows
+        if let fresh = freshStayAwake, stayAwake != fresh { stayAwake = fresh }
+        // 内容没变就别赋值：@Published 每次 set 都会让整页重算，哪怕值一样
+        if rows != statusRows { statusRows = rows }
     }
 
     func setStayAwake(_ on: Bool) async {

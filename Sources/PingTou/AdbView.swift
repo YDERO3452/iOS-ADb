@@ -99,6 +99,12 @@ final class AdbModel: ObservableObject {
     @Published var deviceRotation: Int = 0
     /// 上次查旋转的时间，避免每次点击都跑 dumpsys
     var rotationCheckedAt: Date = .distantPast
+    private var lastDownloadTick: Date = .distantPast
+    private var lastUploadTick: Date = .distantPast
+    private var lastPreviewTick: Date = .distantPast
+    /// logcat 批量刷新：每行都赋值会让整页重绘，输出快时主线程直接被打满
+    private var logcatPending: [LogcatLine] = []
+    private var logcatFlushTask: Task<Void, Never>?
     @Published var touchLog: String?
     @Published var recordSeconds = 30
     @Published var recordResolution = "native"
@@ -453,17 +459,37 @@ final class AdbModel: ObservableObject {
         downloadTask?.cancel()
     }
 
-    /// 进度回调只改这两个字段，闭包不再直接碰 self
+    /// 进度回调只改这几个字段，闭包不再直接碰 self。
+    /// 传输是按 64 KiB 分块回调的，100 MB 就是 1600 次；每次都赋值会让
+    /// 两千多行的 AdbView 全量重算视图，必须节流到 0.5% 或 100 ms 一次
     func applyDownloadProgress(_ ratio: Double) {
-        downloadPercent = min(max(ratio, 0), 1)
+        let clamped = min(max(ratio, 0), 1)
+        let now = Date()
+        if clamped < 1,
+           abs(clamped - downloadPercent) < 0.005,
+           now.timeIntervalSince(lastDownloadTick) < 0.1 { return }
+        lastDownloadTick = now
+        downloadPercent = clamped
     }
 
     func applyPreviewProgress(_ ratio: Double) {
-        previewPercent = min(max(ratio, 0), 1)
+        let clamped = min(max(ratio, 0), 1)
+        let now = Date()
+        if clamped < 1,
+           abs(clamped - previewPercent) < 0.005,
+           now.timeIntervalSince(lastPreviewTick) < 0.1 { return }
+        lastPreviewTick = now
+        previewPercent = clamped
     }
 
     func applyUploadProgress(_ ratio: Double) {
-        uploadPercent = min(max(ratio, 0), 1)
+        let clamped = min(max(ratio, 0), 1)
+        let now = Date()
+        if clamped < 1,
+           abs(clamped - uploadPercent) < 0.005,
+           now.timeIntervalSince(lastUploadTick) < 0.1 { return }
+        lastUploadTick = now
+        uploadPercent = clamped
     }
 
     func startUpload(_ url: URL, folder: Bool = false) {
@@ -867,6 +893,7 @@ final class AdbModel: ObservableObject {
     private func stopLogcat() {
         logcatTask?.cancel()
         logcatTask = nil
+        resetLogcatBuffer()
         if let stream = logcatStream {
             logcatStream = nil
             Task { try? await stream.close() }
@@ -917,6 +944,7 @@ final class AdbModel: ObservableObject {
         statusRows = []
         selectedPackages = []
         appDetail = nil
+        resetLogcatBuffer()
         logcatLines.removeAll()
         currentPath = "/sdcard"
         append("已断开")
@@ -924,6 +952,7 @@ final class AdbModel: ObservableObject {
 
     func clearConsole() { lines.removeAll() }
     func clearLogcat() {
+        resetLogcatBuffer()
         logcatLines.removeAll()
         logcatExportURL = nil
     }
@@ -944,9 +973,29 @@ final class AdbModel: ObservableObject {
 
     private func appendLogcat(_ text: String) {
         logcatSeq += 1
-        logcatLines.append(LogcatLine(id: logcatSeq, text: text))
+        logcatPending.append(LogcatLine(id: logcatSeq, text: text))
+        if logcatFlushTask == nil {
+            logcatFlushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard let self else { return }
+                self.flushLogcat()
+            }
+        }
+    }
+
+    private func flushLogcat() {
+        logcatFlushTask = nil
+        guard !logcatPending.isEmpty else { return }
+        logcatLines.append(contentsOf: logcatPending)
+        logcatPending.removeAll()
         // 淘汰后下标会整体前移，所以 id 必须自带、不能用下标
         if logcatLines.count > 300 { logcatLines.removeFirst(logcatLines.count - 300) }
+    }
+
+    private func resetLogcatBuffer() {
+        logcatFlushTask?.cancel()
+        logcatFlushTask = nil
+        logcatPending.removeAll()
     }
 }
 
