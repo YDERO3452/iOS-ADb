@@ -46,7 +46,7 @@ enum PortProbe {
     }
 
     static func run(hosts: [String],
-                    timeout: TimeInterval = 0.4,
+                    timeout: TimeInterval = 0.8,
                     concurrency: Int = 96,
                     progress: (@Sendable (Double) -> Void)? = nil,
                     isCancelled: @Sendable () -> Bool = { false }) async -> Result {
@@ -66,7 +66,7 @@ enum PortProbe {
             let rest = Array(aliveSet).flatMap { host in
                 candidatePorts.filter { !warmupPorts.contains($0) }.map { (host, $0) }
             }
-            let deep = await scan(pairs: rest, timeout: 0.5, concurrency: 32, isCancelled: isCancelled)
+            let deep = await scan(pairs: rest, timeout: 0.9, concurrency: 32, isCancelled: isCancelled)
             openSet.formUnion(deep.open)
             aliveSet.formUnion(deep.alive)
             scanned += deep.scanned

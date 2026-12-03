@@ -432,6 +432,9 @@ struct MDSwitch: View {
                 }
         }
         .buttonStyle(.plain)
+        // 视觉只有 46×26，热区必须撑到 44pt，否则点开关经常点不中
+        .frame(height: 44)
+        .contentShape(Rectangle())
         .accessibilityLabel(isOn ? "已开启" : "已关闭")
     }
 }

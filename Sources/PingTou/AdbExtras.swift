@@ -1023,13 +1023,38 @@ extension AdbModel {
                 let limit = 48
 
                 self.lastPortScanAt = Date()
+                // iOS 对 ARP 表里没有的地址，TCP connect 要先等 ARP 解析；
+                // 直接拿 0.35 秒去扫 5555，大半主机都会 timeout，界面上就是「0 个候选」。
+                // 先对每个地址打一发任意端口，把 ARP 表热起来，再正式扫
+                self.append("先预热局域网 ARP 表…")
+                await withTaskGroup(of: Void.self) { warmGroup in
+                    var warmIterator = hosts.makeIterator()
+                    var warmInFlight = 0
+                    let warmLimit = 64
+                    while warmInFlight < warmLimit, let host = warmIterator.next() {
+                        warmGroup.addTask {
+                            _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.6)
+                        }
+                        warmInFlight += 1
+                    }
+                    while await warmGroup.next() != nil {
+                        if Task.isCancelled { warmGroup.cancelAll(); break }
+                        if let host = warmIterator.next() {
+                            warmGroup.addTask {
+                                _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.6)
+                            }
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 // 同一台设备上的模拟器/虚拟机（如 Andarium）会把 adbd 转发到本机回环，
                 // 网段扫描扫不到自己，这里单独补一次
                 if await PortProbe.canConnect(host: "127.0.0.1", port: port, timeout: 0.4) {
                     self.probedHosts.append("127.0.0.1")
                 }
                 while inFlight < limit, let host = iterator.next() {
-                    group.addTask { (host, await PortProbe.canConnect(host: host, port: port)) }
+                    // ARP 已经热过，但无线环境下 0.35 秒仍然偏紧：给到 1.2 秒
+                    group.addTask { (host, await PortProbe.canConnect(host: host, port: port, timeout: 1.2)) }
                     inFlight += 1
                 }
 
@@ -1040,7 +1065,7 @@ extension AdbModel {
                     }
                     if open { self.probedHosts.append(host) }
                     if let next = iterator.next() {
-                        group.addTask { (next, await PortProbe.canConnect(host: next, port: port)) }
+                        group.addTask { (next, await PortProbe.canConnect(host: next, port: port, timeout: 1.2)) }
                     } else {
                         inFlight -= 1
                     }
