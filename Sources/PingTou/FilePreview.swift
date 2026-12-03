@@ -91,7 +91,7 @@ extension AdbModel {
         case .image:
             guard entry.size <= Self.imagePreviewLimit else {
                 previewBusyName = nil
-                append("图片太大（\(sizeText(entry.size))），用右侧下载再打开")
+                append("图片太大（\(FileFormat.size(entry.size))），用右侧下载再打开")
                 return
             }
             previewBusyName = entry.name
@@ -359,7 +359,7 @@ struct FilePreviewScreen: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
-                Text("\(sizeText(target.entry.size)) · \(extText(target.entry.name))")
+                Text("\(FileFormat.size(target.entry.size)) · \(extText(target.entry.name))")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.6))
                 Text(target.entry.fullPath)
@@ -442,7 +442,7 @@ struct FilePreviewScreen: View {
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
            let free = values.volumeAvailableCapacityForImportantUsage,
            free > 0, free < needBytes + 200_000_000 {
-            notice = "空间不够：视频 \(sizeText(target.entry.size))，iPhone 只剩 \(sizeText(UInt64(max(free, 0))))"
+            notice = "空间不够：视频 \(FileFormat.size(target.entry.size))，iPhone 只剩 \(FileFormat.size(UInt64(max(free, 0))))"
             return
         }
 
@@ -630,11 +630,6 @@ struct QuickLookView: UIViewControllerRepresentable {
 
 // MARK: - 小工具
 
-private func sizeText(_ bytes: UInt64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    return formatter.string(fromByteCount: Int64(bytes))
-}
 
 private func extText(_ name: String) -> String {
     let ext = (name as NSString).pathExtension.uppercased()

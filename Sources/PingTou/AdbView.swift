@@ -1865,7 +1865,7 @@ struct AdbView: View {
                 MDIconAction("folder.badge.plus", "新建目录") { adb.showNewDir = true }
                 if adb.currentPath != "/" && adb.currentPath != "/sdcard" {
                     MDIconAction("arrow.up.left", "上级目录") {
-                        Task { await adb.browse(path: parentPath(adb.currentPath)) }
+                        Task { await adb.browse(path: adb.parentDir(adb.currentPath)) }
                     }
                 }
             }
@@ -1972,7 +1972,7 @@ struct AdbView: View {
                                             .font(.system(size: 13))
                                             .lineLimit(1)
                                         if !entry.isDirectory {
-                                            Text(dateText(entry.modificationDate))
+                                            Text(FileFormat.date(entry.modificationDate))
                                                 .font(.system(size: 10, design: .monospaced))
                                                 .foregroundStyle(Color.md3Outline)
                                         }
@@ -1984,7 +1984,7 @@ struct AdbView: View {
                                                 .controlSize(.mini)
                                                 .tint(Color.md3Primary)
                                         } else {
-                                            Text(sizeText(entry.size))
+                                            Text(FileFormat.size(entry.size))
                                                 .font(.system(size: 11, design: .monospaced))
                                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                         }
@@ -2068,29 +2068,8 @@ struct AdbView: View {
         }
     }
 
-    private func dateText(_ date: Date) -> String {
-        Self.fileDateFormatter.string(from: date)
-    }
 
-    private static let fileDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
 
-    private func parentPath(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let slash = trimmed.lastIndex(of: "/") else { return "/" }
-        let parent = String(trimmed[..<slash])
-        return parent.isEmpty ? "/" : "/" + parent
-    }
-
-    private func sizeText(_ bytes: UInt64) -> String {
-        let kb = Double(bytes) / 1024
-        if kb < 1024 { return String(format: "%.0f KB", kb) }
-        let mb = kb / 1024
-        return String(format: "%.1f MB", mb)
-    }
 
     // MARK: 日志
 

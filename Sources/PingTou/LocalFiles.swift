@@ -92,7 +92,7 @@ struct LocalFilesSheet: View {
                             .foregroundStyle(Color.md3OnSurface)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("\(sizeText(entry.size)) · \(dateText(entry.modificationDate))")
+                        Text("\(FileFormat.size(entry.size)) · \(FileFormat.date(entry.modificationDate))")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(Color.md3Outline)
                     }
@@ -138,25 +138,6 @@ struct LocalFilesSheet: View {
         }
     }
 
-    private func sizeText(_ bytes: UInt64) -> String {
-        Self.sizeFormatter.string(fromByteCount: Int64(bytes))
-    }
-
-    private func dateText(_ date: Date) -> String {
-        Self.dateFormatter.string(from: date)
-    }
-
-    private static let sizeFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter
-    }()
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter
-    }()
 }
 
 /// 让 URL 能当 sheet(item:) 的标识
