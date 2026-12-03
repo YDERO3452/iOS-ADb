@@ -97,6 +97,8 @@ final class AdbModel: ObservableObject {
     /// `wm size` 给的是自然方向尺寸，横屏下 `input tap` 的坐标系是旋转过的，
     /// 不换宽高就会整体错位。
     @Published var deviceRotation: Int = 0
+    /// 上次查旋转的时间，避免每次点击都跑 dumpsys
+    var rotationCheckedAt: Date = .distantPast
     @Published var touchLog: String?
     @Published var recordSeconds = 30
     @Published var recordResolution = "native"

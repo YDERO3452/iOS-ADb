@@ -28,6 +28,9 @@ final class MirrorSession: ObservableObject {
     /// 边缘侧滑返回的追踪状态
     private var edgeStart: CGPoint?
     private var edgeBackFired = false
+    /// 边缘触摸的 DOWN 是否已经注入：判定前先不发给设备，
+    /// 否则 App 会先收到一次边缘按下，可能误触边缘按钮
+    private var edgeDownSent = false
     private var gestureStartTime: CFTimeInterval = 0
     private var arguments: [String: Any] = [:]
     private var attempt = 0
@@ -229,6 +232,7 @@ final class MirrorSession: ObservableObject {
         }
         let controller = MirrorOverlayController()
         controller.onClose = { [weak self] in self?.stop() }
+        controller.onBack = { [weak self] in self?.sendNavKey(4) }
         controller.onKey = { [weak self] code in self?.sendNavKey(code) }
         controller.onKeyboard = { ScrcpyADBClient.toggleScreenKeyboard() }
 
@@ -291,8 +295,8 @@ final class MirrorSession: ObservableObject {
 
     /// phase: 0=按下 1=移动 2=抬起/取消；point 为 0~1 归一化坐标
     private func handleGesture(phase: Int, point: CGPoint) {
-        if trackEdgeBack(phase: phase, point: point) { return }
         if compatTouch {
+            if trackEdgeBack(phase: phase, point: point) { return }
             // 兼容通道：ADB input tap / swipe，设备端一定接受
             switch phase {
             case 0:
@@ -316,6 +320,12 @@ final class MirrorSession: ObservableObject {
             }
             return
         }
+        // 实时通道：边缘触摸先不注入，等判定完是不是「侧滑返回」再说；
+        // 非边缘触摸根本不会走到这里（hitTest 已经让给 SDL）
+        if edgeStart != nil || (phase == 0 && isEdgePoint(point)) {
+            handleEdgeTouch(phase: phase, point: point)
+            return
+        }
         // 实时通道：合成 SDL 触摸事件交给 scrcpy，单指固定 pointerId=1
         let finger: Int64 = 1
         let pressure: Float = phase == 2 ? 0 : 1
@@ -326,11 +336,18 @@ final class MirrorSession: ObservableObject {
     /// sendNavigationKey 于是直接 return，按钮点了没有任何反应。
     /// ADB shell 这条不依赖焦点，一定能到设备；只有 ADB 掉线才退回 SDL 通道。
     private func sendNavKey(_ code: Int) {
-        if let adbClient = adb?.client {
-            Task { _ = try? await adbClient.shell("input keyevent \(code)") }
+        guard let adbClient = adb?.client else {
+            client.sendNavigationKey(code)
             return
         }
-        client.sendNavigationKey(code)
+        Task { [weak self] in
+            do {
+                _ = try await adbClient.shell("input keyevent \(code)")
+            } catch {
+                // 主 ADB 连接断了也要有退路，不能点了没反应
+                await MainActor.run { self?.client.sendNavigationKey(code) }
+            }
+        }
     }
 
     /// 侧滑返回：Android 的手势导航（EdgeBackGestureHandler）会丢弃注入类触摸事件，
@@ -368,6 +385,51 @@ final class MirrorSession: ObservableObject {
             return false
         default:
             return false
+        }
+    }
+
+    private func isEdgePoint(_ point: CGPoint) -> Bool {
+        point.x <= 0.05 || point.x >= 0.95
+    }
+
+    /// 实时模式下的边缘触摸：判定为侧滑返回就只发 BACK，否则按普通触摸补发 DOWN/MOVE/UP
+    private func handleEdgeTouch(phase: Int, point: CGPoint) {
+        switch phase {
+        case 0:
+            edgeStart = point
+            edgeBackFired = false
+            edgeDownSent = false
+        case 1:
+            guard let start = edgeStart else { return }
+            if edgeBackFired { return }
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            // 只有「从边缘往里」才算返回；向外滑是普通拖动，要继续按触摸转发
+            let inward = (start.x <= 0.05 && dx > 0) || (start.x >= 0.95 && dx < 0)
+            if inward, abs(dx) >= 0.10, abs(dx) > abs(dy) * 1.8 {
+                edgeBackFired = true
+                if edgeDownSent {
+                    ScrcpyADBClient.injectTouchAction(2, fingerID: 1, x: Float(point.x), y: Float(point.y), pressure: 0)
+                    edgeDownSent = false
+                }
+                sendNavKey(4)
+                return
+            }
+            if !edgeDownSent {
+                ScrcpyADBClient.injectTouchAction(0, fingerID: 1, x: Float(start.x), y: Float(start.y), pressure: 1)
+                edgeDownSent = true
+            }
+            ScrcpyADBClient.injectTouchAction(1, fingerID: 1, x: Float(point.x), y: Float(point.y), pressure: 1)
+        case 2:
+            defer { edgeStart = nil; edgeBackFired = false; edgeDownSent = false }
+            guard let start = edgeStart, !edgeBackFired else { return }
+            if !edgeDownSent {
+                // 边缘轻点：补一组完整的按下/抬起，别让这次触摸凭空消失
+                ScrcpyADBClient.injectTouchAction(0, fingerID: 1, x: Float(start.x), y: Float(start.y), pressure: 1)
+            }
+            ScrcpyADBClient.injectTouchAction(2, fingerID: 1, x: Float(point.x), y: Float(point.y), pressure: 0)
+        default:
+            break
         }
     }
 
@@ -450,6 +512,8 @@ private final class MirrorCapsuleButton: UIButton {
 
 private final class MirrorOverlayController: UIViewController {
     var onClose: (() -> Void)?
+    /// 把手上的横向滑动 = 侧滑返回
+    var onBack: (() -> Void)?
     var onKey: ((Int) -> Void)?
     var onKeyboard: (() -> Void)?
     var onToggleCompat: (() -> Void)?
@@ -467,6 +531,8 @@ private final class MirrorOverlayController: UIViewController {
     private var barOpen = false
     private var onRightEdge = true
     private var handleCenterY: CGFloat = 0
+    /// 把手上的横向滑动已经触发过返回，避免一次拖动连发多次
+    private var swipeBackFired = false
 
     private var passThroughView: MirrorPassThroughView!
     var passThrough: MirrorPassThroughView {
@@ -610,8 +676,23 @@ private final class MirrorOverlayController: UIViewController {
     @objc private func dragHandle(_ pan: UIPanGestureRecognizer) {
         guard let host = view else { return }
         let point = pan.location(in: host)
+        let translation = pan.translation(in: host)
+        // 右侧中部这块 48×72 的把手正好压在边缘返回手势区，
+        // 横向为主的滑动要当成「侧滑返回」，不能继续拖把手把触摸吞掉
+        if pan.state == .changed, abs(translation.x) > 34, abs(translation.x) > abs(translation.y) * 1.6 {
+            pan.setTranslation(.zero, in: host)
+            if !swipeBackFired {
+                swipeBackFired = true
+                onBack?()
+            }
+            return
+        }
         switch pan.state {
-        case .began, .changed:
+        case .began:
+            swipeBackFired = false
+            handleCenterY = clampY(point.y, panelHeight)
+            layoutHandle()
+        case .changed:
             let half = host.bounds.width / 2
             onRightEdge = point.x >= half
             // 按面板高度夹，不按把手高度：否则把手能拖到贴顶，展开的面板却被夹回中间，
@@ -619,6 +700,7 @@ private final class MirrorOverlayController: UIViewController {
             handleCenterY = clampY(point.y, panelHeight)
             layoutHandle()
         case .ended, .cancelled:
+            swipeBackFired = false
             layoutHandle()
             layoutSideBar()
         default: break

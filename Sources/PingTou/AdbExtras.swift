@@ -79,14 +79,7 @@ extension AdbModel {
         if let effective = sizes.last {
             devicePixelSize = effective
         }
-        // 当前旋转：`input tap` 的坐标系是旋转后的显示坐标，
-        // 横屏（1/3）必须把宽高对调，否则点击整体偏移
-        let rotationOut = (try? await client.shell(
-            "dumpsys input 2>/dev/null | grep -m1 -oE 'SurfaceOrientation: ?[0-9]+'")) ?? ""
-        if let digits = rotationOut.range(of: #"[0-9]+"#, options: .regularExpression),
-           let value = Int(rotationOut[digits]), (0...3).contains(value) {
-            deviceRotation = value
-        }
+
         let densityOut = (try? await client.shell("wm density")) ?? ""
         let densities: [Int] = densityOut.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
             guard let range = line.range(of: #"\d+"#, options: .regularExpression) else { return nil }
@@ -95,6 +88,20 @@ extension AdbModel {
         if let effective = densities.last {
             deviceDensity = effective
         }
+    }
+
+    /// `input tap` 的坐标系是旋转后的显示坐标，横屏（1/3）必须对调宽高。
+    /// dumpsys input 输出很大，不能放进心跳里每 3 秒跑一次，只在真正要点击时查，
+    /// 1.5 秒内复用上一次结果。
+    private func ensureRotation() async {
+        guard let client else { return }
+        if Date().timeIntervalSince(rotationCheckedAt) < 1.5 { return }
+        rotationCheckedAt = Date()
+        let rotationOut = (try? await client.shell(
+            "dumpsys input 2>/dev/null | grep -m1 -oE 'SurfaceOrientation: ?[0-9]+'")) ?? ""
+        guard let digits = rotationOut.range(of: #"[0-9]+"#, options: .regularExpression),
+              let value = Int(rotationOut[digits]), (0...3).contains(value) else { return }
+        deviceRotation = value
     }
 
     /// 当前显示方向的坐标尺寸：旋转 90/270 度时宽高互换
@@ -108,6 +115,7 @@ extension AdbModel {
 
     func tap(normalized point: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
+        await ensureRotation()
         let size = displaySize
         let x = Int((point.x * size.width).rounded())
         let y = Int((point.y * size.height).rounded())
@@ -117,6 +125,7 @@ extension AdbModel {
 
     func swipe(normalized from: CGPoint, to: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
+        await ensureRotation()
         let size = displaySize
         let x1 = Int((from.x * size.width).rounded())
         let y1 = Int((from.y * size.height).rounded())
@@ -134,11 +143,18 @@ extension AdbModel {
 
     func sendText(_ text: String) async {
         guard let client else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        // 空格转 %s 是 input text 的要求；引号原来被直接删掉，
-        // 用户打 `say "hi"` 会变成 say hi，属于静默改内容，改成原样保留
-        var escaped = trimmed.replacingOccurrences(of: " ", with: "%s")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // Android 的 `input text` 只能映射 ASCII：中文、emoji、换行会被设备端直接丢弃，
+        // 发出去等于什么都没输入，日志却显示成功，必须提前说清楚
+        guard text.unicodeScalars.allSatisfy({ $0.isASCII }),
+              !text.contains("\n"), !text.contains("\r") else {
+            let message = "这条通道只能输入英文、数字和符号；中文、emoji 和换行没法通过 ADB 注入，请在设备上用输入法打。"
+            append(message)
+            notice = AppNotice(title: "没发出去", message: message)
+            return
+        }
+        // 空格转 %s 是 input text 的要求；引号和首尾空格都原样保留，不改用户内容
+        let escaped = text.replacingOccurrences(of: " ", with: "%s")
         let result = (try? await client.shell("input text \(adbShellQuote(escaped))")) ?? ""
         append("$ input text \(escaped)")
         if !result.isEmpty { append(result) }
