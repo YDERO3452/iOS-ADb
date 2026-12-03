@@ -11,6 +11,8 @@ struct UnifiedDevice: Identifiable {
     var adbPort: UInt16 = 5555
     var adbConnected = false
     var casting = false
+    /// 只有历史里出现、当前没被发现的设备算离线：别和真在线的混在一起
+    var online = true
 }
 
 struct UnifiedDeviceRow: View {
@@ -36,7 +38,7 @@ struct UnifiedDeviceRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.name)
                     .font(MDType.title)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .foregroundStyle(row.online ? Color.md3OnSurface : Color.md3OnSurfaceVariant)
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     Text(row.ip)
@@ -44,6 +46,7 @@ struct UnifiedDeviceRow: View {
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                     if row.casting { tag("投屏中") }
                     if row.adbHost != nil, !row.adbConnected { tag("ADB") }
+                    if !row.online { tag("离线") }
                 }
             }
 

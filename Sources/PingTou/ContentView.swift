@@ -185,10 +185,18 @@ struct ContentView: View {
             map[host]?.adbConnected = true
         }
 
+        // 历史里的设备不一定还开着机：只有当前被发现/连上的才算在线，
+        // 否则关机的那台会长期挂在列表里，跟真在线的长得一模一样
+        var onlineHosts: Set<String> = Set(model.devices.map(\.ip))
+        for device in adb.discovered { onlineHosts.insert(device.host) }
+        onlineHosts.formUnion(adb.probedHosts)
+        if let host = adb.connectedHost { onlineHosts.insert(host) }
+        for key in map.keys { map[key]?.online = onlineHosts.contains(key) }
+
         func rank(_ row: UnifiedDevice) -> Int {
             if row.adbConnected { return 0 }
             if row.casting { return 1 }
-            return 2
+            return row.online ? 2 : 3
         }
         return map.values.sorted {
             if rank($0) != rank($1) { return rank($0) < rank($1) }

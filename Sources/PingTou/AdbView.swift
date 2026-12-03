@@ -798,7 +798,7 @@ final class AdbModel: ObservableObject {
             let output = try await client.shell(trimmed, timeout: 120)
             let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { append("(无输出)") } else {
-                for line in text.split(separator: "\n") { append(String(line)) }
+                appendLines(text.split(separator: "\n").map(String.init))
             }
         } catch ADBError.timeout {
             append("命令超过 120 秒，已中断（长驻命令建议用日志页或加 --time-limit）")
@@ -925,6 +925,14 @@ final class AdbModel: ObservableObject {
     func append(_ text: String) {
         lines.append(text)
         // 终端要留得住长输出（getprop / dumpsys 一动就几百行）
+        if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
+    }
+
+    /// 整段输出一次进表：逐行 append 会让 dumpsys 上千行触发上千次
+    /// objectWillChange，SwiftUI 每行重建一次终端视图，主线程直接卡住
+    func appendLines(_ newLines: [String]) {
+        guard !newLines.isEmpty else { return }
+        lines.append(contentsOf: newLines)
         if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
     }
 

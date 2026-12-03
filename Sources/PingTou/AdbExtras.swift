@@ -117,8 +117,9 @@ extension AdbModel {
         guard let client else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // 空格转 %s 是 input text 的要求；引号原来被直接删掉，
+        // 用户打 `say "hi"` 会变成 say hi，属于静默改内容，改成原样保留
         var escaped = trimmed.replacingOccurrences(of: " ", with: "%s")
-        escaped = escaped.replacingOccurrences(of: "\"", with: "")
         let result = (try? await client.shell("input text \(adbShellQuote(escaped))")) ?? ""
         append("$ input text \(escaped)")
         if !result.isEmpty { append(result) }
@@ -149,13 +150,11 @@ extension AdbModel {
             notice = AppNotice(title: "未连接", message: "先连接一台设备")
             return
         }
-        busy = true
         recording = true
-        // 中途被取消（断开、换任务）也要把两个标志复位，否则界面会永远停在「停止录制」
-        defer {
-            busy = false
-            recording = false
-        }
+        // 录屏不占 busy：它能录几十秒，占着会让截屏、安装、终端全程灰掉，
+        // 而录屏本身并不独占连接。并发靠 recording 标志拦
+        // 中途被取消（断开、换任务）也要复位，否则界面会永远停在「停止录制」
+        defer { recording = false }
 
         let stamp = Int(Date().timeIntervalSince1970)
         var args = "--time-limit \(max(5, recordSeconds)) --bit-rate \(max(1, recordBitrate) * 1_000_000)"
@@ -303,6 +302,10 @@ extension AdbModel {
                 if let newPackage = afterPackages.subtracting(beforePackages).first {
                     _ = try? await client.shell("monkey -p \(adbShellQuote(newPackage)) -c android.intent.category.LAUNCHER 1")
                     append("已启动 \(newPackage)")
+                } else {
+                    // 覆盖更新时前后包集合一致，认不出包名，但不能什么都不说，
+                    // 否则勾了「装完启动」却毫无动静，像是启动坏了
+                    append("已安装（覆盖更新）：认不出包名，没有自动启动，去「应用」页手动打开")
                 }
             }
         } catch {
@@ -662,9 +665,31 @@ extension AdbModel {
 
     func killProcess(_ row: ProcessRow) async {
         guard let client else { return }
-        _ = try? await client.shell("am force-stop \(adbShellQuote(row.packageName))")
-        append("已强杀 \(row.packageName)")
+        // 列表展示的是 PID，点「强杀」就该只结束这一个进程。
+        // 原来无条件发 force-stop：子进程（com.foo:remote）会连带停掉整个 com.foo，
+        // 非包名进程（surfaceflinger 之类）force-stop 根本无效，界面却照样说「已强杀」
+        let killOut = (try? await client.shell("kill \(row.pid) 2>&1; echo __RC__$?")) ?? ""
+        if killOut.contains("__RC__0") {
+            append("已结束进程 \(row.pid)（\(row.name)）")
+        } else if row.name.contains(".") {
+            // 非 root shell 杀不了别人的进程，退回停整个应用，但把连带影响说清楚
+            let result = (try? await client.shell("am force-stop \(adbShellQuote(row.packageName)) 2>&1; echo __RC__$?")) ?? ""
+            if result.contains("__RC__0") {
+                append("无权单独结束 \(row.pid)，已停止应用 \(row.packageName)（会连带它的其他进程）")
+            } else {
+                append("结束 \(row.pid) 失败：\(Self.shellOutput(result))")
+            }
+        } else {
+            append("结束 \(row.pid) 失败：shell 用户只能结束自己启动的进程")
+        }
         await refreshProcesses()
+    }
+
+    /// 把 `echo __RC__$?` 拼出来的输出收成一句话
+    nonisolated static func shellOutput(_ raw: String) -> String {
+        let text = raw.replacingOccurrences(of: "__RC__", with: "rc=")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "设备没有返回结果" : text
     }
 
     // MARK: 文件（排序 / 搜索 / 缩略图）
