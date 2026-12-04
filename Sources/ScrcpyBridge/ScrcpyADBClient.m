@@ -58,6 +58,22 @@ void ScrcpySendKeycodeEvent(SDL_Scancode scancode, SDL_Keycode keycode, SDL_Keym
     }
 }
 
+static BOOL gScrcpyControlReady = NO;
+
+BOOL ScrcpyControlReady(void) {
+    return gScrcpyControlReady;
+}
+
+/// scrcpy 的「关屏但继续镜像」：controller 收到 SET_SCREEN_POWER_MODE，
+/// 关的是显示电源，系统不睡、不锁屏，所以画面和触摸都还在。
+/// 用 KEYCODE_POWER 只会锁屏——黑底加状态栏、触摸被锁屏吞掉，就是"假休眠"。
+void ScrcpySetDeviceScreenOff(bool off) {
+    SDL_Keymod mod = SDL_KMOD_LALT;
+    if (!off) mod |= SDL_KMOD_LSHIFT;
+    ScrcpySendKeycodeEvent(SDL_SCANCODE_O, SDLK_O, mod);
+    NSLog(@"SCREEN POWER: request %@", off ? @"off" : @"on");
+}
+
 // Rate-limiter state, file-scope so ScrcpyResetVideoBlockedFor() can report how
 // long a caller must wait. Only ever touched from the decode thread via
 // ScrcpyTryResetVideo() / the reporter below.
@@ -682,6 +698,7 @@ static BOOL gPTKeyboardAllowed = NO;
 
 - (void)startScrcpy:(NSString *)serial {
     self.scrcpyControlReady = NO;
+    gScrcpyControlReady = NO;
     // SDL3 默认 SDL_HINT_TOUCH_MOUSE_EVENTS=1：一次真实触摸会同时合成
     // FINGER_* 和 MOUSE_MOTION/BUTTON 两套事件（SDL_touch.c 里
     // touch_mouse_events 分支），scrcpy 的输入管理器两条都会处理，
@@ -767,6 +784,7 @@ static BOOL gPTKeyboardAllowed = NO;
         return;
     }
     self.scrcpyControlReady = NO;
+    gScrcpyControlReady = NO;
     // Call SQL_Quit to send Quit Event
     SDL_Event event;
     event.type = SDL_EVENT_QUIT;
@@ -848,10 +866,12 @@ static BOOL gPTKeyboardAllowed = NO;
     self.scrcpyStatus = status;
     if (status == ScrcpyStatusConnected) {
         self.scrcpyControlReady = YES;
+        gScrcpyControlReady = YES;
     } else if (status == ScrcpyStatusConnecting ||
                status == ScrcpyStatusConnectingFailed ||
                status == ScrcpyStatusDisconnected) {
         self.scrcpyControlReady = NO;
+        gScrcpyControlReady = NO;
     }
 
     // Callback

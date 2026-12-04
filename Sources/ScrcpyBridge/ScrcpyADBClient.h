@@ -29,6 +29,14 @@ extern "C" {
  */
 void ScrcpySendKeycodeEvent(SDL_Scancode scancode, SDL_Keycode keycode, SDL_Keymod keymod);
 
+/// scrcpy 控制通道是否就绪（收到 Connected 才开始、断开/失败时清掉）。
+BOOL ScrcpyControlReady(void);
+
+/// 走 scrcpy 的 SET_SCREEN_POWER_MODE：屏幕物理关掉但系统不睡，
+/// 镜像继续、触摸继续。不是 KEYCODE_POWER（那是锁屏，会看到黑底+状态栏且点不动）。
+/// off=true 发 ALT+O，off=false 发 ALT+Shift+O。
+void ScrcpySetDeviceScreenOff(bool off);
+
 #ifdef __cplusplus
 }
 #endif

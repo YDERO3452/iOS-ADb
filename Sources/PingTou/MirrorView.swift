@@ -273,14 +273,25 @@ final class MirrorSession: ObservableObject {
         overlay = controller
     }
 
-    /// 息屏控制：安卓关背光不睡眠，iPhone 上画面继续、触摸继续
+    /// 息屏：走 scrcpy 的 SET_SCREEN_POWER_MODE —— 关的是显示电源，系统照常跑，
+    /// 镜像和触摸都还在，这是 scrcpy 官方 `--turn-screen-off` 的做法。
+    /// 兼容通道没有 control socket，退回按键：223=SLEEP 是真睡，224 才是 WAKEUP。
+    /// 原来写 26=POWER，那只是锁屏：黑底、状态栏还在、触摸被锁屏吞掉，就是"假休眠"。
     func toggleScreenOff() {
         screenOff.toggle()
-        let key = screenOff ? "26" : "223"   // 26=POWER 223=KEYCODE_WAKEUP
+        let wantsOff = screenOff
         Task { [weak self] in
-            guard let adb = self?.adb else { return }
-            _ = try? await adb.client?.shell("input keyevent \(key)")
-            await MainActor.run { self?.overlay?.setScreenOff(self?.screenOff ?? false) }
+            guard let self, let adb = self.adb else { return }
+            if ScrcpyControlReady() {
+                ScrcpySetDeviceScreenOff(wantsOff)
+            } else {
+                _ = try? await adb.client?.shell("input keyevent \(wantsOff ? "223" : "224")")
+                if !wantsOff {
+                    // 睡下去可能带着锁屏回来，顺手解掉，否则唤醒后仍然点不动
+                    _ = try? await adb.client?.shell("wm dismiss-keyguard")
+                }
+            }
+            await MainActor.run { self.overlay?.setScreenOff(wantsOff) }
         }
     }
 
