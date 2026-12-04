@@ -628,6 +628,10 @@ private final class MirrorOverlayController: UIViewController {
         let recent = makeNavButton(symbol: "square")
         let power = makeNavButton(symbol: "moon.zzz")
         let clipboard = makeNavButton(symbol: "doc.on.clipboard")
+        // 键盘按钮：ScrcpyADBClient.toggleScreenKeyboard 早就实现了、回调也赋值了，
+        // 但侧栏里从来没有这个按钮，等于镜像里根本没法呼出键盘打字
+        let keyboard = makeNavButton(symbol: "keyboard")
+        keyboard.accessibilityLabel = "键盘"
         let compat = makeNavButton(symbol: "hand.tap")
         compatButton = compat
 
@@ -638,6 +642,7 @@ private final class MirrorOverlayController: UIViewController {
         power.addAction(UIAction { [weak self] _ in self?.onPower?() }, for: .touchUpInside)
         powerButton = power
         clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
+        keyboard.addAction(UIAction { [weak self] _ in self?.onKeyboard?() }, for: .touchUpInside)
         compat.addAction(UIAction { [weak self] _ in self?.onToggleCompat?() }, for: .touchUpInside)
         compat.accessibilityLabel = "兼容触摸" 
 
@@ -651,7 +656,7 @@ private final class MirrorOverlayController: UIViewController {
         panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
         panel.layer.borderWidth = 0.5
 
-        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard, compat])
+        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard, keyboard, compat])
         sideBar.axis = .vertical
         sideBar.distribution = .fillEqually
         sideBar.spacing = 0
@@ -720,7 +725,7 @@ private final class MirrorOverlayController: UIViewController {
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
     private let panelWidth: CGFloat = 54
     /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let panelHeight: CGFloat = 376
+    private let panelHeight: CGFloat = 428
     private let edgeInset: CGFloat = 8
 
     private func layoutSideBar() {

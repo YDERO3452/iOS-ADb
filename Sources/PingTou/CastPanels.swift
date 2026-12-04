@@ -80,6 +80,21 @@ struct QueueSheet: View {
         .padding(.leading, 14)
         .contentShape(Rectangle())
         .onTapGesture { Task { await model.playQueueItem(item) } }
+        .contextMenu {
+            if let index = model.queue.firstIndex(where: { $0.id == item.id }) {
+                Button("上移") {
+                    model.moveQueue(from: IndexSet(integer: index), to: max(0, index - 1))
+                }
+                .disabled(index == 0)
+                Button("下移") {
+                    model.moveQueue(from: IndexSet(integer: index), to: min(model.queue.count, index + 2))
+                }
+                .disabled(index >= model.queue.count - 1)
+                Button("移除", role: .destructive) {
+                    model.removeQueueItem(at: IndexSet(integer: index))
+                }
+            }
+        }
     }
 
     static func icon(_ kind: MediaKind) -> String {
@@ -424,6 +439,23 @@ struct TargetPickerSheet: View {
 
             Spacer(minLength: 6)
 
+            if isSelected(device), model.extraTargetIDs.contains(device.id) {
+                Button {
+                    model.setPrimaryTarget(device)
+                } label: {
+                    Text("设为主")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.md3Primary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background {
+                            Capsule().fill(Color.md3Primary.opacity(0.12))
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("把 \(device.name) 设为主设备")
+            }
+
             if device.isReady, device.controlURL != nil {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -444,6 +476,11 @@ struct TargetPickerSheet: View {
             Image(systemName: isSelected(device) ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 18))
                 .foregroundStyle(isSelected(device) ? Color.md3Primary : Color.md3Outline)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+                // 这个圆圈看着像开关，之前却画在勾选 Button 外面，点它一点反应都没有
+                .onTapGesture { model.toggleTarget(device) }
+                .accessibilityAddTraits(.isButton)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)

@@ -18,7 +18,6 @@ struct ContentView: View {
     @State private var showWebDAV = false
     @State private var showQueue = false
     @State private var showControl = false
-    @State private var showConsole = false
     @Environment(\.dismiss) private var dismiss
     @State private var showTargets = false
     @State private var showSources = false

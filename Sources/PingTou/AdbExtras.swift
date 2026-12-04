@@ -145,12 +145,6 @@ extension AdbModel {
         touchLog = "滑动 (\(x1), \(y1)) → (\(x2), \(y2))"
     }
 
-    func tapAbsolute(x: Int, y: Int) async {
-        guard let client else { return }
-        _ = try? await client.shell("input tap \(x) \(y)")
-        touchLog = "点按 (\(x), \(y))"
-    }
-
     func sendText(_ text: String) async {
         guard let client else { return }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

@@ -662,17 +662,6 @@ final class AdbModel: ObservableObject {
         }
     }
 
-    func saveScreenshotToAlbum() async {
-        guard let image = screenshot else { return }
-        do {
-            try await PhotoSaver.saveImage(image)
-            append("截图已存进相册")
-        } catch {
-            append("存相册失败：\(error.localizedDescription)")
-        }
-    }
-
-
     // MARK: - 文件上传 / 管理
 
     func uploadFile(localURL: URL) async {
@@ -2119,7 +2108,9 @@ struct AdbView: View {
                                 if entry.isDirectory {
                                     Task { await adb.browse(path: entry.fullPath) }
                                 } else {
-                                    Task { await adb.preview(entry) }
+                                    // 走 startPreview：它会登记 previewTask，顶部「取消」才真的能取消。
+                                    // 之前直接 Task { await adb.preview(entry) }，previewTask 永远是 nil，取消按钮点了没反应
+                                    adb.startPreview(entry)
                                 }
                             } label: {
                                 HStack(spacing: 10) {
