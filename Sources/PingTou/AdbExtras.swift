@@ -514,36 +514,50 @@ extension AdbModel {
 
     // MARK: 设备状态
 
+    /// 存储：`df /data` 在多数 ROM 上对 shell 用户是 Permission denied
+    /// （/data 是 771、属 system:system，shell 不在该组），所以"存储"这一格经常永远是 —。
+    /// 按 shell 一定能读的路径依次退回：/storage/emulated/0 → /sdcard → /data。
+    /// 输出按表头判断块大小，不会把 512-byte 块当成 1K 算出两倍容量。
+    private func storageSnapshot() async -> (short: String, detail: String)? {
+        guard let client else { return nil }
+        for path in ["/storage/emulated/0", "/sdcard", "/data"] {
+            guard let text = try? await client.shell("df \(path) 2>/dev/null") else { continue }
+            let lines = text.components(separatedBy: "\n")
+            var blockBytes = 1024.0
+            if let header = lines.first, header.contains("512-blocks") { blockBytes = 512 }
+            for line in lines {
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard cols.count >= 4, !line.hasPrefix("Filesystem"),
+                      let total = Double(cols[1]), total > 0,
+                      let used = Double(cols[2]),
+                      let avail = Double(cols[3])
+                else { continue }
+                let totalBytes = total * blockBytes
+                let usedBytes = used * blockBytes
+                let availBytes = avail * blockBytes
+                let percent = Int((usedBytes / totalBytes * 100).rounded())
+                return (
+                    "\(percent)% · \(Self.humanSize(availBytes))/\(Self.humanSize(totalBytes))",
+                    "可用 \(Self.humanSize(availBytes)) · 已用 \(Self.humanSize(usedBytes)) · 共 \(Self.humanSize(totalBytes))"
+                )
+            }
+        }
+        return nil
+    }
+
+    static func humanSize(_ bytes: Double) -> String {
+        let gb = bytes / 1_073_741_824
+        if gb >= 10 { return String(format: "%.0fG", gb) }
+        if gb >= 0.1 { return String(format: "%.1fG", gb) }
+        return String(format: "%.0fM", bytes / 1_048_576)
+    }
+
     func refreshStatus() async {
         guard let client else { return }
         var rows: [StatusRow] = []
 
-        if let df = try? await client.shell("df -h /data") {
-            for line in df.split(separator: "\n", omittingEmptySubsequences: true) {
-                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                if cols.count >= 6, cols[0] != "Filesystem" {
-                    rows.append(StatusRow(label: "存储",
-                                          value: "可用 \(cols[3]) · 已用 \(cols[2]) · 共 \(cols[1])"))
-                    break
-                }
-            }
-        }
-
-        // 有的 ROM 的 df 用 tab 或折行输出，-h 那趟取不到时用 1K 块自己换算
-        if !rows.contains(where: { $0.label == "存储" }), let df = try? await client.shell("df /data") {
-            for line in df.split(separator: "\n", omittingEmptySubsequences: true) {
-                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                guard cols.count >= 6, cols[0] != "Filesystem",
-                      let totalKB = Double(cols[1]),
-                      let usedKB = Double(cols[2]),
-                      let availKB = Double(cols[3]),
-                      totalKB > 0
-                else { continue }
-                let gb = { (kb: Double) in String(format: "%.0fG", kb / 1024 / 1024) }
-                rows.append(StatusRow(label: "存储",
-                                      value: "可用 \(gb(availKB)) · 已用 \(gb(usedKB)) · 共 \(gb(totalKB))"))
-                break
-            }
+        if let snapshot = await storageSnapshot() {
+            rows.append(StatusRow(label: "存储", value: snapshot.detail))
         }
 
         if let mem = try? await client.shell("cat /proc/meminfo") {
@@ -675,12 +689,8 @@ extension AdbModel {
             }
         }
 
-        if let text = try? await client.shell("df /data") {
-            for line in text.components(separatedBy: "\n") where line.hasSuffix("/data") {
-                if let range = line.range(of: #"[0-9]+%"#, options: .regularExpression) {
-                    rows["存储"] = String(line[range])
-                }
-            }
+        if let snapshot = await storageSnapshot() {
+            rows["存储"] = snapshot.short
         }
 
         if let text = try? await client.shell("dumpsys battery") {
