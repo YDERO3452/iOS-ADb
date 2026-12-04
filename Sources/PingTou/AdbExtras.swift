@@ -795,6 +795,56 @@ extension AdbModel {
         return result
     }
 
+    /// 缩略图并发闸门：一屏 20 个文件行同时触发 20 个独立 sync 流，
+    /// adbd 那边是 20 个线程一起开文件，低端机/电视盒直接顶不住，
+    /// OKAY 迟迟不回就会超时，现象是「图全读不出来」，再叠加上面的 CLSE 问题就整条断。
+    private actor ThumbnailGate {
+        static let shared = ThumbnailGate(limit: 3)
+        private let limit: Int
+        private var running = 0
+        private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+        private var order: [UUID] = []
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        func acquire() async throws {
+            if running < limit {
+                running += 1
+                return
+            }
+            let id = UUID()
+            order.append(id)
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiters[id] = continuation
+                }
+            } onCancel: {
+                // 行滚出屏幕时 SwiftUI 会取消 task，排队里的名额必须一起摘掉，
+                // 否则等待者永远挂着，名额也被它占着
+                Task { await self.drop(id) }
+            }
+        }
+
+        private func drop(_ id: UUID) {
+            guard let continuation = waiters.removeValue(forKey: id) else { return }
+            order.removeAll { $0 == id }
+            continuation.resume(throwing: CancellationError())
+        }
+
+        func release() {
+            while let id = order.first {
+                order.removeFirst()
+                if let continuation = waiters.removeValue(forKey: id) {
+                    continuation.resume()
+                    return
+                }
+            }
+            running -= 1
+        }
+    }
+
     func loadThumbnail(_ entry: FileEntry) async {
         guard let client, !entry.isDirectory else { return }
         guard thumbnails[entry.fullPath] == nil else { return }
@@ -803,6 +853,14 @@ extension AdbModel {
 
         // 先占位，避免列表滚动时重复拉取
         thumbnails[entry.fullPath] = UIImage()
+        do {
+            try await Self.ThumbnailGate.shared.acquire()
+        } catch {
+            thumbnails[entry.fullPath] = nil
+            return
+        }
+        // 名额一定要还回来：defer 里不能 await，交给一个独立 Task 归还
+        defer { Task { await Self.ThumbnailGate.shared.release() } }
         guard let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: 6_000_000),
               let image = UIImage(data: data) else {
             // 占位要撤掉，否则失败一次就永远空着、重进目录也不再重试

@@ -196,13 +196,11 @@ actor ADBMessageRouter {
                 let message = try await transport.receiveMessage(timeout: nil)
                 if let inbox = inboxes[message.arg1] {
                     await inbox.push(message)
-                } else if (message.commandType == .write || message.commandType == .ready),
-                          message.arg1 != 0 {
-
-                    try? await transport.sendMessage(
-                        .closeMessage(localId: message.arg1, remoteId: message.arg0)
-                    )
                 }
+                // 找不到 inbox 的消息必须丢掉，不能回 CLSE：
+                // 流刚关掉时 adbd 还会有在途的 WRTE/OKAY 到达，这时回一条针对
+                // 已关闭流的 CLSE，adbd 会把整条 socket 一起关掉。
+                // 官方 adb 客户端（adb_connection.cpp）也是直接丢弃并打日志。
             }
         } catch {
             guard !Task.isCancelled else { return }
