@@ -602,7 +602,9 @@ private final class MirrorOverlayController: UIViewController {
     private var idleTimer: Timer?
     private var barOpen = false
     private var onRightEdge = true
-    private var ballCenter: CGPoint = .zero
+    private var anchorCenter: CGPoint = .zero
+    /// 展开态的环心：球贴边时环不能跟着出界，整圈连同球一起往屏内让
+    private var menuCenter: CGPoint = .zero
     private var swipeBackFired = false
 
     private let ballSize: CGFloat = 54
@@ -704,10 +706,11 @@ private final class MirrorOverlayController: UIViewController {
     /// 展开/收起：展开时按钮从球心散到各自位置，收起时缩回球心
     func setBarOpen(_ open: Bool, animated: Bool = true) {
         barOpen = open
-        layoutMenu()
         if open {
+            menuCenter = ringCenter(for: anchorCenter)
+            layoutMenu()
             for button in ringButtons {
-                button.center = ballCenter
+                button.center = menuCenter
                 button.transform = CGAffineTransform(scaleX: 0.35, y: 0.35)
                 button.alpha = 0
                 button.isUserInteractionEnabled = true
@@ -715,8 +718,10 @@ private final class MirrorOverlayController: UIViewController {
         }
         resetIdleTimer()
         let changes = {
+            // 球本身就是菜单中心：展开时一起挪进屏内，收起再回贴边位置
+            self.ballView?.center = open ? self.menuCenter : self.anchorCenter
             for (index, button) in self.ringButtons.enumerated() {
-                button.center = open ? self.ringCenters[index] : self.ballCenter
+                button.center = open ? self.ringCenters[index] : self.menuCenter
                 button.transform = open ? .identity : CGAffineTransform(scaleX: 0.35, y: 0.35)
                 button.alpha = open ? 1 : 0
             }
@@ -739,22 +744,32 @@ private final class MirrorOverlayController: UIViewController {
         }
     }
 
-    /// 计算八个按钮的目标圆心：绕球均分，贴边的往屏内夹，保证整圈都在可视区
+    /// 计算八个按钮的目标圆心：绕环心等分。
+    /// 注意只能夹「环心」——之前逐个夹按钮，球贴右边时右半圈全被夹到同一条 x 上，叠成一列
     private func layoutMenu() {
         guard let host = view, !ringButtons.isEmpty else { return }
-        let safe = host.safeAreaInsets
-        let center = ballCenter
+        let center = menuCenter
         var centers: [CGPoint] = []
         for index in 0..<ringButtons.count {
             let angle = -CGFloat.pi / 2 + CGFloat(index) * (2 * CGFloat.pi / CGFloat(ringButtons.count))
-            var point = CGPoint(x: center.x + cos(angle) * ringRadius,
+            let point = CGPoint(x: center.x + cos(angle) * ringRadius,
                                 y: center.y + sin(angle) * ringRadius)
-            let half = menuButtonSize / 2
-            point.x = min(max(point.x, half + 8), host.bounds.width - half - 8)
-            point.y = min(max(point.y, safe.top + half + 8), host.bounds.height - safe.bottom - half - 8)
             centers.append(point)
         }
         ringCenters = centers
+        _ = host
+    }
+
+    /// 环心：保证「半径 + 键半径 + 边距」整圈落在安全区内
+    private func ringCenter(for anchor: CGPoint) -> CGPoint {
+        guard let host = view, host.bounds.width > 0 else { return anchor }
+        let half = ringRadius + menuButtonSize / 2 + 10
+        let safe = host.safeAreaInsets
+        let maxX = max(half, host.bounds.width - half)
+        let minY = safe.top + half
+        let maxY = max(minY, host.bounds.height - safe.bottom - half)
+        return CGPoint(x: min(max(anchor.x, half), maxX),
+                       y: min(max(anchor.y, minY), maxY))
     }
 
     @objc private func tapBall() {
@@ -782,17 +797,17 @@ private final class MirrorOverlayController: UIViewController {
                 pan.setTranslation(.zero, in: host)
                 return
             }
-            ballCenter = clampBall(point)
-            ball.center = ballCenter
+            anchorCenter = clampBall(point)
+            ball.center = anchorCenter
         case .ended, .cancelled:
             swipeBackFired = false
-            onRightEdge = ballCenter.x >= host.bounds.midX
-            ballCenter.x = onRightEdge
+            onRightEdge = anchorCenter.x >= host.bounds.midX
+            anchorCenter.x = onRightEdge
                 ? host.bounds.width - edgeInset - ballSize / 2
                 : edgeInset + ballSize / 2
-            ballCenter = clampBall(ballCenter)
+            anchorCenter = clampBall(anchorCenter)
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
-                ball.center = self.ballCenter
+                ball.center = self.anchorCenter
             }
             resetIdleTimer()
         default:
@@ -812,7 +827,7 @@ private final class MirrorOverlayController: UIViewController {
     private func layoutBall() {
         guard let ball = ballView else { return }
         ball.bounds = CGRect(x: 0, y: 0, width: ballSize, height: ballSize)
-        ball.center = ballCenter
+        ball.center = anchorCenter
     }
 
     /// 四秒不动就淡下去，跟辅助触控球一样不挡画面
@@ -835,17 +850,21 @@ private final class MirrorOverlayController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard let host = view, host.bounds.width > 0 else { return }
-        if ballCenter == .zero {
-            ballCenter = CGPoint(x: host.bounds.width - edgeInset - ballSize / 2, y: host.bounds.midY)
+        if anchorCenter == .zero {
+            anchorCenter = CGPoint(x: host.bounds.width - edgeInset - ballSize / 2, y: host.bounds.midY)
         }
         // 旋转/安全区变化后旧中心可能出界，夹回来
-        ballCenter = clampBall(ballCenter)
-        layoutBall()
+        anchorCenter = clampBall(anchorCenter)
         if barOpen {
+            menuCenter = ringCenter(for: anchorCenter)
             layoutMenu()
-            for (index, button) in ringButtons.enumerated() {
+            ballView?.center = menuCenter
+            for (index, button) in ringButtons.enumerated() where index < ringCenters.count {
                 button.center = ringCenters[index]
             }
+            ballView?.alpha = 1
+        } else {
+            layoutBall()
         }
         // 布局完成后才拿得到真实安全区，这里把视频层重新对齐一次，
         // 保证画面显示的位置和触摸换算用的矩形始终是同一个
