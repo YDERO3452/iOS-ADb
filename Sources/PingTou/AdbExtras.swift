@@ -1081,8 +1081,12 @@ extension AdbModel {
             guard let self else { return }
             await withTaskGroup(of: (String, Bool).self) { group in
                 var iterator = hosts.makeIterator()
+                // 扫描总耗时 ≈ 批次数 × 超时：死地址每个都要吃满超时才放弃，
+                // 所以唯一的加速杠杆是并发数，不是超时（超时调小会漏设备，5.0.77 就是
+                // 0.35 秒扫出 0 候选）。整段一次起飞，一轮扫完：
+                // 254 个地址并发 254 → 预热 0.5 秒 + 正式 1.2 秒 ≈ 2 秒
+                let limit = min(max(hosts.count, 8), 254)
                 var inFlight = 0
-                let limit = 48
 
                 self.lastPortScanAt = Date()
                 // iOS 对 ARP 表里没有的地址，TCP connect 要先等 ARP 解析；
@@ -1091,11 +1095,13 @@ extension AdbModel {
                 self.append("先预热局域网 ARP 表…")
                 await withTaskGroup(of: Void.self) { warmGroup in
                     var warmIterator = hosts.makeIterator()
+                    // 预热的目的只是"把 connect 发出去触发 ARP"，回包根本不看，
+                    // 所以超时给 0.5 秒足够，整段同样一次全发
+                    let warmLimit = limit
                     var warmInFlight = 0
-                    let warmLimit = 64
                     while warmInFlight < warmLimit, let host = warmIterator.next() {
                         warmGroup.addTask {
-                            _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.6)
+                            _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.5)
                         }
                         warmInFlight += 1
                     }
@@ -1103,7 +1109,7 @@ extension AdbModel {
                         if Task.isCancelled { warmGroup.cancelAll(); break }
                         if let host = warmIterator.next() {
                             warmGroup.addTask {
-                                _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.6)
+                                _ = await PortProbe.canConnect(host: host, port: 49152, timeout: 0.5)
                             }
                         }
                     }
