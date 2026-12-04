@@ -935,6 +935,10 @@ final class CastModel: ObservableObject {
         transport = .stopped
         elapsed = 0
         duration = 0
+        // 停止投屏就把本地媒体服务关掉。以前 server.stop() 只写在没人调用的 shutdown() 里，
+        // 结果这个 HTTP 服务一旦起来就永久监听局域网：不投屏了还在跑，端口一直开着，
+        // 还能把这次投过的照片/视频继续供出去
+        server.stop()
     }
 
     /// 停掉某台电视上正在播的内容——不区分是不是本 App 投的。
@@ -1123,20 +1127,6 @@ final class CastModel: ObservableObject {
         }
     }
 
-    func shutdown() {
-        pollTask?.cancel()
-        pollTask = nil
-        slideshowTask?.cancel()
-        slideshowTask = nil
-        sleepTask?.cancel()
-        sleepTask = nil
-        scanTask?.cancel()
-        scanTask = nil
-        cancelFlag?.cancel()
-        pathMonitor?.cancel()
-        pathMonitor = nil
-        server.stop()
-    }
 }
 
 extension Double {
