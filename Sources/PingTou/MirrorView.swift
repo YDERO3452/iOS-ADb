@@ -593,17 +593,22 @@ private final class MirrorOverlayController: UIViewController {
 
     private var compatButton: MirrorCapsuleButton?
     private var powerButton: MirrorCapsuleButton?
-    private var sideBarView: UIView?
-    private var handleView: UIView?
-    private var handleBar: UIView?
-    /// 把手热区宽度：按 Human Interface Guidelines 的 44pt 最小可点尺寸
-    private let handleWidth: CGFloat = 48
-    private let handleHeight: CGFloat = 72
+    /// 八个功能键：平时收在一个悬浮球里，点球后绕球散成一圈（iPhone 小白点那个形态）
+    private var ringButtons: [MirrorCapsuleButton] = []
+    private var ringCenters: [CGPoint] = []
+    private var ballView: UIView?
+    private var ballDot: UIView?
+    private var ballGlyph: UIImageView?
+    private var idleTimer: Timer?
     private var barOpen = false
     private var onRightEdge = true
-    private var handleCenterY: CGFloat = 0
-    /// 把手上的横向滑动已经触发过返回，避免一次拖动连发多次
+    private var ballCenter: CGPoint = .zero
     private var swipeBackFired = false
+
+    private let ballSize: CGFloat = 54
+    private let ringRadius: CGFloat = 92
+    private let menuButtonSize: CGFloat = 46
+    private let edgeInset: CGFloat = 10
 
     private var passThroughView: MirrorPassThroughView!
     var passThrough: MirrorPassThroughView {
@@ -621,185 +626,204 @@ private final class MirrorOverlayController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        // 安卓原生导航键：纯图标、无文字、贴右侧边缘竖排，点把手才滑出
-        let close = makeNavButton(symbol: "xmark")
-        let back = makeNavButton(symbol: "chevron.left")
-        let home = makeNavButton(symbol: "circle")
-        let recent = makeNavButton(symbol: "square")
-        let power = makeNavButton(symbol: "moon.zzz")
-        let clipboard = makeNavButton(symbol: "doc.on.clipboard")
-        // 键盘按钮：ScrcpyADBClient.toggleScreenKeyboard 早就实现了、回调也赋值了，
-        // 但侧栏里从来没有这个按钮，等于镜像里根本没法呼出键盘打字
-        let keyboard = makeNavButton(symbol: "keyboard")
-        keyboard.accessibilityLabel = "键盘"
-        let compat = makeNavButton(symbol: "hand.tap")
+        // 八个功能键：收起时全部藏在悬浮球里，展开后绕球一圈
+        let close = makeRingButton(symbol: "xmark")
+        let back = makeRingButton(symbol: "chevron.left")
+        let home = makeRingButton(symbol: "circle")
+        let recent = makeRingButton(symbol: "square")
+        let power = makeRingButton(symbol: "moon.zzz")
+        let clipboard = makeRingButton(symbol: "doc.on.clipboard")
+        let keyboard = makeRingButton(symbol: "keyboard")
+        let compat = makeRingButton(symbol: "hand.tap")
         compatButton = compat
+        powerButton = power
+        close.accessibilityLabel = "关闭镜像"
+        back.accessibilityLabel = "返回键"
+        keyboard.accessibilityLabel = "键盘"
+        compat.accessibilityLabel = "兼容触摸"
 
         close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         back.addAction(UIAction { [weak self] _ in self?.onKey?(4) }, for: .touchUpInside)
         home.addAction(UIAction { [weak self] _ in self?.onKey?(3) }, for: .touchUpInside)
         recent.addAction(UIAction { [weak self] _ in self?.onKey?(187) }, for: .touchUpInside)
         power.addAction(UIAction { [weak self] _ in self?.onPower?() }, for: .touchUpInside)
-        powerButton = power
         clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
         keyboard.addAction(UIAction { [weak self] _ in self?.onKeyboard?() }, for: .touchUpInside)
         compat.addAction(UIAction { [weak self] _ in self?.onToggleCompat?() }, for: .touchUpInside)
-        compat.accessibilityLabel = "兼容触摸" 
 
-        // 侧栏是一条独立面板：46pt 宽的深色圆角竖条，按钮嵌在里面，
-        // 不再是散落在画面上的按钮
-        let panel = UIView()
-        panel.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
-        panel.layer.cornerRadius = 27
-        panel.layer.cornerCurve = .continuous
-        panel.clipsToBounds = true
-        panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
-        panel.layer.borderWidth = 0.5
+        ringButtons = [close, back, home, recent, power, clipboard, keyboard, compat]
+        for button in ringButtons {
+            button.alpha = 0
+            button.isUserInteractionEnabled = false
+            button.frame = CGRect(x: 0, y: 0, width: menuButtonSize, height: menuButtonSize)
+            view.addSubview(button)
+        }
 
-        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard, keyboard, compat])
-        sideBar.axis = .vertical
-        sideBar.distribution = .fillEqually
-        sideBar.spacing = 0
-        panel.addSubview(sideBar)
-        sideBar.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            sideBar.topAnchor.constraint(equalTo: panel.topAnchor, constant: 6),
-            sideBar.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -6),
-            sideBar.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
-            sideBar.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
-        ])
+        // 悬浮球本体：半透明白球 + 深灰圆点，跟 iPhone 的辅助触控球同一观感
+        let ball = UIView()
+        ball.frame = CGRect(x: 0, y: 0, width: ballSize, height: ballSize)
+        ball.backgroundColor = UIColor(white: 0.97, alpha: 0.9)
+        ball.layer.cornerRadius = ballSize / 2
+        ball.layer.cornerCurve = .continuous
+        ball.layer.shadowColor = UIColor.black.cgColor
+        ball.layer.shadowOpacity = 0.3
+        ball.layer.shadowRadius = 12
+        ball.layer.shadowOffset = CGSize(width: 0, height: 3)
+        ball.isUserInteractionEnabled = true
+        ball.accessibilityLabel = "导航球"
+        ball.accessibilityTraits = .button
+        ball.isAccessibilityElement = true
 
-        sideBarView = panel
-        view.addSubview(panel)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            panel.widthAnchor.constraint(equalToConstant: 54),
-            panel.heightAnchor.constraint(equalToConstant: 376),
-        ])
+        let dot = UIView(frame: CGRect(x: (ballSize - 12) / 2, y: (ballSize - 12) / 2, width: 12, height: 12))
+        dot.backgroundColor = UIColor(white: 0.34, alpha: 0.92)
+        dot.layer.cornerRadius = 6
+        dot.isUserInteractionEnabled = false
+        ball.addSubview(dot)
+        ballDot = dot
 
-        // 收起态只留一道贴边细条；热区 44pt，点得中
-        let handle = makeHandle()
-        view.addSubview(handle)
-        handle.translatesAutoresizingMaskIntoConstraints = false
-        handle.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapHandle)))
-        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragHandle(_:))))
-        NSLayoutConstraint.activate([
-            handle.widthAnchor.constraint(equalToConstant: handleWidth),
-            handle.heightAnchor.constraint(equalToConstant: handleHeight),
-        ])
-        handleView = handle
+        // 展开时球心换成 xmark：这个球就是「收起」
+        let glyph = UIImageView(image: UIImage(systemName: "xmark",
+                                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
+        glyph.tintColor = UIColor(white: 0.32, alpha: 1)
+        glyph.frame = CGRect(x: (ballSize - 22) / 2, y: (ballSize - 22) / 2, width: 22, height: 22)
+        glyph.contentMode = .center
+        glyph.alpha = 0
+        glyph.isUserInteractionEnabled = false
+        ball.addSubview(glyph)
+        ballGlyph = glyph
+
+        ball.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapBall)))
+        ball.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragBall(_:))))
+        view.addSubview(ball)
+        ballView = ball
 
         setBarOpen(false, animated: false)
+        resetIdleTimer()
     }
 
-    /// 侧栏展开状态：收起时整条平移出屏幕并淡掉，只露出把手
+    /// 展开/收起：展开时按钮从球心散到各自位置，收起时缩回球心
     func setBarOpen(_ open: Bool, animated: Bool = true) {
         barOpen = open
-        sideBarView?.isUserInteractionEnabled = open
-        layoutSideBar()
+        layoutMenu()
+        if open {
+            for button in ringButtons {
+                button.center = ballCenter
+                button.transform = CGAffineTransform(scaleX: 0.35, y: 0.35)
+                button.alpha = 0
+                button.isUserInteractionEnabled = true
+            }
+        }
+        resetIdleTimer()
         let changes = {
-            self.applyBarVisibility(open)
-            self.layoutHandle()
+            for (index, button) in self.ringButtons.enumerated() {
+                button.center = open ? self.ringCenters[index] : self.ballCenter
+                button.transform = open ? .identity : CGAffineTransform(scaleX: 0.35, y: 0.35)
+                button.alpha = open ? 1 : 0
+            }
+            self.ballDot?.alpha = open ? 0 : 1
+            self.ballGlyph?.alpha = open ? 1 : 0
+            self.ballView?.alpha = 1
+        }
+        let finish: (Bool) -> Void = { _ in
+            for button in self.ringButtons {
+                button.isUserInteractionEnabled = open
+            }
         }
         if animated {
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: changes)
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.78, initialSpringVelocity: 0.25,
+                           options: [.curveEaseOut], animations: changes, completion: finish)
         } else {
             changes()
+            finish(true)
         }
     }
 
-    /// 收起时侧栏整条移出屏幕，方向跟当前所在边一致
-    private func applyBarVisibility(_ open: Bool) {
-        // 位移要盖过面板宽度 + 边距，才能整条移出屏幕外
-        let offset: CGFloat = onRightEdge ? panelWidth + edgeInset + 4 : -(panelWidth + edgeInset + 4)
-        sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
-        sideBarView?.alpha = open ? 1 : 0
-        // 细则细在视觉上（4pt 条），热区始终 44pt，不缩放
-        if let handle = handleView {
-            handle.alpha = open ? 0 : 1
-            handle.isUserInteractionEnabled = !open
+    /// 计算八个按钮的目标圆心：绕球均分，贴边的往屏内夹，保证整圈都在可视区
+    private func layoutMenu() {
+        guard let host = view, !ringButtons.isEmpty else { return }
+        let safe = host.safeAreaInsets
+        let center = ballCenter
+        var centers: [CGPoint] = []
+        for index in 0..<ringButtons.count {
+            let angle = -CGFloat.pi / 2 + CGFloat(index) * (2 * CGFloat.pi / CGFloat(ringButtons.count))
+            var point = CGPoint(x: center.x + cos(angle) * ringRadius,
+                                y: center.y + sin(angle) * ringRadius)
+            let half = menuButtonSize / 2
+            point.x = min(max(point.x, half + 8), host.bounds.width - half - 8)
+            point.y = min(max(point.y, safe.top + half + 8), host.bounds.height - safe.bottom - half - 8)
+            centers.append(point)
         }
+        ringCenters = centers
     }
 
-    /// 侧栏始终对齐把手所在边和高度
-    /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
-    private let panelWidth: CGFloat = 54
-    /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let panelHeight: CGFloat = 428
-    private let edgeInset: CGFloat = 8
-
-    private func layoutSideBar() {
-        guard let bar = sideBarView, let host = view, host.bounds.width > 0 else { return }
-        let x = onRightEdge
-            ? host.bounds.width - edgeInset - panelWidth / 2
-            : edgeInset + panelWidth / 2
-        bar.center = CGPoint(x: x, y: clampY(handleCenterY, panelHeight))
+    @objc private func tapBall() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        setBarOpen(!barOpen)
     }
 
-    private func clampY(_ y: CGFloat, _ height: CGFloat) -> CGFloat {
-        guard let host = view else { return y }
-        let top = host.safeAreaInsets.top + 8 + height / 2
-        let bottom = host.bounds.height - host.safeAreaInsets.bottom - 8 - height / 2
-        guard bottom > top else { return host.bounds.midY }
-        return min(max(y, top), bottom)
-    }
-
-    @objc private func tapHandle() {
-        setBarOpen(true)
-    }
-
-    /// 拖动把手：可上下移动，越过中线自动换边；松手贴边
-    @objc private func dragHandle(_ pan: UIPanGestureRecognizer) {
-        guard let host = view else { return }
+    /// 拖球：贴边吸附；横向甩出去算侧滑返回（沿用原来把手的约定）
+    @objc private func dragBall(_ pan: UIPanGestureRecognizer) {
+        guard let host = view, let ball = ballView else { return }
         let point = pan.location(in: host)
         let translation = pan.translation(in: host)
-        // 右侧中部这块 48×72 的把手正好压在边缘返回手势区，
-        // 横向为主的滑动要当成「侧滑返回」，不能继续拖把手把触摸吞掉
-        if pan.state == .changed, abs(translation.x) > 34, abs(translation.x) > abs(translation.y) * 1.6 {
-            pan.setTranslation(.zero, in: host)
-            if !swipeBackFired {
-                swipeBackFired = true
-                onBack?()
-            }
-            return
-        }
         switch pan.state {
         case .began:
             swipeBackFired = false
-            handleCenterY = clampY(point.y, panelHeight)
-            layoutHandle()
+            ballView?.alpha = 1
+            if barOpen { setBarOpen(false) }
         case .changed:
-            let half = host.bounds.width / 2
-            onRightEdge = point.x >= half
-            // 按面板高度夹，不按把手高度：否则把手能拖到贴顶，展开的面板却被夹回中间，
-            // 面板和把手差出一两百点，看着像凭空挪位
-            handleCenterY = clampY(point.y, panelHeight)
-            layoutHandle()
+            // 右侧中部这块正好压在边缘返回手势区，横向为主的滑动当侧滑返回
+            if abs(translation.x) > 34, abs(translation.x) > abs(translation.y) * 1.6 {
+                if !swipeBackFired {
+                    swipeBackFired = true
+                    onBack?()
+                }
+                pan.setTranslation(.zero, in: host)
+                return
+            }
+            ballCenter = clampBall(point)
+            ball.center = ballCenter
         case .ended, .cancelled:
             swipeBackFired = false
-            layoutHandle()
-            layoutSideBar()
-        default: break
+            onRightEdge = ballCenter.x >= host.bounds.midX
+            ballCenter.x = onRightEdge
+                ? host.bounds.width - edgeInset - ballSize / 2
+                : edgeInset + ballSize / 2
+            ballCenter = clampBall(ballCenter)
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
+                ball.center = self.ballCenter
+            }
+            resetIdleTimer()
+        default:
+            break
         }
     }
 
-    /// 把手贴当前边，垂直位置跟随拖动
-    private func layoutHandle() {
-        guard let host = view, host.bounds.width > 0, host.bounds.height > 0 else { return }
-        // 旋转、分屏、安全区变化后旧的中心点可能落在屏幕外，这里夹回来并写回，
-        // 不然横屏后把手整个跑出可视区，点不到也看不到
-        let centerY = clampY(handleCenterY, handleHeight)
-        handleCenterY = centerY
-        // 44pt 热区整块留在屏内，保证点得中；细条画在靠边那一侧
-        let x = onRightEdge ? host.bounds.width - handleWidth : 0
-        let y = centerY - handleHeight / 2
-        handleView?.frame = CGRect(x: x, y: y, width: handleWidth, height: handleHeight)
+    private func clampBall(_ center: CGPoint) -> CGPoint {
+        guard let host = view else { return center }
+        let half = ballSize / 2
+        let safe = host.safeAreaInsets
+        let x = min(max(center.x, half + 6), host.bounds.width - half - 6)
+        let y = min(max(center.y, safe.top + half + 8), host.bounds.height - safe.bottom - half - 8)
+        return CGPoint(x: x, y: y)
+    }
 
-        guard let bar = handleBar else { return }
-        let barW: CGFloat = 5
-        let barH: CGFloat = 64
-        let barX: CGFloat = onRightEdge ? handleWidth - barW : 0
-        bar.frame = CGRect(x: barX, y: (handleHeight - barH) / 2, width: barW, height: barH)
+    private func layoutBall() {
+        guard let ball = ballView else { return }
+        ball.bounds = CGRect(x: 0, y: 0, width: ballSize, height: ballSize)
+        ball.center = ballCenter
+    }
+
+    /// 四秒不动就淡下去，跟辅助触控球一样不挡画面
+    private func resetIdleTimer() {
+        idleTimer?.invalidate()
+        let timer = Timer(timeInterval: 4.0, repeats: false) { [weak self] _ in
+            guard let self, !self.barOpen else { return }
+            UIView.animate(withDuration: 0.3) { self.ballView?.alpha = 0.5 }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleTimer = timer
     }
 
     /// 手指落到画面上时自动收起，不再盖着内容
@@ -810,11 +834,19 @@ private final class MirrorOverlayController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if handleCenterY == 0, let host = view {
-            handleCenterY = host.bounds.midY
+        guard let host = view, host.bounds.width > 0 else { return }
+        if ballCenter == .zero {
+            ballCenter = CGPoint(x: host.bounds.width - edgeInset - ballSize / 2, y: host.bounds.midY)
         }
-        layoutHandle()
-        layoutSideBar()
+        // 旋转/安全区变化后旧中心可能出界，夹回来
+        ballCenter = clampBall(ballCenter)
+        layoutBall()
+        if barOpen {
+            layoutMenu()
+            for (index, button) in ringButtons.enumerated() {
+                button.center = ringCenters[index]
+            }
+        }
         // 布局完成后才拿得到真实安全区，这里把视频层重新对齐一次，
         // 保证画面显示的位置和触摸换算用的矩形始终是同一个
         ScrcpyADBClient.syncVideoLayerFrame()
@@ -831,25 +863,22 @@ private final class MirrorOverlayController: UIViewController {
         button.accessibilityValue = on ? "已开启" : "已关闭"
     }
 
-    /// 侧栏把手：贴右边缘的窄条，收起态唯一露出的控件
-    /// 把手：视觉上只是一道 4pt 细条，但热区按 44pt 算。
-    /// 缩放到 4pt 会让命中区同比缩小，UIKit 按逆变换命中，等于点不到；
-    /// 所以视觉和热区分开：容器 44pt 全在屏内，里面画细条。
-    private func makeHandle() -> UIView {
-        let container = UIView()
-        container.backgroundColor = .clear
-        container.isUserInteractionEnabled = true
-        container.accessibilityLabel = "展开导航"
-        container.accessibilityTraits = .button
-
-        let bar = UIView()
-        bar.backgroundColor = UIColor(white: 1, alpha: 0.45)
-        bar.layer.cornerRadius = 2.5
-        bar.isUserInteractionEnabled = false
-        container.addSubview(bar)
-        handleBar = bar
-
-        return container
+    /// 圆环上的功能键：深色玻璃圆底 + 白色图标
+    private func makeRingButton(symbol: String) -> MirrorCapsuleButton {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: symbol,
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+        config.baseForegroundColor = .white
+        config.contentInsets = .zero
+        config.background.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
+        config.background.cornerRadius = menuButtonSize / 2
+        let button = MirrorCapsuleButton(configuration: config)
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = 0.22
+        button.layer.shadowRadius = 6
+        button.layer.shadowOffset = CGSize(width: 0, height: 2)
+        button.frame = CGRect(x: 0, y: 0, width: menuButtonSize, height: menuButtonSize)
+        return button
     }
 
     /// 导航键：纯图标、无文字、透明底，底色由外层面板统一承担
