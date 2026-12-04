@@ -356,7 +356,7 @@ struct AdbRecordOptionsSheet: View {
                         } label: { "\($0) 秒" }
                     }
 
-                    MDSection(footer: "按设备真实分辨率给出两档，横屏电视就是横的，不会录出拉伸画面。") {
+                    MDSection(footer: recordFooter) {
                         segmentRow(resolutionOptions, selected: adb.recordResolution) {
                             adb.recordResolution = $0
                         } label: { $0 == "native" ? "设备原生" : $0 }
@@ -386,23 +386,53 @@ struct AdbRecordOptionsSheet: View {
         }
         .background(AppBackground())
         .presentationDetents([.medium, .large])
+        .task {
+            await adb.refreshRotation()
+            await adb.refreshScreenGeometry()
+            dropStaleResolution()
+        }
     }
 
-    /// 录屏尺寸必须跟设备真实分辨率同比例：以前写死 1080x1920 / 720x1280，
-    /// 电视是横屏 1920×1080，选这两档 screenrecord 会录出拉伸/裁掉的画面。
-    /// 这里按 wm size 现算，且对齐到 16 的倍数（编码器要求）。
-    private var resolutionOptions: [String] {
-        var list = ["native"]
-        let w = Int(adb.devicePixelSize.width)
-        let h = Int(adb.devicePixelSize.height)
-        if w >= 64, h >= 64 {
-            let aligned = { (value: Int) in max(64, value / 16 * 16) }
-            list.append("\(aligned(w))x\(aligned(h))")
-            list.append("\(aligned(w / 2))x\(aligned(h / 2))")
+    private var recordFooter: String {
+        guard adb.rotationKnown, adb.displaySize.width >= 64 else {
+            return "读不到当前屏幕方向，先只给设备原生尺寸，免得录成拉伸画面。"
         }
+        return adb.deviceRotation % 2 == 1
+            ? "按当前显示方向算的，现在是横屏，尺寸已经是横的。"
+            : "按当前显示方向算的，现在是竖屏，尺寸已经是竖的。"
+    }
+
+    /// 录屏尺寸必须跟当前显示方向同比例：以前写死 1080x1920 / 720x1280，
+    /// 电视横屏选这两档 screenrecord 会录出拉伸/裁掉的画面。
+    /// 这里走跟 tap 坐标同一套方向源（wm size 换 SurfaceOrientation），
+    /// 不猜"手机还是电视"——录屏要的是当前显示尺寸，跟设备品类无关。
+    private var validResolutions: [String] {
+        var list = ["native"]
+        // 方向没读到就不给尺寸档，宁可只留原生，也别给一个可能录成拉伸的值
+        guard adb.rotationKnown else { return list }
+        let size = adb.displaySize
+        let w = Int(size.width)
+        let h = Int(size.height)
+        guard w >= 64, h >= 64 else { return list }
+        let aligned = { (value: Int) in max(64, value / 16 * 16) }
+        list.append("\(aligned(w))x\(aligned(h))")
+        list.append("\(aligned(w / 2))x\(aligned(h / 2))")
+        return list
+    }
+
+    private var resolutionOptions: [String] {
+        var list = validResolutions
         // 旧的写死值（1080x1920 等）存在 UserDefaults 里，得让它还能显示为选中
         if !list.contains(adb.recordResolution) { list.append(adb.recordResolution) }
         return list
+    }
+
+    /// 方向变了以后旧的手选尺寸可能已经跟当前屏幕比例不符，直接回退原生
+    private func dropStaleResolution() {
+        guard adb.recordResolution != "native" else { return }
+        if !validResolutions.contains(adb.recordResolution) {
+            adb.recordResolution = "native"
+        }
     }
 
     /// MD3 segmented：一排等宽按钮，选中项 primary container

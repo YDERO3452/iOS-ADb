@@ -93,6 +93,13 @@ extension AdbModel {
     /// `input tap` 的坐标系是旋转后的显示坐标，横屏（1/3）必须对调宽高。
     /// dumpsys input 输出很大，不能放进心跳里每 3 秒跑一次，只在真正要点击时查，
     /// 1.5 秒内复用上一次结果。
+    /// 强制重查一次方向。ensureRotation 本身靠 rotationCheckedAt 只跑一次，
+    /// 录屏这类需要"当下方向"的地方就得主动失效缓存。
+    func refreshRotation() async {
+        rotationCheckedAt = .distantPast
+        await ensureRotation()
+    }
+
     private func ensureRotation() async {
         guard let client else { return }
         // 只兜底查一次：正常情况由镜像旋转通知直接写 deviceRotation，
@@ -104,10 +111,11 @@ extension AdbModel {
         guard let digits = rotationOut.range(of: #"[0-9]+"#, options: .regularExpression),
               let value = Int(rotationOut[digits]), (0...3).contains(value) else { return }
         if deviceRotation != value { deviceRotation = value }
+        if !rotationKnown { rotationKnown = true }
     }
 
     /// 当前显示方向的坐标尺寸：旋转 90/270 度时宽高互换
-    private var displaySize: CGSize {
+    var displaySize: CGSize {
         let size = devicePixelSize
         if deviceRotation == 1 || deviceRotation == 3 {
             return CGSize(width: size.height, height: size.width)
@@ -199,6 +207,26 @@ extension AdbModel {
             _ = try? await client.shell("input keyevent KEYCODE_WAKEUP")
             append("屏幕是灭的，已点亮后再录")
             try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        // 面板可能是几分钟前开的，期间设备转过向；方向对不上就回退原生，
+        // 否则 screenrecord 会按错的方向缩放，录出来是拉伸的
+        if recordResolution != "native" {
+            await refreshRotation()
+            if !rotationKnown {
+                append("读不到屏幕方向，已改用设备原生尺寸")
+                recordResolution = "native"
+            } else {
+                let parts = recordResolution.split(separator: "x").compactMap { Int($0) }
+                let current = displaySize
+                if parts.count == 2, current.width > 0, current.height > 0 {
+                    let want = Double(parts[0]) / Double(parts[1])
+                    let have = Double(current.width) / Double(current.height)
+                    if abs(want - have) > 0.06 {
+                        append("屏幕方向变了，\(recordResolution) 跟当前画面比例不符，改回设备原生尺寸")
+                        recordResolution = "native"
+                    }
+                }
+            }
         }
         var args = "--time-limit \(max(5, recordSeconds)) --bit-rate \(max(1, recordBitrate) * 1_000_000)"
         if recordResolution != "native" {
