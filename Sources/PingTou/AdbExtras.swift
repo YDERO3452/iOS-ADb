@@ -1371,6 +1371,21 @@ extension AdbModel {
 
 extension AdbModel {
     /// 熄屏时 screencap 只能拿到黑帧，先查一下电源状态
+    /// 快捷操作里的「亮灭屏」：223=SLEEP 是真关屏，224=WAKEUP 才是唤醒。
+    /// 之前这里发 26（KEYCODE_POWER），那只是按一下电源键——锁屏，
+    /// 屏幕黑下去但状态栏还在、触摸被锁屏吞掉，看着像休眠其实没关屏。
+    func toggleScreenPower() async {
+        guard let client else { return }
+        if await screenIsOff(client) {
+            _ = try? await client.shell("input keyevent 224")
+            _ = try? await client.shell("wm dismiss-keyguard")
+            append("已唤醒")
+        } else {
+            _ = try? await client.shell("input keyevent 223")
+            append("已熄屏")
+        }
+    }
+
     func screenIsOff(_ client: ADBClient) async -> Bool {
         let text = (try? await client.shell(
             "dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state='")) ?? ""

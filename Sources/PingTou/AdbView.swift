@@ -753,10 +753,24 @@ final class AdbModel: ObservableObject {
     func createDirectory(name: String) async {
         guard let client else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            append("目录名不能为空")
+            return
+        }
+        // 带斜杠会被 mkdir -p 当成多级路径建到别的地方去
+        guard !trimmed.contains("/") else {
+            append("目录名里不能带 /：\(trimmed)")
+            return
+        }
         do {
             let remote = joined(currentPath, trimmed)
             _ = try await client.shell("mkdir -p \(adbShellQuote(remote))")
+            // mkdir -p 对"已存在"和"部分目录不可写"都可能静默返回 0，读回确认
+            let check = (try? await client.shell("test -d \(adbShellQuote(remote)) && echo yes")) ?? ""
+            guard check.contains("yes") else {
+                append("创建失败：\(remote) 没建成，这个目录可能不允许写")
+                return
+            }
             append("已创建目录 \(remote)")
             await browse(path: currentPath)
         } catch {
@@ -1349,9 +1363,13 @@ struct AdbView: View {
                 actions: [
                     MDDialogAction(title: "取消") { dirName = ""; adb.showNewDir = false },
                     MDDialogAction(title: "创建") {
-                        Task { await adb.createDirectory(name: dirName) }
+                        // 必须先把输入框的值取出来：Task 是异步排队的，等它真正跑起来，
+                        // 下面这两行已经把 dirName 清空了，传进去就是空串，guard 直接 return，
+                        // 表现就是"点了创建什么都不发生"
+                        let name = dirName
                         dirName = ""
                         adb.showNewDir = false
+                        Task { await adb.createDirectory(name: name) }
                     }
                 ]
             )
@@ -1365,11 +1383,15 @@ struct AdbView: View {
                 actions: [
                     MDDialogAction(title: "取消") { adb.renameTarget = nil },
                     MDDialogAction(title: "确定") {
+                        // 同"新建目录"：先快照 target 和名字，再清空状态
                         if let target = adb.renameTarget {
-                            Task { await adb.renameEntry(target, to: renameName) }
+                            let name = renameName
+                            renameName = ""
+                            adb.renameTarget = nil
+                            Task { await adb.renameEntry(target, to: name) }
+                        } else {
+                            renameName = ""
                         }
-                        renameName = ""
-                        adb.renameTarget = nil
                     }
                 ]
             )
@@ -1823,7 +1845,7 @@ struct AdbView: View {
             actionButton("bell", "通知栏") { Task { await adb.expandNotifications() } }
             actionButton("bell.slash", "收起") { Task { await adb.collapseNotifications() } }
             actionButton("rectangle.on.rectangle", "最近任务") { Task { await adb.key(187) } }
-            actionButton("lock", "亮灭屏") { Task { await adb.key(26) } }
+            actionButton("lock", "亮灭屏") { Task { await adb.toggleScreenPower() } }
             actionButton("gauge", "状态") { Task { await adb.refreshStatus() } }
             actionButton("speaker.plus", "音量+") { Task { await adb.key(24) } }
         }
