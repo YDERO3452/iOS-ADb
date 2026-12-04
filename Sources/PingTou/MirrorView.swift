@@ -24,6 +24,9 @@ final class MirrorSession: ObservableObject {
     /// 兼容触摸选的是用户的习惯，退出镜像重进不该悄悄重置回实时模式
     private var compatTouch = UserDefaults.standard.bool(forKey: "mirror.compatTouch")
     private var screenOff = false
+    /// 镜像前设备媒体音量原值，退出时写回
+    private var savedDeviceVolume: String?
+    private var mutedByKeyEvent = false
     private var gestureStart: CGPoint = .zero
     /// 边缘侧滑返回的追踪状态
     private var edgeStart: CGPoint?
@@ -43,6 +46,7 @@ final class MirrorSession: ObservableObject {
     func start(adb: AdbModel) {
         guard self.adb == nil, let host = adb.connectedHost else { return }
         self.adb = adb
+        muteDeviceAudio()
         previousWindow = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first
@@ -184,6 +188,8 @@ final class MirrorSession: ObservableObject {
     func stop() {
         guard !stopped else { return }
         stopped = true
+        // 先把设备音量还回去：断开后设备要能正常外放
+        restoreDeviceAudio()
         retryTask?.cancel()
         raiseTask?.cancel()
         raiseTask = nil
@@ -201,6 +207,43 @@ final class MirrorSession: ObservableObject {
         ResetScrcpyOrientationTracking()
         restorePortrait()
         onExit?()
+    }
+
+    /// 镜像期间把设备媒体音量压到 0：scrcpy 抓的是输出混音，设备扬声器照常在放，
+    /// 不压就是两边一起响。原值记下来，退出镜像时写回，所以断开后设备恢复正常。
+    private func muteDeviceAudio() {
+        guard let client = adb?.client else { return }
+        Task { [weak self] in
+            let raw = (try? await client.shell("settings get system volume_music"))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let value = Int(raw), value > 0, !Task.isCancelled else { return }
+            await MainActor.run { self?.savedDeviceVolume = String(value) }
+            _ = try? await client.shell("settings put system volume_music 0")
+            let now = (try? await client.shell("settings get system volume_music"))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if Int(now) != 0 {
+                // 少数 ROM 的 settings 不会落到 AudioService，用静音键兜底
+                _ = try? await client.shell("input keyevent 164")
+                await MainActor.run { self?.mutedByKeyEvent = true }
+            }
+        }
+    }
+
+    private func restoreDeviceAudio() {
+        guard let client = adb?.client else { return }
+        let saved = savedDeviceVolume
+        let byKey = mutedByKeyEvent
+        savedDeviceVolume = nil
+        mutedByKeyEvent = false
+        Task {
+            if let saved {
+                _ = try? await client.shell("settings put system volume_music \(saved)")
+            }
+            if byKey {
+                // 用静音键静下去的，再按一次解除
+                _ = try? await client.shell("input keyevent 164")
+            }
+        }
     }
 
     /// 远端横屏就把界面转横，竖屏转回竖屏；画面铺满后重新对齐视频层
