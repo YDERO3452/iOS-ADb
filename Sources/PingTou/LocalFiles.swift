@@ -182,7 +182,9 @@ extension AdbModel {
         let url = URL(fileURLWithPath: entry.fullPath)
         switch FilePreviewKind.of(entry.name) {
         case .image:
-            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            // 不要 Data(contentsOf:) + UIImage(data:)：下载回来的大图（几 MB 到几十 MB）
+            // 会被整份读进内存再解码，本机文件页一滑就堆出内存峰值
+            guard let image = UIImage(contentsOfFile: url.path) else { return nil }
             return FilePreviewTarget(entry: entry, kind: .image, image: image,
                                      localURL: nil, deletesOnClose: false)
         case .video:

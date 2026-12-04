@@ -124,9 +124,14 @@ enum SOAP {
         }
     }
 
+    /// 位置与时长必须一起拿到：电视在切换媒体/无媒体时会只返回其中一个（或都为空），
+    /// 以前给缺失字段补 0，进度条就会每 1.2 秒跳回 0:00，看着像播放器在抽风
     static func position(device: CastDevice) async -> (elapsed: Double, duration: Double)? {
-        guard let info = try? await run(device, { try await $0.positionInfo() }) else { return nil }
-        return (info.position ?? 0, info.duration ?? 0)
+        guard let info = try? await run(device, { try await $0.positionInfo() }),
+              let position = info.position,
+              let duration = info.duration,
+              duration > 0 else { return nil }
+        return (position, duration)
     }
 
     static func volume(device: CastDevice) async -> Int? {

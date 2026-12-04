@@ -1019,11 +1019,13 @@ final class CastModel: ObservableObject {
                 if let state = await SOAP.transportState(device: device) {
                     if state == .stopped || state == .noMedia {
                         // 起播 3 秒内电视还没切状态是常态；之后也要连续两次才认，避免误判播完。
-                        // 只跳过「判停」，不能 continue：否则这 3 秒里位置/音量整个不更新
+                        // 只跳过「判停」，不能 continue：否则这 3 秒里位置/音量整个不更新。
+                        // transport 也要等确认（streak>=2）再写：有电视起播要 4~5 秒，
+                        // 一上车就写 .stopped 会让界面在真正播起来之前先闪一下「已停止」
                         if Date().timeIntervalSince(startedAt) > 3 {
                             stoppedStreak += 1
-                            self.transport = state
                             if stoppedStreak >= 2 {
+                                self.transport = state
                                 self.handleStopped()
                                 return
                             }

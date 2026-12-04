@@ -356,8 +356,8 @@ struct AdbRecordOptionsSheet: View {
                         } label: { "\($0) 秒" }
                     }
 
-                    MDSection(footer: "电视横屏时用 1920×1080 更合适，可在终端里改。") {
-                        segmentRow(["native", "1080x1920", "720x1280"], selected: adb.recordResolution) {
+                    MDSection(footer: "按设备真实分辨率给出两档，横屏电视就是横的，不会录出拉伸画面。") {
+                        segmentRow(resolutionOptions, selected: adb.recordResolution) {
                             adb.recordResolution = $0
                         } label: { $0 == "native" ? "设备原生" : $0 }
                     }
@@ -386,6 +386,23 @@ struct AdbRecordOptionsSheet: View {
         }
         .background(AppBackground())
         .presentationDetents([.medium, .large])
+    }
+
+    /// 录屏尺寸必须跟设备真实分辨率同比例：以前写死 1080x1920 / 720x1280，
+    /// 电视是横屏 1920×1080，选这两档 screenrecord 会录出拉伸/裁掉的画面。
+    /// 这里按 wm size 现算，且对齐到 16 的倍数（编码器要求）。
+    private var resolutionOptions: [String] {
+        var list = ["native"]
+        let w = Int(adb.devicePixelSize.width)
+        let h = Int(adb.devicePixelSize.height)
+        if w >= 64, h >= 64 {
+            let aligned = { (value: Int) in max(64, value / 16 * 16) }
+            list.append("\(aligned(w))x\(aligned(h))")
+            list.append("\(aligned(w / 2))x\(aligned(h / 2))")
+        }
+        // 旧的写死值（1080x1920 等）存在 UserDefaults 里，得让它还能显示为选中
+        if !list.contains(adb.recordResolution) { list.append(adb.recordResolution) }
+        return list
     }
 
     /// MD3 segmented：一排等宽按钮，选中项 primary container

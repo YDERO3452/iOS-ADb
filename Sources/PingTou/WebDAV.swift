@@ -55,7 +55,17 @@ enum WebDAVClient {
             try? FileManager.default.removeItem(at: location)
             throw WebDAVError.badStatus(status)
         }
-        return location
+        // URLSession 给的临时文件随时会被系统回收，必须在返回前搬到自己的目录，
+        // 否则调用方隔一会儿再 copy 就会「文件不存在」
+        let target = FileManager.default.temporaryDirectory
+            .appendingPathComponent("webdav-\(UUID().uuidString).\(url.pathExtension)")
+        do {
+            try FileManager.default.moveItem(at: location, to: target)
+        } catch {
+            try? FileManager.default.removeItem(at: location)
+            throw error
+        }
+        return target
     }
 
     static func composeURL(base: URL, path: String) -> URL? {

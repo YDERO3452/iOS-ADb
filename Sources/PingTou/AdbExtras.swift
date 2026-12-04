@@ -418,6 +418,9 @@ extension AdbModel {
         guard let client else { return }
         // 同一个包正在刷就不重复拉；换了包则让新请求抢掉旧的
         if detailLoading, appDetail?.package == package { return }
+        // 换应用时先把上一个包的数据清掉：不清的话新包还在读，面板会继续显示
+        // 上一个包的版本/权限，标题却是新应用，看起来像"点错应用了"
+        if appDetail?.package != package { appDetail = nil }
         detailSeq += 1
         let seq = detailSeq
         detailLoading = true

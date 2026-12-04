@@ -287,8 +287,16 @@ struct WebDAVSheet: View {
     }
 
     private func download(_ entry: WebDAVEntry) async {
-        guard let base = URL(string: host.trimmingCharacters(in: .whitespaces)) else { return }
-        guard let url = URL(string: entry.href, relativeTo: base) else { return }
+        guard let base = URL(string: host.trimmingCharacters(in: .whitespaces)) else {
+            errorText = "地址格式不对"
+            return
+        }
+        // href 里带空格/中文时 URL(string:relativeTo:) 会返回 nil；以前这里直接 return，
+        // 用户点了文件页面毫无反应，像点坏了
+        guard let url = URL(string: entry.href, relativeTo: base) else {
+            errorText = "这个文件名里有特殊字符，打不开：\(entry.name)"
+            return
+        }
         do {
             let localURL = try await WebDAVClient.downloadFile(url, user: user, pass: pass)
             defer { try? FileManager.default.removeItem(at: localURL) }
