@@ -243,6 +243,7 @@ final class AdbModel: ObservableObject {
     /// 自动发现不可用时的灰字提示，不跟连接错误抢红字
     @Published var discoveryNotice: String?
     private var heartbeatTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var discoveryRetries = 0
 
     func connect(host rawHost: String, port: UInt16 = 5555) async {
@@ -269,6 +270,8 @@ final class AdbModel: ObservableObject {
             connectedHost = host
             connectedPort = port
             autoConnectSuppressed = false
+            reconnectTask?.cancel()
+            reconnectTask = nil
             screenshot = nil
             packages = []
             info = [:]
@@ -308,14 +311,37 @@ final class AdbModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, !Task.isCancelled, let client = self.client else { return }
                 do {
-                    _ = try await client.shell("echo ok")
+                    // 设备睡死时这条 shell 会永远挂着：以前没给超时，心跳就再也不报断了
+                    _ = try await client.shell("echo ok", timeout: 6)
                 } catch {
-                    guard self.connectedHost != nil else { return }
+                    guard let host = self.connectedHost else { return }
+                    let port = self.connectedPort
                     self.lastError = "连接已断开：设备可能休眠或换了网络"
                     self.append("连接已断开：\(error.localizedDescription)")
                     self.disconnect()
+                    // mDNS 不刷新时以前只能靠用户手点，这里自己接回去
+                    if self.autoReconnect, !self.autoConnectSuppressed {
+                        self.scheduleReconnect(host: host, port: port)
+                    }
                     return
                 }
+            }
+        }
+    }
+
+    /// 断线重连：2/4/8/16/30 秒退避，连上就停
+    private func scheduleReconnect(host: String, port: UInt16) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            var attempt = 0
+            for delay in [2.0, 4.0, 8.0, 16.0, 30.0] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.connectedHost == nil,
+                      !self.autoConnectSuppressed else { return }
+                attempt += 1
+                self.append("正在自动重连（第 \(attempt) 次）…")
+                await self.connect(host: host, port: port)
+                if self.connectedHost != nil { return }
             }
         }
     }
@@ -952,6 +978,8 @@ final class AdbModel: ObservableObject {
 
     func disconnect(userInitiated: Bool = false) {
         if userInitiated { autoConnectSuppressed = true }
+        reconnectTask?.cancel()
+        reconnectTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         stopLogcat()

@@ -32,6 +32,50 @@ private final class ADBURLSessionDelegateProxy: NSObject, @unchecked Sendable,
     }
 }
 
+/// 一次 readData 的挂起点。取消只放弃等待，不取消底层 URLSessionStreamTask；
+/// 已经到达但没人要的字节照常回收到 transport 的缓冲里，消息边界不会被撕断。
+private final class ADBPendingRead: @unchecked Sendable {
+    typealias Value = (data: Data?, atEOF: Bool)
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var abandoned = false
+
+    func attach(_ continuation: CheckedContinuation<Value, Error>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    var isAbandoned: Bool { lock.withLock { abandoned } }
+
+    @discardableResult
+    func abandon() -> Bool {
+        lock.withLock {
+            guard !abandoned else { return false }
+            abandoned = true
+            guard let continuation else { return true }
+            self.continuation = nil
+            continuation.resume(throwing: CancellationError())
+            return true
+        }
+    }
+
+    func deliver(data: Data?, atEOF: Bool) {
+        lock.withLock {
+            guard let continuation else { return }
+            self.continuation = nil
+            continuation.resume(returning: (data, atEOF))
+        }
+    }
+
+    func fail(_ error: Error) {
+        lock.withLock {
+            guard let continuation else { return }
+            self.continuation = nil
+            continuation.resume(throwing: error)
+        }
+    }
+}
+
 actor ADBTransportWriteSerializer {
     private var tail: Task<Void, Never>?
 
@@ -85,7 +129,11 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = max(timeout, 60)
+        // ADB 是长连接会话，不是一次 HTTP 请求：timeoutIntervalForResource 是"整个请求
+        // 生命周期的硬上限"，这里原来写成 max(timeout, 60)，等于连上 60 秒后系统直接掐掉
+        // 这条 TCP —— 现象就是刷一会儿文件/看图突然 "Connection timed out" 然后整条断开。
+        // 握手超时由 readData 的 timeout 单独控制，这里给一天。
+        configuration.timeoutIntervalForResource = 86_400
         let session = URLSession(
             configuration: configuration,
             delegate: delegateProxy,
@@ -257,25 +305,19 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
                 return buffered
             }
 
+            let pending = ADBPendingRead()
             let result: (data: Data?, atEOF: Bool) = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(data: Data?, atEOF: Bool), Error>) in
+                    pending.attach(continuation)
                     currentTask.readData(ofMinLength: 1, maxLength: 65_536, timeout: 0) { data, atEOF, error in
-                        if let error {
-                            self.markConnectionFailed(ifCurrent: currentTask)
-                            if (error as NSError).code == NSURLErrorCancelled {
-                                continuation.resume(throwing: CancellationError())
-                            } else {
-                                continuation.resume(throwing: ADBError.receiveFailed(error.localizedDescription))
-                            }
-                        } else {
-                            continuation.resume(returning: (data, atEOF))
-                        }
+                        self.completeRead(pending, task: currentTask, data: data, atEOF: atEOF, error: error)
                     }
                 }
             } onCancel: {
-
-                currentTask.cancel()
+                // 取消只代表"这次不等了"，绝不能 cancel currentTask：
+                // URLSessionStreamTask.cancel() 会连整条 TCP 一起关掉，一次读取超时
+                // 就把整个 ADB 会话废掉，之后的命令全是 Connection closed by remote
+                pending.abandon()
             }
 
             guard isCurrent(currentTask) else { throw ADBError.connectionClosed }
@@ -292,6 +334,34 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
                 }
             }
         }
+    }
+
+    /// readData 回调统一收口：区分"真断了"和"我们不等了"。
+    private func completeRead(
+        _ pending: ADBPendingRead,
+        task: URLSessionStreamTask,
+        data: Data?,
+        atEOF: Bool,
+        error: Error?
+    ) {
+        if pending.isAbandoned {
+            // 调用方已经走了，但字节到了就得收回缓冲：丢掉的话下一次会从消息中间开始读，
+            // header 与 payload 错位，整条连接后面全部解析失败
+            if let data, !data.isEmpty, isCurrent(task) {
+                stateLock.withLock { receiveBuffer.append(data) }
+            }
+            return
+        }
+        if let error {
+            markConnectionFailed(ifCurrent: task)
+            if (error as NSError).code == NSURLErrorCancelled {
+                pending.fail(ADBError.connectionClosed)
+            } else {
+                pending.fail(ADBError.receiveFailed(error.localizedDescription))
+            }
+            return
+        }
+        pending.deliver(data: data ?? Data(), atEOF: atEOF)
     }
 
     private func isCurrent(_ expected: URLSessionStreamTask) -> Bool {
