@@ -699,6 +699,10 @@ static BOOL gPTKeyboardAllowed = NO;
 - (void)startScrcpy:(NSString *)serial {
     self.scrcpyControlReady = NO;
     gScrcpyControlReady = NO;
+    // 镜像音频：音频由 scrcpy 转发到本机播放，设备端照常外放（抓的是输出混音，
+    // 不会把设备扬声器静音）。iOS 这边 SDL 默认走 ambient，打开静音键就没声；
+    // playback 走媒体通道，静音开关不影响，才符合「声音在这边出」的预期。
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_CATEGORY, "playback", SDL_HINT_OVERRIDE);
     // SDL3 默认 SDL_HINT_TOUCH_MOUSE_EVENTS=1：一次真实触摸会同时合成
     // FINGER_* 和 MOUSE_MOTION/BUTTON 两套事件（SDL_touch.c 里
     // touch_mouse_events 分支），scrcpy 的输入管理器两条都会处理，
