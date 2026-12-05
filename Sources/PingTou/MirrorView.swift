@@ -597,8 +597,8 @@ private final class MirrorOverlayController: UIViewController {
     private var handleView: UIView?
     private var handleBar: UIView?
     /// 把手热区宽度：按 Human Interface Guidelines 的 44pt 最小可点尺寸
-    private let handleWidth: CGFloat = 48
-    private let handleHeight: CGFloat = 72
+    private let handleWidth: CGFloat = 56
+    private let handleHeight: CGFloat = 96
     private var barOpen = false
     private var onRightEdge = true
     private var handleCenterY: CGFloat = 0
@@ -650,7 +650,7 @@ private final class MirrorOverlayController: UIViewController {
         // 不再是散落在画面上的按钮
         let panel = UIView()
         panel.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
-        panel.layer.cornerRadius = 27
+        panel.layer.cornerRadius = 33
         panel.layer.cornerCurve = .continuous
         panel.clipsToBounds = true
         panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
@@ -673,8 +673,8 @@ private final class MirrorOverlayController: UIViewController {
         view.addSubview(panel)
         panel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            panel.widthAnchor.constraint(equalToConstant: 54),
-            panel.heightAnchor.constraint(equalToConstant: 376),
+            panel.widthAnchor.constraint(equalToConstant: 66),
+            panel.heightAnchor.constraint(equalToConstant: 460),
         ])
 
         // 收起态只留一道贴边细条；热区 44pt，点得中
@@ -723,9 +723,9 @@ private final class MirrorOverlayController: UIViewController {
 
     /// 侧栏始终对齐把手所在边和高度
     /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
-    private let panelWidth: CGFloat = 54
+    private let panelWidth: CGFloat = 66
     /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let panelHeight: CGFloat = 428
+    private let panelHeight: CGFloat = 460
     private let edgeInset: CGFloat = 8
 
     private func layoutSideBar() {
@@ -796,8 +796,8 @@ private final class MirrorOverlayController: UIViewController {
         handleView?.frame = CGRect(x: x, y: y, width: handleWidth, height: handleHeight)
 
         guard let bar = handleBar else { return }
-        let barW: CGFloat = 5
-        let barH: CGFloat = 64
+        let barW: CGFloat = 8
+        let barH: CGFloat = 96
         let barX: CGFloat = onRightEdge ? handleWidth - barW : 0
         bar.frame = CGRect(x: barX, y: (handleHeight - barH) / 2, width: barW, height: barH)
     }
@@ -856,7 +856,7 @@ private final class MirrorOverlayController: UIViewController {
     private func makeNavButton(symbol: String) -> MirrorCapsuleButton {
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: symbol,
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .regular))
         config.baseForegroundColor = .white
         config.contentInsets = .zero
         let button = MirrorCapsuleButton(configuration: config)
