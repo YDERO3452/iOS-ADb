@@ -39,3 +39,7 @@ jobs:
       - name: 运行测试
         working-directory: ADBKit
         run: swift test
+
+      # 静态扫“定义了但零引用”的函数。协议回调有白名单，超过 3 处才拦。
+      - name: 死代码扫描
+        run: python3 scripts/dead-code.py

@@ -159,13 +159,6 @@ enum SSDP {
         "M-SEARCH * HTTP/1.1\r\nHOST: \(host):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: \(st)\r\nUSER-AGENT: iOS UPnP/1.1 AdbToolkit/1.0\r\n\r\n"
     }
 
-    /// 有的电视只认 HOST 写成组播地址的单播报文，两种都发
-    static func searchMessageVariants(host: String, st: String) -> [String] {
-        let own = searchMessage(host: host, st: st)
-        let multicastHost = searchMessage(host: multicastGroup, st: st)
-        return host == multicastGroup ? [own] : [own, multicastHost]
-    }
-
     /// 对逐个 IP 发单播 M-SEARCH。用临时源端口（正常控制点行为），分多轮重发让 ARP 有时间解析。
     static func unicast(targets: [String],
                         timeout: TimeInterval,

@@ -810,10 +810,6 @@ extension ADBClient {
 
 extension ADBClient {
 
-    static func screenshotRemotePath(id: UUID) -> String {
-        "/data/local/tmp/iadb-screenshot-\(id.uuidString).png"
-    }
-
     /// Возвращает снимок экрана устройства в формате PNG.
     public func takeScreenshot() async throws -> Data {
         var notes: [String] = []
