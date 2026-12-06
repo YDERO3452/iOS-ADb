@@ -18,22 +18,14 @@ let package = Package(
         ),
     ],
     dependencies: [
+        // ADB 协议层抽成独立包，好处是 `swift test` 只构建它，不会连带构建 iOS App
+        .package(path: "ADBKit"),
         // 投屏协议层（设备描述 / SOAP / DIDL / MediaRenderer）直接用成熟开源实现
         .package(url: "https://github.com/CreatureSurvive/UPnPCast.git", from: "1.0.0"),
         // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
     ],
     targets: [
-        // ADB 协议 / 配对加密 / 传输层。只依赖系统框架，不链接任何 Vendor 里的
-        // 预编译静态库，因此可以在 macOS 或模拟器上用 `swift test` 单独验证。
-        .target(
-            name: "ADBKit",
-            path: "Sources/PingTou/ADBCore",
-            exclude: ["LICENSE"],
-            swiftSettings: [
-                .swiftLanguageMode(.v5)
-            ]
-        ),
         .target(
             name: "ScrcpyBridge",
             path: "Sources/ScrcpyBridge",
@@ -62,13 +54,12 @@ let package = Package(
         .target(
             name: "PingTou",
             dependencies: [
-                "ADBKit",
+                .product(name: "ADBKit", package: "ADBKit"),
                 "ScrcpyBridge",
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),
             ],
             path: "Sources/PingTou",
-            exclude: ["ADBCore"],
             resources: [
                 .copy("Resources/scrcpy-server"),
             ],
@@ -89,11 +80,6 @@ let package = Package(
                     "-lz", "-lbz2", "-liconv", "-llzma", "-lxml2",
                 ]),
             ]
-        ),
-        .testTarget(
-            name: "ADBKitTests",
-            dependencies: ["ADBKit"],
-            path: "Tests/ADBKitTests"
         ),
     ]
 )

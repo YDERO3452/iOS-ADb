@@ -24,16 +24,18 @@ jobs:
       - name: 缓存 SwiftPM 依赖
         uses: actions/cache@v4
         with:
-          path: .build
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build
+            ADBKit/.build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved', 'ADBKit/Package.swift') }}
           restore-keys: |
             ${{ runner.os }}-spm-
 
-      # 只编协议层。不要在这里跑 `swift test`：SwiftPM 会连带构建 PingTou target，
-      # 而它链接的是 Vendor 下 iphoneos arm64 的静态库，在 macOS runner 上必然链接失败。
-      # 单元测试要等 ADBKit 抽成独立包后才能在这里执行。
-      - name: 编译协议层
-        run: swift build --target ADBKit
+      # ADBKit 是独立包，在这里跑测试只构建协议层，
+      # 不会连带构建 iOS App target，因此不需要 Vendor 里的预编译库。
+      - name: 运行测试
+        working-directory: ADBKit
+        run: swift test
 
   build:
     name: 构建未签名 IPA
