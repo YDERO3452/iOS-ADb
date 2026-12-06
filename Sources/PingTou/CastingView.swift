@@ -249,9 +249,24 @@ struct CastingView: View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 if let artwork {
-                    Image(uiImage: artwork)
-                        .resizable()
-                        .scaledToFill()
+                    // 底图铺满后模糊压暗，前景按比例完整显示，任何比例的素材都不裁
+                    // 主体（横版表格不会只露中间一条，竖版长图也不会被切掉两侧）
+                    ZStack {
+                        Image(uiImage: artwork)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 240)
+                            .clipped()
+                            .blur(radius: 28)
+                            .opacity(0.55)
+
+                        Image(uiImage: artwork)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 240)
+                    }
                 } else {
                     LinearGradient(
                         colors: [Color.md3PrimaryContainer,
