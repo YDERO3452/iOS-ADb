@@ -12,8 +12,14 @@ final class AdbModel: ObservableObject {
     @Published var lines: [ConsoleLine] = []
     /// 终端行 id 自增源；缓冲区淘汰头部后下标会整体平移，身份必须自带
     private var consoleSeq = 0
-    /// 终端输入历史，最新的在最后，供 ↑ 翻回上一条
-    @Published var shellHistory: [String] = []
+    /// 终端输入历史，最新的在最后，供 ↑ 翻回上一条。
+    /// 持久化到 UserDefaults，杀进程再进来还能翻到上次敲过的命令。
+    @Published var shellHistory: [String] = [] {
+        didSet {
+            guard shellHistory != oldValue else { return }
+            UserDefaults.standard.set(shellHistory, forKey: "adb.shellHistory")
+        }
+    }
     @Published var discovered: [DiscoveredDevice] = []
     @Published var connectedHost: String?
     @Published var connectedPort: UInt16 = 5555
@@ -62,6 +68,10 @@ final class AdbModel: ObservableObject {
     /// 二维码 sheet 的开关在视图层（@State），模型通过这个回调把它关掉
     var closeQRPairing: (() -> Void)?
     var qrPairingOpen: (() -> Bool)?
+
+    init() {
+        shellHistory = UserDefaults.standard.stringArray(forKey: "adb.shellHistory") ?? []
+    }
 
     func clearPendingPicker() { pendingPicker = nil }
     @Published var showNewDir = false
@@ -884,6 +894,20 @@ final class AdbModel: ObservableObject {
 
     // MARK: - Shell / 遥控
 
+    /// adb shell 的输出偶尔夹着 ANSI 颜色/光标控制序列（部分厂商 busybox 的 ls、top），
+    /// 终端里直接显示就是一片 [1;32m 这种乱码。CR 也要去掉，否则每行尾部多一个回车。
+    private static let ansiEscape = try! NSRegularExpression(
+        pattern: "\u{1B}(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\\\))"
+    )
+
+    private func stripControlSequences(_ text: String) -> String {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var out = Self.ansiEscape.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+        out = out.replacingOccurrences(of: "\r\n", with: "\n")
+        out = out.replacingOccurrences(of: "\r", with: "")
+        return out
+    }
+
     func run(_ command: String) async {
         guard let client else { append("先连接一台设备"); return }
         guard !busy else { return }
@@ -903,7 +927,7 @@ final class AdbModel: ObservableObject {
             // 没有上限的话，logcat / sleep / top 这类命令会把 busy 永久占住，
             // 整页按钮全灰掉，自动重连也会被 !busy 挡住
             let output = try await client.shell(trimmed, timeout: 120)
-            let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = stripControlSequences(output).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { append("(无输出)") } else {
                 // split 默认丢空行，dumpsys / getprop 里的空行分隔会整段消失；
                 // 首尾空行已被上面的 trim 去掉，直接按 \n 切不会多出空尾巴

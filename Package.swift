@@ -20,6 +20,8 @@ let package = Package(
     dependencies: [
         // ADB 协议层抽成独立包，好处是 `swift test` 只构建它，不会连带构建 iOS App
         .package(path: "ADBKit"),
+        // 终端用 SwiftTerm：VT100/xterm 引擎 + iOS UIKit 前端，MIT
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.2.0"),
         // 投屏协议层（设备描述 / SOAP / DIDL / MediaRenderer）直接用成熟开源实现
         .package(url: "https://github.com/CreatureSurvive/UPnPCast.git", from: "1.0.0"),
         // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
@@ -55,6 +57,7 @@ let package = Package(
             name: "PingTou",
             dependencies: [
                 .product(name: "ADBKit", package: "ADBKit"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
                 "ScrcpyBridge",
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),

@@ -283,7 +283,8 @@ public final class ADBStream: @unchecked Sendable {
         }
     }
 
-    func write(_ data: Data) async throws {
+    /// 把数据写给远端。交互式 shell 的键盘输入走这里。
+    public func write(_ data: Data) async throws {
         guard !isClosed else { throw ADBError.connectionClosed }
         try Task.checkCancellation()
         try await transport.sendMessage(
