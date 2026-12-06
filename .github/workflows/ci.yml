@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 只做协议层单元测试。不出 IPA：这套工程是 SwiftPM library target，
+# 打成 .app 依赖 xtool 自己的 App 包装，而 xtool 的 macOS 版本是 GUI 程序，
+# 命令行里跑不起来。出包仍在 Linux + xtool 本地做。
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -36,36 +39,3 @@ jobs:
       - name: 运行测试
         working-directory: ADBKit
         run: swift test
-
-  build:
-    name: 构建未签名 IPA
-    runs-on: macos-latest
-    needs: tests
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 安装 xtool
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/xtool.app.zip \
-            https://github.com/xtool-org/xtool/releases/latest/download/xtool.app.zip
-          rm -rf /tmp/xtool
-          unzip -q /tmp/xtool.app.zip -d /tmp/xtool
-          sudo xattr -dr com.apple.quarantine /tmp/xtool/xtool.app || true
-          echo "/tmp/xtool/xtool.app/Contents/MacOS" >> "$GITHUB_PATH"
-          /tmp/xtool/xtool.app/Contents/MacOS/xtool --help | head -30
-
-      - name: 构建
-        run: xtool dev build -c release --ipa
-
-      - name: 补 Info.plist 与图标
-        run: python3 pack.py
-
-      - name: 上传 IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: PingTou-unsigned-ipa
-          path: PingTou-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 14
