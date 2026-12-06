@@ -13,7 +13,7 @@ concurrency:
 jobs:
   tests:
     name: 协议层单元测试
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
 
   build:
     name: 构建未签名 IPA
-    runs-on: macos-14
+    runs-on: macos-latest
     needs: tests
     timeout-minutes: 40
     steps:
