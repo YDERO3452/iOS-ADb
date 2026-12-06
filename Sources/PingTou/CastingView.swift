@@ -38,6 +38,10 @@ struct CastingView: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 6)
                 .padding(.bottom, 28)
+                // 纵向 ScrollView 不会给内容提宽度，封面图的理想宽度会把整个
+                // VStack 撑到图片原始 pt 宽（长截图能到屏幕的三倍），下面所有
+                // maxWidth: .infinity 的按钮跟着被排到屏幕外。把宽度锁回容器。
+                .containerRelativeFrame(.horizontal)
             }
 
             // 控制页盖住了列表页的 toast，这里得自己再挂一份，不然拖进度/调音量失败用户看不到
