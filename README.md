@@ -160,6 +160,25 @@ iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isVali
 
 业务命令层（截图降级链、录屏、安装、文件、遥控、终端、镜像浮层）由本项目实现，把常用命令的参数与失败路径做成了自动降级，不复制任何第三方 App 的代码。
 
+## 开发与测试
+
+构建走 [xtool](https://github.com/xtool-org/xtool)，没有 Xcode 工程文件：
+
+```sh
+xtool build          # 产出 xtool/PingTou.ipa
+python3 pack.py      # 补 Info.plist 与图标，产出 PingTou-unsigned.ipa
+```
+
+协议层（`Sources/PingTou/ADBCore`）是一个独立 target `ADBKit`，不链接 `Vendor/` 下的预编译静态库，
+因此可以脱离真机直接验证：
+
+```sh
+swift test           # 只构建并运行 ADBKit 与它的测试
+```
+
+测试覆盖帧布局、magic 校验、命令常量、shell 转义和流的缓冲上限，全部是纯逻辑，不需要设备。
+CI 见 `.github/workflows/ci.yml`：每次 push / PR 先跑单测，通过后再用 xtool 构建未签名 IPA 并上传产物。
+
 ## 已知限制
 
 - DLNA 只走单播 M-SEARCH；只响应组播的电视扫不到（组播需 profile 含 multicast 权限）

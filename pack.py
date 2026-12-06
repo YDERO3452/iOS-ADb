@@ -12,7 +12,7 @@ OUT = os.path.join(ROOT, "PingTou-unsigned.ipa")
 TMP = "/tmp/pingtou_pack"
 
 # 营销版本号随功能大改手动升；构建号每次打包自动 +1
-MARKETING_VERSION = "5.0.96"
+MARKETING_VERSION = "5.0.97"
 BUILD_FILE = os.path.join(ROOT, ".build-number")
 
 def next_build() -> str:
@@ -61,9 +61,9 @@ info["NSBonjourServices"] = [
     "_adb-tls-pairing._tcp",
     "_avtransport._tcp",
 ]
-# 设备描述是 http://192.168.x.x:49152/ 这种裸 IP，iOS 17+ 的 ATS 会拦，这里彻底放开
+# 设备描述是 http://192.168.x.x:49152/ 这样的裸 IP。ATS 对 IP 字面量本来就不生效，
+# 局域网明文 HTTP 用 NSAllowsLocalNetworking 就够；不要再全局关掉 ATS。
 info["NSAppTransportSecurity"] = {
-    "NSAllowsArbitraryLoads": True,
     "NSAllowsLocalNetworking": True,
 }
 info["NSPhotoLibraryAddUsageDescription"] = "把截图和录屏存进相册"

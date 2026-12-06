@@ -127,13 +127,13 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         return signature as Data
     }
 
-    func adbPublicKey() throws -> Data {
+    public func adbPublicKey() throws -> Data {
         try Self.androidPublicKey(for: publicKey)
     }
 
     /// 给 adb-mobile 复用同一把 RSA 私钥，避免镜像通道另生成身份、重复授权。
     /// SecKey 导出的 RSA 私钥 DER 可由 OpenSSL 的 PEM_read_PrivateKey 读取。
-    func exportPrivateKeyPEM() throws -> Data {
+    public func exportPrivateKeyPEM() throws -> Data {
         var error: Unmanaged<CFError>?
         guard let der = SecKeyCopyExternalRepresentation(privateKey, &error) as Data? else {
             throw ADBError.cryptoError("Failed to export ADB private key")

@@ -24,6 +24,16 @@ let package = Package(
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
     ],
     targets: [
+        // ADB 协议 / 配对加密 / 传输层。只依赖系统框架，不链接任何 Vendor 里的
+        // 预编译静态库，因此可以在 macOS 或模拟器上用 `swift test` 单独验证。
+        .target(
+            name: "ADBKit",
+            path: "Sources/PingTou/ADBCore",
+            exclude: ["LICENSE"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .target(
             name: "ScrcpyBridge",
             path: "Sources/ScrcpyBridge",
@@ -52,10 +62,13 @@ let package = Package(
         .target(
             name: "PingTou",
             dependencies: [
+                "ADBKit",
                 "ScrcpyBridge",
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),
             ],
+            path: "Sources/PingTou",
+            exclude: ["ADBCore"],
             resources: [
                 .copy("Resources/scrcpy-server"),
             ],
@@ -76,6 +89,11 @@ let package = Package(
                     "-lz", "-lbz2", "-liconv", "-llzma", "-lxml2",
                 ]),
             ]
+        ),
+        .testTarget(
+            name: "ADBKitTests",
+            dependencies: ["ADBKit"],
+            path: "Tests/ADBKitTests"
         ),
     ]
 )

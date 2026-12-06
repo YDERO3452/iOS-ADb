@@ -13,7 +13,11 @@ public enum ShellEvent: Equatable, Sendable {
     case exit(Int32)
 }
 
-func adbShellQuote(_ value: String) -> String {
+/// 转义成可直接拼进 `adb shell` 命令行的单引号字面量。
+///
+/// ADB 的 `shell` 服务把参数原样交给设备上的 `sh -c` 执行，所以任何用户可控的
+/// 路径、包名都必须先过这里，否则可以注入 `;`、`&&`、`$()` 之类的内容。
+public func adbShellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 

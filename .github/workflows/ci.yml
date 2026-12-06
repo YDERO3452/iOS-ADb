@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: 协议层单元测试
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链版本
+        run: swift --version
+
+      - name: 缓存 SwiftPM 依赖
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      # 只编协议层。不要在这里跑 `swift test`：SwiftPM 会连带构建 PingTou target，
+      # 而它链接的是 Vendor 下 iphoneos arm64 的静态库，在 macOS runner 上必然链接失败。
+      # 单元测试要等 ADBKit 抽成独立包后才能在这里执行。
+      - name: 编译协议层
+        run: swift build --target ADBKit
+
+  build:
+    name: 构建未签名 IPA
+    runs-on: macos-14
+    needs: tests
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 xtool
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/xtool.app.zip \
+            https://github.com/xtool-org/xtool/releases/latest/download/xtool.app.zip
+          rm -rf /tmp/xtool
+          unzip -q /tmp/xtool.app.zip -d /tmp/xtool
+          sudo xattr -dr com.apple.quarantine /tmp/xtool/xtool.app || true
+          echo "/tmp/xtool/xtool.app/Contents/MacOS" >> "$GITHUB_PATH"
+          /tmp/xtool/xtool.app/Contents/MacOS/xtool --help | head -30
+
+      - name: 构建
+        run: xtool dev build -c release --ipa
+
+      - name: 补 Info.plist 与图标
+        run: python3 pack.py
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PingTou-unsigned-ipa
+          path: PingTou-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

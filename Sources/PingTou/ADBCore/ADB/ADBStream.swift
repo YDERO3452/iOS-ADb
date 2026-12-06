@@ -41,7 +41,17 @@ actor ADBStreamInbox {
         let timeoutTask: Task<Void, Never>?
     }
 
+    /// 单个流允许缓存的未消费消息数与字节数上限。
+    ///
+    /// 正常情况下调用方会及时调用 `next()` 取走数据，队列几乎是空的。但如果某个
+    /// `ADBStream` 被创建后消费方提前返回（视图消失、上层提前 return、错误路径丢弃了
+    /// stream），设备端仍会持续推送。没有上限时这块内存会一直涨到被系统杀掉，而且现场
+    /// 没有任何线索。超过上限就把流置为终止错误，让问题以异常形式暴露。
+    static let maximumQueuedMessages = 4096
+    static let maximumQueuedBytes = 16 * 1024 * 1024
+
     private var messages: [ADBMessage] = []
+    private var queuedBytes = 0
     private var waiters: [UUID: Waiter] = [:]
     private var terminalError: Error?
 
@@ -63,7 +73,16 @@ actor ADBStreamInbox {
             }
         }
         if terminalError == nil {
+            let nextBytes = queuedBytes + message.data.count
+            guard messages.count < Self.maximumQueuedMessages,
+                  nextBytes <= Self.maximumQueuedBytes else {
+                finish(throwing: ADBError.protocolError(
+                    "Stream buffer exceeded \(Self.maximumQueuedMessages) messages / \(Self.maximumQueuedBytes / 1_048_576) MiB; consumer stopped reading"
+                ))
+                return
+            }
             messages.append(message)
+            queuedBytes = nextBytes
         }
     }
 
@@ -72,7 +91,9 @@ actor ADBStreamInbox {
         if let timeout, timeout <= 0 { throw ADBError.timeout }
 
         if !messages.isEmpty {
-            return messages.removeFirst()
+            let message = messages.removeFirst()
+            queuedBytes = max(0, queuedBytes - message.data.count)
+            return message
         }
         if let terminalError {
             throw terminalError
@@ -86,7 +107,9 @@ actor ADBStreamInbox {
                     _ = gate.claim(.cancelled)
                     continuation.resume(throwing: CancellationError())
                 } else if !messages.isEmpty {
-                    continuation.resume(returning: messages.removeFirst())
+                    let message = messages.removeFirst()
+                    queuedBytes = max(0, queuedBytes - message.data.count)
+                    continuation.resume(returning: message)
                 } else if let terminalError {
                     continuation.resume(throwing: terminalError)
                 } else {

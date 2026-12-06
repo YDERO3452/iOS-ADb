@@ -8,6 +8,13 @@ public struct DiscoveredDevice: Identifiable, Equatable, Sendable {
     public let port: UInt16
     public var pairingPort: UInt16?
 
+    public init(id: String, name: String, host: String, port: UInt16, pairingPort: UInt16? = nil) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.port = port
+        self.pairingPort = pairingPort
+    }
 }
 
 /// Событие поиска беспроводных служб ADB.

@@ -12,4 +12,11 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var isDirectory: Bool { mode & 0o170000 == 0o040000 }
     public var isSymlink: Bool { mode & 0o170000 == 0o120000 }
 
+    public init(name: String, fullPath: String, mode: UInt32, size: UInt64, modificationDate: Date) {
+        self.name = name
+        self.fullPath = fullPath
+        self.mode = mode
+        self.size = size
+        self.modificationDate = modificationDate
+    }
 }
