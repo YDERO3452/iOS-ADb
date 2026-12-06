@@ -253,24 +253,14 @@ struct CastingView: View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 if let artwork {
-                    // 底图铺满后模糊压暗，前景按比例完整显示，任何比例的素材都不裁
-                    // 主体（横版表格不会只露中间一条，竖版长图也不会被切掉两侧）
-                    ZStack {
-                        Image(uiImage: artwork)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 240)
-                            .clipped()
-                            .blur(radius: 28)
-                            .opacity(0.55)
-
-                        Image(uiImage: artwork)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 240)
-                    }
+                    // 手机上只是“投了什么”的提示，真正看的是电视那边，
+                    // 所以缩略图压到 140pt，完整显示不裁，四周留底色
+                    Image(uiImage: artwork)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 140)
+                        .background(Color.md3ContainerHigh)
                 } else {
                     LinearGradient(
                         colors: [Color.md3PrimaryContainer,
@@ -285,7 +275,7 @@ struct CastingView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 240)
+            .frame(height: 140)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             LinearGradient(colors: [.clear, .black.opacity(0.5)],
