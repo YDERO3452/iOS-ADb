@@ -12,7 +12,7 @@ OUT = os.path.join(ROOT, "PingTou-unsigned.ipa")
 TMP = "/tmp/pingtou_pack"
 
 # 营销版本号随功能大改手动升；构建号每次打包自动 +1
-MARKETING_VERSION = "5.2.0"
+MARKETING_VERSION = "5.2.1"
 BUILD_FILE = os.path.join(ROOT, ".build-number")
 
 def next_build() -> str:

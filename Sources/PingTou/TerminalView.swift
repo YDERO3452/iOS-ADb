@@ -28,6 +28,7 @@ struct TerminalView: View {
                 Spacer(minLength: 8)
                 tool(showQuick ? "隐藏命令" : "常用命令") { showQuick.toggle() }
                 tool("清空") { session.clearScreen() }
+                tool("粘贴") { session.paste() }
                 tool("键盘") { session.focus() }
                 if session.isConnected {
                     tool("断开") { session.disconnect() }
@@ -94,6 +95,7 @@ struct TerminalView: View {
         }
         .background(bg)
         .onAppear { connectIfPossible() }
+        .onChange(of: adb.connectedHost) { _, _ in connectIfPossible() }
         .onDisappear { session.disconnect() }
     }
 

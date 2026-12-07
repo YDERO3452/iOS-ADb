@@ -13,6 +13,8 @@ final class TerminalSession: NSObject, ObservableObject {
     private var stream: ADBStream?
     private var readTask: Task<Void, Never>?
     weak var terminal: SwiftTerm.TerminalView?
+    private var lastCols = 0
+    private var lastRows = 0
 
     func attach(_ view: SwiftTerm.TerminalView) {
         terminal = view
@@ -45,6 +47,7 @@ final class TerminalSession: NSObject, ObservableObject {
                         await MainActor.run {
                             self.isConnected = false
                             self.status = "会话已关闭"
+                            self.readTask = nil
                         }
                         return
                     default:
@@ -55,6 +58,7 @@ final class TerminalSession: NSObject, ObservableObject {
                 await MainActor.run {
                     self.isConnected = false
                     self.status = "连接断开"
+                    self.readTask = nil
                     self.terminal?.feed(text: "\r\n[已断开] \(error.localizedDescription)\r\n")
                 }
             }
@@ -78,6 +82,12 @@ final class TerminalSession: NSObject, ObservableObject {
         terminal?.becomeFirstResponder()
     }
 
+    /// 1.2.0 没有 clipboardRead，粘贴自己取剪贴板塞进流里
+    func paste() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        send(text: text)
+    }
+
     func disconnect() {
         readTask?.cancel()
         readTask = nil
@@ -90,7 +100,16 @@ final class TerminalSession: NSObject, ObservableObject {
 }
 
 extension TerminalSession: SwiftTerm.TerminalViewDelegate {
-    func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {}
+    /// 设备端 PTY 默认 80x24，跟视图算出来的行列对不上，top/vim 会折行。
+    /// 尺寸一变就把 stty 发过去，只在真的变了才发，避免刷屏。
+    func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
+        guard newCols > 0, newRows > 0 else { return }
+        guard newCols != lastCols || newRows != lastRows else { return }
+        lastCols = newCols
+        lastRows = newRows
+        guard isConnected else { return }
+        send(text: "stty rows \(newRows) cols \(newCols) 2>/dev/null\n")
+    }
 
     func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {
         status = title
