@@ -1947,7 +1947,8 @@ struct AdbView: View {
                         .fill(Color.md3ContainerLow))
             } else {
                 let list = visiblePackages
-                VStack(spacing: 0) {
+                // 应用可能几百个，LazyVStack 只构建可见行，别一次性全建
+                LazyVStack(spacing: 0) {
                     if list.isEmpty {
                         Text("没有匹配的应用")
                             .font(MDType.body)
@@ -2119,7 +2120,8 @@ struct AdbView: View {
                         .fill(Color.md3ContainerLow))
             } else {
                 let list = adb.filteredFiles()
-                VStack(spacing: 0) {
+                // 目录里文件可能上千，LazyVStack 只构建可见行
+                LazyVStack(spacing: 0) {
                     if list.isEmpty {
                         Text("没有匹配的文件")
                             .font(MDType.body)
@@ -2285,7 +2287,7 @@ struct AdbView: View {
 
             let lines = adb.filteredLogcat
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     if lines.isEmpty {
                         Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
                             .font(.system(size: 12, design: .monospaced))
@@ -2407,7 +2409,7 @@ struct AdbView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     if adb.lines.isEmpty {
                         Text("连接后可以执行 shell 命令")
                             .font(.system(size: 12, design: .monospaced))

@@ -1058,6 +1058,12 @@ extension AdbModel {
                                                        in: .userDomainMask).first else { return }
         let directory = documents.appendingPathComponent(".android", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // scrcpy-mobile 的 adb-mobile 通道固定读 Documents/.android，路径改不了，
+        // 只能尽量收敛暴露面：整个目录排除出 iCloud / iTunes 备份，私钥不随备份外泄
+        var noBackupDir = directory
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? noBackupDir.setResourceValues(resourceValues)
         let privateURL = directory.appendingPathComponent("adbkey")
         try privateKey.write(to: privateURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateURL.path)
@@ -1071,7 +1077,16 @@ extension AdbModel {
         installTask?.cancel()
         installTask = nil
         installName = nil
-        try ADBCrypto.deleteStoredIdentity()
+
+        // 清理要尽量做完：任何一步失败都不该阻断后续步骤。原来第一步
+        // `try ADBCrypto.deleteStoredIdentity()` 抛错就直接 return，Keychain 身份没了、
+        // 磁盘私钥和历史却留下，状态不一致。改为逐步收集错误，最后统一上报。
+        var failures: [String] = []
+        do {
+            try ADBCrypto.deleteStoredIdentity()
+        } catch {
+            failures.append("ADB 身份(\(error.localizedDescription))")
+        }
 
         history.removeAll()
         autoConnectTried = false
@@ -1087,10 +1102,19 @@ extension AdbModel {
         if let directory = documents?.appendingPathComponent(".android", isDirectory: true) {
             for name in ["adbkey", "adbkey.pub"] {
                 let url = directory.appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: url.path) {
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                do {
                     try FileManager.default.removeItem(at: url)
+                } catch {
+                    failures.append("\(name)(\(error.localizedDescription))")
                 }
             }
+        }
+
+        guard failures.isEmpty else {
+            let detail = failures.joined(separator: "；")
+            append("清除完成，但有 \(failures.count) 项没删干净：\(detail)")
+            throw ADBError.cryptoError("部分配对数据未清除：\(detail)")
         }
         append("已清除本机配对密钥、证书和历史")
     }

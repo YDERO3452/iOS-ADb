@@ -93,18 +93,15 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 
 全部按 Material 3 规范自绘。`MDSection` / `MDRow` / `MDTabRow` / `MDSwitch` / `MDSlider` / `MDChip` / `MDButton` 等组件在 `MD3Kit.swift`，色板在 `Theme.swift`（surface / container / primary 四层语义色，自动适配深色）。
 
-不使用系统 `Form` / `List` / `Toggle` / `Slider` 与毛玻璃材质。
+除画质设置页的滑杆沿用系统 `Slider` 外，不使用系统 `Form` / `List` / `Toggle` 与毛玻璃材质。
 
 ## 构建
 
-依赖 Swift 6 工具链与 [xtool](https://github.com/xtool-org/xtool)。需要真终端，SwiftNIO 在伪终端外会触发 `epoll_ctl` 崩溃：
+依赖 Swift 6 工具链与 [xtool](https://github.com/xtool-org/xtool)（在 Linux 上运行，安装方式见其文档）。需要真终端，SwiftNIO 在伪终端外会触发 `epoll_ctl` 崩溃：
 
 ```sh
-source ./setup-toolchain.sh          # 准备 /home/user/bin/xtool
-cd PingTou
-export PATH=/home/user/bin:$PATH
-script -qec "xtool dev build -c release --ipa"
-python3 pack.py                      # 补 Info.plist、图标、版本；输出 PingTou-unsigned.ipa
+script -qec "xtool dev build -c release --ipa"   # 产出 xtool/PingTou.ipa
+python3 pack.py                                  # 补 Info.plist、图标、版本；输出 PingTou-unsigned.ipa
 ```
 
 `pack.py` 顶部的 `MARKETING_VERSION` 手改版本号，build 号由 `.build-number` 自增。
@@ -132,12 +129,12 @@ Sources/PingTou/
 ├── MD3Kit.swift           Material 3 组件
 ├── Theme.swift            MD3 色板
 ├── DocumentPicker.swift   文件选择（UIDocumentPicker）
-├── ADBCore/ADB/           ADB 协议层（iadb-ios，含本地补丁）
 ├── QRCodePairingView.swift  二维码配对
 ├── CastModel.swift / CastExtras.swift / CastPanels.swift  投屏模型与面板
 ├── Discovery.swift / SSDP.swift / PortProbe.swift / BonjourHarvest.swift  投屏发现
 ├── MediaServer.swift / MediaPrep.swift / SOAP.swift / WebDAV.swift       投屏数据链路
 └── AboutView.swift        版本与开源许可
+ADBKit/                     ADB 协议层独立 SwiftPM 包（iadb-ios，含本地补丁）与单元测试
 Sources/ScrcpyBridge/       scrcpy 接入层（视频层、触摸注入、剪贴板、启动参数）
 Vendor/scrcpy-mobile/       上游静态库与头文件
 ```
@@ -165,19 +162,18 @@ iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isVali
 构建走 [xtool](https://github.com/xtool-org/xtool)，没有 Xcode 工程文件：
 
 ```sh
-xtool build          # 产出 xtool/PingTou.ipa
-python3 pack.py      # 补 Info.plist 与图标，产出 PingTou-unsigned.ipa
+xtool dev build -c release --ipa   # 产出 xtool/PingTou.ipa
+python3 pack.py                    # 补 Info.plist 与图标，产出 PingTou-unsigned.ipa
 ```
 
-协议层（`Sources/PingTou/ADBCore`）是一个独立 target `ADBKit`，不链接 `Vendor/` 下的预编译静态库，
-因此可以脱离真机直接验证：
+协议层 `ADBKit/` 是一个独立 SwiftPM 包，不链接 `Vendor/` 下的预编译静态库，因此可以脱离真机直接验证：
 
 ```sh
-swift test           # 只构建并运行 ADBKit 与它的测试
+cd ADBKit && swift test            # 只构建并运行 ADBKit 与它的测试
 ```
 
 测试覆盖帧布局、magic 校验、命令常量、shell 转义和流的缓冲上限，全部是纯逻辑，不需要设备。
-CI 见 `.github/workflows/ci.yml`：每次 push / PR 先跑单测，通过后再用 xtool 构建未签名 IPA 并上传产物。
+CI 见 `.github/workflows/ci.yml`：每次 push / PR 在 macOS runner 上先跑 `cd ADBKit && swift test`，再跑一次 `scripts/dead-code.py` 死代码扫描；不出 IPA（xtool 的 macOS 版是 GUI 程序，命令行里跑不起来，出包仍在 Linux 本地做）。
 
 ## 已知限制
 
