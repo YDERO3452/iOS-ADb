@@ -1310,7 +1310,9 @@ enum PhotoSaver {
     /// iOS 17 上写入相册只申请 addOnly 权限，不读相册
     static func ensureAddPermission() async -> Bool {
         await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            // 只需要往相册里写，不要申请整个照片库的读取权限。
+            // 以前用 .readWrite，系统弹的是"完全访问"，用户很容易直接拒绝。
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                 continuation.resume(returning: status == .authorized || status == .limited)
             }
         }
@@ -1319,7 +1321,7 @@ enum PhotoSaver {
     static func saveImage(_ image: UIImage) async throws {
         guard await ensureAddPermission() else {
             throw NSError(domain: "PhotoSaver", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置 › 隐私 › 照片 里选「完全访问」"])
+                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置 › 隐私 › 照片 里允许「添加照片」"])
         }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAsset(from: image)
@@ -1329,7 +1331,7 @@ enum PhotoSaver {
     static func saveVideo(_ url: URL) async throws {
         guard await ensureAddPermission() else {
             throw NSError(domain: "PhotoSaver", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置里允许访问照片"])
+                          userInfo: [NSLocalizedDescriptionKey: "相册权限没开，去设置 › 隐私 › 照片 里允许「添加照片」"])
         }
         // 复制到临时目录：Documents 里的文件带 iCloud 标记，PhotoKit 有时直接拒（3302）
         let tmp = FileManager.default.temporaryDirectory
@@ -1478,7 +1480,11 @@ extension AdbModel {
                           userInfo: [NSLocalizedDescriptionKey: "先连接一台设备"])
         }
         let remote = "/sdcard/frame-\(UUID().uuidString).mp4"
-        let result = (try? await client.shell("screenrecord --time-limit 2 \(adbShellQuote(remote)); echo __RC__$?")) ?? ""
+        // screenrecord 正常 2 秒结束；设备卡死时不能无限把截图任务挂住
+        let result = (try? await client.shell(
+            "screenrecord --time-limit 2 \(adbShellQuote(remote)); echo __RC__$?",
+            timeout: 8
+        )) ?? ""
         let rc = result.components(separatedBy: "__RC__").last?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
         var size = 0
@@ -1498,7 +1504,10 @@ extension AdbModel {
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("frame-\(UUID().uuidString).mp4")
-        try video.write(to: tmp)
+        // 2 秒的 4K 视频也可能几十 MB，写盘不要占主线程
+        try await Task.detached(priority: .userInitiated) {
+            try video.write(to: tmp)
+        }.value
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let asset = AVURLAsset(url: tmp)

@@ -604,6 +604,14 @@ extension ADBClient {
                 try await sendServiceBytes(chunk, over: stream)
                 remaining -= Int64(chunk.count)
             }
+            // 文件在读取过程中被截断（iCloud 正在下载、外部文件被改）时，
+            // pm 还在等剩下的字节；这里不能进 readInstallOutput 等满 600 秒。
+            guard remaining == 0 else {
+                try? await stream.close()
+                throw ADBError.fileTransferFailed(
+                    "APK 文件读取提前结束，还差 \(remaining) 字节；请等文件下载完整后重试"
+                )
+            }
             return try await readInstallOutput(stream)
         } catch {
             try? await stream.close()

@@ -75,12 +75,31 @@ final class MediaHTTPServer: @unchecked Sendable {
                 do { try await newServer.run() } catch { /* stop() 关闭监听时会走到这里 */ }
             }
         }
+        if Task.isCancelled {
+            await newServer.stop()
+            throw CancellationError()
+        }
 
         // 端口由系统分配，socket 真正 bind 之后才能读到
         for _ in 0..<150 {
+            if Task.isCancelled {
+                await newServer.stop()
+                throw CancellationError()
+            }
             if case .ip4(_, let value)? = await newServer.listeningAddress {
-                withState { $0.port = value }
-                return value
+                // stop() 可能在启动过程中把 server 清掉；检查+写端口必须在同一把锁内
+                let assigned = withState { state -> UInt16? in
+                    guard let currentServer = state.server, currentServer === newServer else {
+                        return nil
+                    }
+                    state.port = value
+                    return value
+                }
+                guard let assigned else {
+                    await newServer.stop()
+                    throw StartError.timeout
+                }
+                return assigned
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -90,14 +109,16 @@ final class MediaHTTPServer: @unchecked Sendable {
     }
 
     func stop() {
-        let (doomed, task) = withState { state -> (HTTPServer?, Task<Void, Never>?) in
-            let pair = (state.server, state.runTask)
+        let (doomed, task, starting) = withState { state -> (HTTPServer?, Task<Void, Never>?, Task<UInt16, Error>?) in
+            let pair = (state.server, state.runTask, state.startTask)
             state.server = nil
             state.runTask = nil
+            state.startTask = nil
             state.port = 0
             state.files.removeAll()
             return pair
         }
+        starting?.cancel()
         task?.cancel()
         if let doomed {
             Task { await doomed.stop() }

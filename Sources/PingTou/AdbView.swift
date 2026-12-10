@@ -272,9 +272,13 @@ final class AdbModel: ObservableObject {
     }
 
     private func applyNetworkKey(_ key: String?) {
-        // 首次拿到 key 只做记录，不能当成"切换"去清空设备列表
+        // 首次拿到 key 只做记录，不能当成"切换"去清空设备列表。
+        // 但"启动时没 Wi-Fi，后来连上"要补一次发现，否则列表一直是空的。
         guard let previous = lastNetworkKey else {
             lastNetworkKey = key
+            if key != nil && connectedHost == nil {
+                handleNetworkChange()
+            }
             return
         }
         guard key != previous else { return }
@@ -1040,8 +1044,12 @@ final class AdbModel: ObservableObject {
                         appendLogcat(String(line))
                     }
                 } else if message.command == ADBCommand.close.rawValue {
+                    await stream.acknowledgeRemoteClose()
                     break
                 }
+            } catch ADBError.timeout {
+                // 设备安静 20 秒不等于日志结束；继续等下一批，不能自动把 logcat 关掉
+                continue
             } catch {
                 break
             }
@@ -1148,7 +1156,8 @@ final class AdbModel: ObservableObject {
         if logcatFlushTask == nil {
             logcatFlushTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 120_000_000)
-                guard let self else { return }
+                // stopLogcat 会 cancel 这个任务；取消后不能再碰新会话的 flush 指针
+                guard let self, !Task.isCancelled else { return }
                 self.flushLogcat()
             }
         }

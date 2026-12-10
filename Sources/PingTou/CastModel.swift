@@ -47,6 +47,8 @@ final class CastModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
+    /// 扫描代号：stopScan 后旧任务收尾时不能把新任务的指针/状态一起清掉
+    private var scanGeneration = 0
     private var pendingScan = false
     private var cancelFlag: CancelFlag?
     var slideshowTask: Task<Void, Never>?
@@ -171,13 +173,26 @@ final class CastModel: ObservableObject {
 
     @MainActor
     private func applyNetworkKey(_ key: String?) {
-        guard let key else { return }
         guard let previous = lastNetworkKey else {
             lastNetworkKey = key
+            // 启动时没 Wi-Fi、后来才连上：补一次发现，不然界面一直停在空列表
+            if key != nil {
+                didScanOnce = false
+                scan()
+            }
             return
         }
         guard key != previous else { return }
         lastNetworkKey = key
+        if key == nil {
+            // Wi-Fi 关掉/切到蜂窝后，旧电视已经不可达；不能等 8 分钟 TTL 才消失
+            stopScan()
+            clearDeviceState()
+            didScanOnce = false
+            emptyHint = "Wi-Fi 已断开，旧设备已清空"
+            show("Wi-Fi 已断开，已清空旧设备")
+            return
+        }
         dropAllDevices(reason: "换了网络，已清空旧设备")
     }
 
@@ -185,6 +200,13 @@ final class CastModel: ObservableObject {
     private func clearDeviceState() {
         pollTask?.cancel()
         pollTask = nil
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepTimerMinutes = nil
+        server.stop()
+        servedFilePath = nil
         devices.removeAll()
         deviceSeenAt.removeAll()
         extraTargetIDs.removeAll()
@@ -231,6 +253,12 @@ final class CastModel: ObservableObject {
     }
 
     private func startScan() {
+        // 上一轮还在跑时不能直接叠加新代号：旧任务收尾会因为代号不匹配而不清理
+        // isScanning，新任务又会因为 isScanning=true 立即返回，最终卡死。
+        if isScanning {
+            pendingScan = true
+            return
+        }
         // 监控没及时回调时，这里再兜一次网段比对（只清状态，不重入扫描）
         let key = Self.networkKey()
         if let previous = lastNetworkKey, let key, key != previous {
@@ -243,15 +271,20 @@ final class CastModel: ObservableObject {
         barrenHits = 0
         emptyHint = nil
         scanCancelled = false
+        scanGeneration += 1
+        let generation = scanGeneration
         let flag = CancelFlag()
         cancelFlag = flag
-        scanTask = Task { [weak self] in await self?.performScan(flag: flag) }
+        scanTask = Task { [weak self] in
+            await self?.performScan(flag: flag, generation: generation)
+        }
     }
 
     /// 手动停止当前扫描：取消后台任务并把 socket 轮询循环退出来。
     func stopScan() {
         scanCancelled = true
         pendingScan = false
+        scanGeneration += 1
         cancelFlag?.cancel()
         scanTask?.cancel()
         scanTask = nil
@@ -266,7 +299,7 @@ final class CastModel: ObservableObject {
         scan()
     }
 
-    private func performScan(flag: CancelFlag) async {
+    private func performScan(flag: CancelFlag, generation: Int) async {
         if isScanning {
             // 被 cancel 的上一轮还没退干净，标个待办等它收尾时续跑
             pendingScan = true
@@ -276,7 +309,7 @@ final class CastModel: ObservableObject {
         scanProgress = 0
         scanStage = "正在读取网络信息…"
         permissionDenied = false
-        defer { finishScan() }
+        defer { finishScan(generation: generation) }
 
         let isCancelled: @Sendable () -> Bool = { flag.cancelled }
 
@@ -429,7 +462,9 @@ final class CastModel: ObservableObject {
     }
 
     /// 一轮扫描收尾：清理状态，若有排队中的刷新就立刻续跑。
-    private func finishScan() {
+    private func finishScan(generation: Int) {
+        // 旧代号的收尾不能动新扫描的 scanTask / isScanning / cancelFlag
+        guard scanGeneration == generation else { return }
         // 这一轮一台都没命中：说明同网段真的没人应答。
         // 正常跑完 → 整表清空（正在投的那台除外）；被用户取消 → 只按 30 秒剪枝，不动列表
         if scanCancelled {

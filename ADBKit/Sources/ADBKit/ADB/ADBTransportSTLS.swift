@@ -89,6 +89,9 @@ actor ADBTransportWriteSerializer {
         tail = Task { _ = try? await task.value }
         try await withTaskCancellationHandler {
             try await task.value
+            // 写操作本身不可中断；写完后再看取消标志。直接 cancel URLSessionStreamTask
+            // 会杀掉整条 ADB 连接，取消一次上传不该把已连好的设备一起断掉。
+            try Task.checkCancellation()
         } onCancel: {
             task.cancel()
         }
@@ -183,23 +186,19 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         }
 
         try await writeSerializer.run {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    task.write(data, timeout: 30) { error in
-                        if let error {
-                            self.markConnectionFailed(ifCurrent: task)
-                            if (error as NSError).code == NSURLErrorCancelled {
-                                continuation.resume(throwing: CancellationError())
-                            } else {
-                                continuation.resume(throwing: ADBError.sendFailed(error.localizedDescription))
-                            }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                task.write(data, timeout: 30) { error in
+                    if let error {
+                        self.markConnectionFailed(ifCurrent: task)
+                        if (error as NSError).code == NSURLErrorCancelled {
+                            continuation.resume(throwing: CancellationError())
                         } else {
-                            continuation.resume()
+                            continuation.resume(throwing: ADBError.sendFailed(error.localizedDescription))
                         }
+                    } else {
+                        continuation.resume()
                     }
                 }
-            } onCancel: {
-                task.cancel()
             }
         }
         guard isCurrent(task) else { throw ADBError.connectionClosed }
