@@ -314,10 +314,10 @@ extension AdbModel {
             var streamed = false
             // 先看文件大小再决定读不读进内存，超大包直接走推送，避免读包时内存爆掉
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path))?[.size] as? Int ?? 0
-            if fileSize > 1024, fileSize <= 200 * 1024 * 1024,
-               let apk = try? Data(contentsOf: localURL) {
+            if fileSize > 1024, fileSize <= 200 * 1024 * 1024 {
                 do {
-                    text = try await client.installApkStreaming(apk, flags: flags)
+                    // 分片从磁盘读，不把整包读进内存，也不占主线程
+                    text = try await client.installApkStreaming(apkURL: localURL, flags: flags)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     streamed = true
                 } catch is CancellationError {
@@ -1058,10 +1058,33 @@ extension AdbModel {
                                                        in: .userDomainMask).first else { return }
         let directory = documents.appendingPathComponent(".android", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // scrcpy-mobile 的 adb-mobile 只认 Documents/.android/adbkey，路径改不了。
+        // 这里把暴露面压到最小：目录不进 iCloud 备份、目录 0700、私钥 complete 级数据保护。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        var dirURL = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dirURL.setResourceValues(values)
+
         let privateURL = directory.appendingPathComponent("adbkey")
-        try privateKey.write(to: privateURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateURL.path)
-        try publicKey.write(to: directory.appendingPathComponent("adbkey.pub"), options: .atomic)
+        try privateKey.write(to: privateURL, options: [.atomic, .completeFileProtection])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateURL.path)
+        try publicKey.write(to: directory.appendingPathComponent("adbkey.pub"),
+                            options: [.atomic, .completeFileProtection])
+    }
+
+    /// 镜像停止后立刻删掉 Documents 里的私钥副本；密钥本体在 Keychain，下次镜像会重新导出。
+    func removeMirrorIdentityFiles() {
+        guard let documents = FileManager.default.urls(for: .documentDirectory,
+                                                       in: .userDomainMask).first else { return }
+        let directory = documents.appendingPathComponent(".android", isDirectory: true)
+        for name in ["adbkey", "adbkey.pub"] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+        if let items = try? FileManager.default.contentsOfDirectory(atPath: directory.path), items.isEmpty {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     /// 清除本机 ADB 身份、镜像通道密钥和配对历史。

@@ -185,7 +185,8 @@ extension AdbModel {
         case .image:
             // 不要 Data(contentsOf:) + UIImage(data:)：下载回来的大图（几 MB 到几十 MB）
             // 会被整份读进内存再解码，本机文件页一滑就堆出内存峰值
-            guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+            // 只解出最长边 4096 的位图，不在主线程把原图整份解出来
+            guard let image = ImageDownsample.image(url: url, maxPixel: 4096) else { return nil }
             return FilePreviewTarget(entry: entry, kind: .image, image: image,
                                      localURL: nil, deletesOnClose: false)
         case .video:

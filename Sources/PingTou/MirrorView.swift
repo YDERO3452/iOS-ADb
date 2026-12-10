@@ -192,6 +192,7 @@ final class MirrorSession: ObservableObject {
         restoreDeviceAudio()
         retryTask?.cancel()
         raiseTask?.cancel()
+        adb?.removeMirrorIdentityFiles()
         raiseTask = nil
         retryTask = nil
         client.disconnect()

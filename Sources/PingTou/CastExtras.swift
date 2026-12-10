@@ -153,7 +153,11 @@ extension CastModel {
         defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
 
         do {
-            let data = try Data(contentsOf: localURL)
+            // 字幕文件也可能几十 MB，读盘挪到后台
+            let sourceURL = localURL
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: sourceURL)
+            }.value
             let srtURL = try writeTempFile(data: data, extension: "srt")
             let path = server.publish(fileURL: srtURL, mime: "text/srt")
             let port = try await server.start()

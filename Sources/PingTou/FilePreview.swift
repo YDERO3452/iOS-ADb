@@ -1,5 +1,6 @@
 import ADBKit
 import SwiftUI
+import ImageIO
 import UIKit
 import AVKit
 import QuickLook
@@ -135,14 +136,17 @@ extension AdbModel {
     /// 图片走内存通道；失败再退回流式写盘，避免超大 JPEG 解码前的 Data 膨胀
     private func loadPreviewImage(entry: FileEntry, client: ADBClient) async -> UIImage? {
         if entry.size > 0, entry.size <= 12_000_000,
-           let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: Int(entry.size) + 1024),
-           let image = UIImage(data: data) {
-            return image
+           let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: Int(entry.size) + 1024) {
+            // 解码放后台，并按最长边 4096 下采样；几十 MB 的图不再把内存翻倍
+            return await Task.detached(priority: .userInitiated) {
+                ImageDownsample.image(data: data, maxPixel: 4096)
+            }.value
         }
         guard let url = await downloadToTemp(entry: entry, client: client) else { return nil }
         defer { try? FileManager.default.removeItem(at: url) }
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
+        return await Task.detached(priority: .userInitiated) {
+            ImageDownsample.image(url: url, maxPixel: 4096)
+        }.value
     }
 
     private func downloadToTemp(entry: FileEntry, client: ADBClient) async -> URL? {
@@ -501,7 +505,15 @@ struct FilePreviewScreen: View {
         Task {
             do {
                 // 本地图片之前也走 saveVideo，写进相册直接失败；按类型分开
-                if target.kind == .image, let image = UIImage(contentsOfFile: url.path) {
+                if target.kind == .image {
+                    let path = url.path
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        UIImage(contentsOfFile: path)
+                    }.value
+                    guard let image = decoded else {
+                        throw NSError(domain: "Album", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "读不出这张图"])
+                    }
                     try await PhotoSaver.saveImage(image)
                 } else {
                     try await PhotoSaver.saveVideo(url)
@@ -637,4 +649,31 @@ struct QuickLookView: UIViewControllerRepresentable {
 private func extText(_ name: String) -> String {
     let ext = (name as NSString).pathExtension.uppercased()
     return ext.isEmpty ? "文件" : ext
+}
+
+
+/// ImageIO 直接下采样：不解全图，峰值内存只跟目标尺寸有关
+enum ImageDownsample {
+    static func image(data: Data, maxPixel: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(source, maxPixel: maxPixel)
+    }
+
+    static func image(url: URL, maxPixel: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return thumbnail(source, maxPixel: maxPixel)
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxPixel: CGFloat) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
+    }
 }

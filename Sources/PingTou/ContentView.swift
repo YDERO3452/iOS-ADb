@@ -21,6 +21,8 @@ struct ContentView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showTargets = false
     @State private var showSources = false
+    /// 迷你播放条封面：缓存成缩略图，避免每次 body 重算都在主线程解原图
+    @State private var miniThumbnail: UIImage?
 
     var body: some View {
         NavigationStack {
@@ -111,6 +113,7 @@ struct ContentView: View {
             guard !items.isEmpty else { return }
             Task { await handlePicker(items); pickerItems = [] }
         }
+        .task(id: model.nowPlaying?.id) { await refreshMiniThumbnail() }
         // 切到 ADB 页时不要停掉投屏服务
 
     }
@@ -393,9 +396,17 @@ struct ContentView: View {
         return "投到 \(device.name)"
     }
 
-    private var miniThumbnail: UIImage? {
-        guard let item = model.nowPlaying, item.kind == .photo else { return nil }
-        return UIImage(contentsOfFile: item.fileURL.path)
+    private func refreshMiniThumbnail() async {
+        guard let item = model.nowPlaying, item.kind == .photo else {
+            miniThumbnail = nil
+            return
+        }
+        let url = item.fileURL
+        let image = await Task.detached(priority: .userInitiated) {
+            ImageDownsample.image(url: url, maxPixel: 320)
+        }.value
+        guard model.nowPlaying?.id == item.id else { return }
+        miniThumbnail = image
     }
 
     // MARK: - 底部操作

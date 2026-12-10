@@ -71,6 +71,8 @@ final class AdbModel: ObservableObject {
 
     init() {
         shellHistory = UserDefaults.standard.stringArray(forKey: "adb.shellHistory") ?? []
+        // 上次若在投屏中被杀进程，Documents 里可能留了导出的私钥副本，启动先清掉
+        removeMirrorIdentityFiles()
     }
 
     func clearPendingPicker() { pendingPicker = nil }
@@ -656,7 +658,11 @@ final class AdbModel: ObservableObject {
         let ext = url.pathExtension.lowercased()
         do {
             if ["jpg", "jpeg", "png", "heic", "webp", "gif"].contains(ext) {
-                guard let image = UIImage(contentsOfFile: url.path) else {
+                let path = url.path
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    UIImage(contentsOfFile: path)
+                }.value
+                guard let image = decoded else {
                     throw NSError(domain: "Album", code: 1,
                                   userInfo: [NSLocalizedDescriptionKey: "读不出这张图"])
                 }

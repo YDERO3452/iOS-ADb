@@ -32,6 +32,8 @@ struct TerminalView: View {
                 tool("键盘") { session.focus() }
                 if session.isConnected {
                     tool("断开") { session.disconnect() }
+                } else if adb.connectedHost != nil {
+                    tool("重连") { connectIfPossible() }
                 }
             }
             .padding(.horizontal, 14)
@@ -95,7 +97,13 @@ struct TerminalView: View {
         }
         .background(bg)
         .onAppear { connectIfPossible() }
-        .onChange(of: adb.connectedHost) { _, _ in connectIfPossible() }
+        .onChange(of: adb.connectedHost) { _, host in
+            if host == nil {
+                session.disconnect()
+            } else {
+                connectIfPossible()
+            }
+        }
         .onDisappear { session.disconnect() }
     }
 

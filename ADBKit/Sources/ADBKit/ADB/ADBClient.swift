@@ -509,6 +509,7 @@ extension ADBClient {
             )
 
             var completedUnits: Int64 = 0
+            var lastProgressAt = Date.distantPast
             while let chunk = try nextChunk(), !chunk.isEmpty {
                 try Task.checkCancellation()
                 guard chunk.count <= Self.syncChunkSize else {
@@ -519,10 +520,13 @@ extension ADBClient {
                     over: stream
                 )
                 completedUnits += Int64(chunk.count)
-                await progress(TransferProgress(
-                    completedUnits: completedUnits,
-                    totalUnits: totalUnits
-                ))
+                if Date().timeIntervalSince(lastProgressAt) >= 0.1 {
+                    lastProgressAt = Date()
+                    await progress(TransferProgress(
+                        completedUnits: completedUnits,
+                        totalUnits: totalUnits
+                    ))
+                }
             }
 
             let modificationTime = UInt32(clamping: Int(Date().timeIntervalSince1970))
@@ -573,35 +577,65 @@ extension ADBClient {
         let stream = try await openStream(destination: "exec:pm install \(flags) -S \(apk.count)")
         do {
             try await sendServiceBytes(apk, over: stream)
-
-            var output = Data()
-            // 装包可能停在设备端的「是否安装」确认弹窗上，期间没有输出。
-            // 单次读 30 秒超时不能直接判失败：遇到超时继续等，最长等 10 分钟。
-            let deadline = Date().addingTimeInterval(600)
-            while true {
-                try Task.checkCancellation()
-                let received: (message: ADBMessage, needsAcknowledgement: Bool)
-                do {
-                    received = try await stream.readServiceMessage()
-                } catch ADBError.timeout {
-                    if Date() < deadline { continue }
-                    try? await stream.close()
-                    throw ADBError.timeout
-                }
-                switch received.message.commandType {
-                case .write:
-                    output.append(received.message.data)
-                    if received.needsAcknowledgement { try await stream.sendReady() }
-                case .close:
-                    await stream.acknowledgeRemoteClose()
-                    return String(decoding: output, as: UTF8.self)
-                default:
-                    continue
-                }
-            }
+            return try await readInstallOutput(stream)
         } catch {
             try? await stream.close()
             throw error
+        }
+    }
+
+    /// 从磁盘分片读，不把整个 APK 读进内存；200MB 的包也不会占主线程或堆。
+    public func installApkStreaming(apkURL: URL, flags: String = "-r") async throws -> String {
+        let attrs = try FileManager.default.attributesOfItem(atPath: apkURL.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            throw ADBError.fileTransferFailed("APK 是空文件")
+        }
+        let stream = try await openStream(destination: "exec:pm install \(flags) -S \(size)")
+        do {
+            let handle = try FileHandle(forReadingFrom: apkURL)
+            defer { try? handle.close() }
+            var remaining = size
+            while remaining > 0 {
+                try Task.checkCancellation()
+                let want = Int(min(remaining, 1_048_576))
+                let chunk = try handle.read(upToCount: want) ?? Data()
+                guard !chunk.isEmpty else { break }
+                try await sendServiceBytes(chunk, over: stream)
+                remaining -= Int64(chunk.count)
+            }
+            return try await readInstallOutput(stream)
+        } catch {
+            try? await stream.close()
+            throw error
+        }
+    }
+
+    private func readInstallOutput(_ stream: ADBStream) async throws -> String {
+        var output = Data()
+        // 装包可能停在设备端的「是否安装」确认弹窗上，期间没有输出。
+        // 单次读 30 秒超时不能直接判失败：遇到超时继续等，最长等 10 分钟。
+        let deadline = Date().addingTimeInterval(600)
+        while true {
+            try Task.checkCancellation()
+            let received: (message: ADBMessage, needsAcknowledgement: Bool)
+            do {
+                received = try await stream.readServiceMessage()
+            } catch ADBError.timeout {
+                if Date() < deadline { continue }
+                try? await stream.close()
+                throw ADBError.timeout
+            }
+            switch received.message.commandType {
+            case .write:
+                output.append(received.message.data)
+                if received.needsAcknowledgement { try await stream.sendReady() }
+            case .close:
+                await stream.acknowledgeRemoteClose()
+                return String(decoding: output, as: UTF8.self)
+            default:
+                continue
+            }
         }
     }
 
@@ -625,10 +659,14 @@ extension ADBClient {
         let handle = try FileHandle(forWritingTo: temporaryURL)
         do {
             var completedUnits: Int64 = 0
+            var lastProgressAt = Date.distantPast
             try await pullContent(from: remotePath) { chunk in
                 try handle.write(contentsOf: chunk)
                 completedUnits += Int64(chunk.count)
-                await progress(TransferProgress(completedUnits: completedUnits, totalUnits: nil))
+                if Date().timeIntervalSince(lastProgressAt) >= 0.1 {
+                    lastProgressAt = Date()
+                    await progress(TransferProgress(completedUnits: completedUnits, totalUnits: nil))
+                }
             }
             try handle.close()
             if FileManager.default.fileExists(atPath: localURL.path) {
