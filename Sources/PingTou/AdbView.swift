@@ -1,5 +1,6 @@
 import ADBKit
 import Foundation
+import Network
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -183,6 +184,10 @@ final class AdbModel: ObservableObject {
     var client: ADBClient?
     private var discovery: ADBDeviceDiscovery?
     private var discoveryTask: Task<Void, Never>?
+    /// 监听 Wi-Fi 切换：旧网段的 mDNS 结果和 5555 扫描结果必须清掉
+    private var pathMonitor: NWPathMonitor?
+    private let pathQueue = DispatchQueue(label: "pingtou.adb.network")
+    private var lastNetworkKey: String?
     var portScanTask: Task<Void, Never>?
     var lastPortScanAt: Date?
     private var logcatStream: ADBStream?
@@ -191,6 +196,7 @@ final class AdbModel: ObservableObject {
     // MARK: - 设备发现（mDNS）
 
     func startDiscovery() {
+        startNetworkWatch()
         stopDiscovery()
         let browser = ADBDeviceDiscovery()
         discovery = browser
@@ -241,6 +247,45 @@ final class AdbModel: ObservableObject {
             guard let self, !Task.isCancelled, self.connectedHost == nil else { return }
             self.startDiscovery()
         }
+    }
+
+    /// 换 Wi-Fi / 换网段时清空旧设备；CastModel 有自己的监听，ADB 侧也需要一份
+    private func startNetworkWatch() {
+        guard pathMonitor == nil else { return }
+        lastNetworkKey = Self.networkKey()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            let key = Self.networkKey()
+            Task { @MainActor in self?.applyNetworkKey(key) }
+        }
+        monitor.start(queue: pathQueue)
+        pathMonitor = monitor
+    }
+
+    nonisolated private static func networkKey() -> String? {
+        guard let iface = NetworkInfo.wifi() else { return nil }
+        let parts = iface.ip.split(separator: ".")
+        guard parts.count == 4 else { return iface.name }
+        return iface.name + "/" + parts[0...2].joined(separator: ".")
+    }
+
+    private func applyNetworkKey(_ key: String?) {
+        guard key != lastNetworkKey else { return }
+        lastNetworkKey = key
+        handleNetworkChange()
+    }
+
+    private func handleNetworkChange() {
+        append("网络已切换，清空旧设备与扫描结果")
+        stopDiscovery()
+        discovered.removeAll()
+        stopPortScan()
+        probedHosts.removeAll()
+        portScanDone = false
+        lastPortScanAt = nil
+        // 重新开始发现与 5555 扫描；历史设备不再混进当前设备列表
+        startDiscovery()
+        startPortScan(force: true)
     }
 
     func stopDiscovery() {
@@ -1809,10 +1854,8 @@ struct AdbView: View {
             knownHosts.insert(host)
         }
 
-        if let last = adb.history.first, !knownHosts.contains(last.host) {
-            rows.append(Row(id: "history-\(last.id)", name: last.name, host: last.host,
-                            port: last.port, source: "上次连接"))
-        }
+        // 历史设备只留在「历史设备」面板里，不再混进当前设备列表：
+        // 换 Wi-Fi 后旧网段的记录会被当成在线设备显示，用户根本分不清。
         return rows
     }
 

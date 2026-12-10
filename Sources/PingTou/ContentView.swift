@@ -181,7 +181,8 @@ struct ContentView: View {
         for host in adb.probedHosts {
             upsert(host, 5555, host == "127.0.0.1" ? "本机回环" : "")
         }
-        for record in adb.history { upsert(record.host, record.port, record.name) }
+        // 历史设备不并进投屏设备列表：只显示当前网段真正发现/连接的设备，
+        // 否则换 Wi-Fi 后旧 IP 会一直挂在列表里，还带着「离线」标签。
         if let host = adb.connectedHost {
             upsert(host, adb.connectedPort, "")
             map[host]?.adbConnected = true
