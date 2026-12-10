@@ -1094,7 +1094,16 @@ extension AdbModel {
         installTask?.cancel()
         installTask = nil
         installName = nil
-        try ADBCrypto.deleteStoredIdentity()
+
+        // 清理要尽量做完：任何一步失败都不该阻断后续步骤。原来第一步
+        // `try ADBCrypto.deleteStoredIdentity()` 抛错就直接 return，Keychain 身份没了、
+        // 磁盘私钥和历史却留下，状态不一致。改为逐步收集错误，最后统一上报。
+        var failures: [String] = []
+        do {
+            try ADBCrypto.deleteStoredIdentity()
+        } catch {
+            failures.append("ADB 身份(\(error.localizedDescription))")
+        }
 
         history.removeAll()
         autoConnectTried = false
@@ -1110,10 +1119,19 @@ extension AdbModel {
         if let directory = documents?.appendingPathComponent(".android", isDirectory: true) {
             for name in ["adbkey", "adbkey.pub"] {
                 let url = directory.appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: url.path) {
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                do {
                     try FileManager.default.removeItem(at: url)
+                } catch {
+                    failures.append("\(name)(\(error.localizedDescription))")
                 }
             }
+        }
+
+        guard failures.isEmpty else {
+            let detail = failures.joined(separator: "；")
+            append("清除完成，但有 \(failures.count) 项没删干净：\(detail)")
+            throw ADBError.cryptoError("部分配对数据未清除：\(detail)")
         }
         append("已清除本机配对密钥、证书和历史")
     }

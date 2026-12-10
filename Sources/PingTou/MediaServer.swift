@@ -21,7 +21,6 @@ final class MediaHTTPServer: @unchecked Sendable {
 
     private struct Locked {
         var files: [String: (url: URL, mime: String)] = [:]
-        var counter = 0
         var port: UInt16 = 0
         var server: HTTPServer?
         var runTask: Task<Void, Never>?
@@ -109,8 +108,9 @@ final class MediaHTTPServer: @unchecked Sendable {
     func publish(fileURL: URL, mime: String) -> String {
         withState { state in
             state.files = state.files.filter { FileManager.default.fileExists(atPath: $0.value.url.path) }
-            state.counter += 1
-            let path = "/m/\(state.counter)"
+            // 路径用随机 UUID，不用自增序号：/m/1、/m/2 这种可预测地址会被同网段
+            // 任何人遍历，把用户正在投屏的照片/视频直接拉走
+            let path = "/m/\(UUID().uuidString)"
             state.files[path] = (fileURL, mime)
             return path
         }

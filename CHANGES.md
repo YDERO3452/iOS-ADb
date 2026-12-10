@@ -1,5 +1,10 @@
 # 本次改动清单
 
+> **时效说明**：本文记录的是 `5.0.96` 那次「把 ADBCore 拆成独立 target」的改动，仅作历史记录保留。
+> 此后协议层已进一步抽成**独立 SwiftPM 包 `ADBKit/`**（不再是 `Sources/PingTou/ADBCore`，也不再靠
+> `exclude: ["ADBCore"]` 排除同目录）；CI 也改为只跑 `cd ADBKit && swift test`、不出 IPA。
+> 目录结构、构建与测试命令以 [`README.md`](README.md) 为准。
+
 改动基于仓库 `main` 分支（`MARKETING_VERSION = 5.0.96`，与 `AdbToolkit-5.0.96-source.zip` 同源）。
 共 8 个文件被修改、5 个文件新增。
 
