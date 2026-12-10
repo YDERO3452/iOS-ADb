@@ -1201,6 +1201,8 @@ extension AdbModel {
             return
         }
         stopPortScan()
+        portScanGeneration += 1
+        let generation = portScanGeneration
         guard let iface = NetworkInfo.wifi() else {
             append("扫描跳过：没有拿到局域网地址")
             return
@@ -1252,7 +1254,9 @@ extension AdbModel {
                 guard !Task.isCancelled else { return }
                 // 同一台设备上的模拟器/虚拟机（如 Andarium）会把 adbd 转发到本机回环，
                 // 网段扫描扫不到自己，这里单独补一次
+                guard self.portScanGeneration == generation else { return }
                 if await PortProbe.canConnect(host: "127.0.0.1", port: port, timeout: 0.4) {
+                    guard self.portScanGeneration == generation else { return }
                     self.probedHosts.append("127.0.0.1")
                 }
                 while inFlight < limit, let host = iterator.next() {
@@ -1266,6 +1270,10 @@ extension AdbModel {
                         group.cancelAll()
                         break
                     }
+                    guard self.portScanGeneration == generation else {
+                        group.cancelAll()
+                        return
+                    }
                     if open { self.probedHosts.append(host) }
                     if let next = iterator.next() {
                         group.addTask { (next, await PortProbe.canConnect(host: next, port: port, timeout: 1.2)) }
@@ -1274,6 +1282,7 @@ extension AdbModel {
                     }
                 }
             }
+            guard self.portScanGeneration == generation else { return }
             if !Task.isCancelled {
                 if self.probedHosts.isEmpty {
                     self.append("扫描完成：没发现开着 5555 的设备")
@@ -1288,6 +1297,7 @@ extension AdbModel {
     }
 
     func stopPortScan() {
+        portScanGeneration += 1
         portScanTask?.cancel()
         portScanTask = nil
         portScanDone = true

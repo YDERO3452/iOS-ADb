@@ -189,6 +189,8 @@ final class AdbModel: ObservableObject {
     private let pathQueue = DispatchQueue(label: "pingtou.adb.network")
     private var lastNetworkKey: String?
     var portScanTask: Task<Void, Never>?
+    /// 扫描代号：取消后旧任务收尾时不能把新任务的指针/结果一起清掉
+    var portScanGeneration = 0
     var lastPortScanAt: Date?
     private var logcatStream: ADBStream?
     private var logcatTask: Task<Void, Never>?
@@ -270,9 +272,19 @@ final class AdbModel: ObservableObject {
     }
 
     private func applyNetworkKey(_ key: String?) {
-        guard key != lastNetworkKey else { return }
+        // 首次拿到 key 只做记录，不能当成"切换"去清空设备列表
+        guard let previous = lastNetworkKey else {
+            lastNetworkKey = key
+            return
+        }
+        guard key != previous else { return }
         lastNetworkKey = key
         handleNetworkChange()
+    }
+
+    /// 回前台时补一次网络校对：后台期间换了 Wi-Fi，NWPathMonitor 的回调可能晚到
+    func refreshNetworkState() {
+        applyNetworkKey(Self.networkKey())
     }
 
     private func handleNetworkChange() {

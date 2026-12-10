@@ -104,6 +104,7 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             model.refreshForeground()
+            adb.refreshNetworkState()
         }
         .photosPicker(isPresented: $showPicker,
                       selection: $pickerItems,
