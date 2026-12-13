@@ -12,6 +12,7 @@ struct CastingView: View {
     @State private var showQueue = false
     @State private var showPicker = false
     @State private var showSleepMenu = false
+    @State private var confirmStopOthers = false
     @State private var pickedItems: [PhotosPickerItem] = []
     @State private var showSubtitle = false
     @State private var artwork: UIImage?
@@ -77,6 +78,17 @@ struct CastingView: View {
                 MDDialogAction(title: "15 分钟") { Task { await model.setSleepTimer(minutes: 15) } },
                 MDDialogAction(title: "30 分钟") { Task { await model.setSleepTimer(minutes: 30) } },
                 MDDialogAction(title: "60 分钟") { Task { await model.setSleepTimer(minutes: 60) } }
+            ]
+        )
+.md3Dialog(
+            title: "停止其他设备上的投屏？",
+            message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只在你自己的网络、且确认没人在用时再操作。",
+            isPresented: $confirmStopOthers,
+            actions: [
+                MDDialogAction(title: "取消") { confirmStopOthers = false },
+                MDDialogAction(title: "停止其他设备", destructive: true) {
+                    Task { _ = await model.stopOtherDevices() }
+                }
             ]
         )
         .sheet(isPresented: $showQueue) { QueueSheet(model: model) }
@@ -509,7 +521,7 @@ struct CastingView: View {
                 .buttonStyle(PressScaleStyle())
 
                 Button {
-                    Task { _ = await model.stopOtherDevices() }
+                    confirmStopOthers = true
                 } label: {
                     Text("停止其他设备")
                         .font(MDType.body)
