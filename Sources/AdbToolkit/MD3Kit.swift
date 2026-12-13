@@ -763,7 +763,7 @@ struct MDDialogCard: View {
         .background(
             RoundedRectangle(cornerRadius: MDShape.extraLarge, style: .continuous)
                 .fill(Color.md3ContainerHigh)
-                .md3Elevation(.level3)
+                .md3Elevation(MDElevation.level3)
         )
         .padding(.horizontal, 32)
     }
@@ -807,7 +807,7 @@ struct MDMenuCard: View {
         .background(
             RoundedRectangle(cornerRadius: MDShape.extraLarge, style: .continuous)
                 .fill(Color.md3ContainerLow)
-                .md3Elevation(.level1)
+                .md3Elevation(MDElevation.level1)
         )
         .padding(.horizontal, 12)
     }
