@@ -5,6 +5,7 @@ Project: Adb Toolkit, an xtool SwiftPM iOS app (no .xcodeproj). Build IPA via Gi
 ## Conventions
 - App 级 Info.plist 键统一放仓库根 `Info.plist`，由 `xtool.yml` 的 `infoPath` 合并；CI 直接 `xtool build`，不跑 `pack.py`。新增 mDNS 服务类型必须同步 `NSBonjourServices`，否则 browse 返回 -65555 NoAuth。
 - `pack.py` 只负责自增 build 号与图标兜底，不再维护第二份 Info.plist 键。
+- 日志/诊断这类可能很长的文本不要对整段 `Text` 开 `.textSelection(.enabled)`（sheet 会卡死）；正文截断显示，完整内容走复制或 `ShareLink`。
 
 ## Hard rules
 - Never modify `Vendor/` (prebuilt scrcpy-mobile/FFmpeg/SDL3 libs) or license files.

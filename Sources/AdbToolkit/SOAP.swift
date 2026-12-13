@@ -149,68 +149,153 @@ enum SOAP {
         let error: String?
 
         var isOK: Bool { (200..<300).contains(status) }
+
+        /// 单行、截断的 body。诊断里要能看出 200 到底回了什么，
+        /// 又不至于让几十条应答把记录撑成几 MB。
+        func snippet(limit: Int = 180) -> String {
+            guard let body, !body.isEmpty else { return "（空 body）" }
+            let flat = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
+        }
     }
 
     struct TransportInstance: Sendable {
         let id: Int
         let state: String
         let uri: String
+        /// GetPositionInfo 的 RelTime。状态可能谎报 STOPPED，位置还在走就是更硬的证据
+        let position: Double?
+        /// HTTP 200 但 CurrentTransportState 缺失或为空：不能当停止处理
+        let stateUnparsed: Bool
 
         var isPlaying: Bool { state == "PLAYING" }
         var isPaused: Bool { state == "PAUSED_PLAYBACK" || state == "PAUSED" }
+        var isTransitioning: Bool { state == "TRANSITIONING" }
         var isLoaded: Bool { !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-        /// 有加载中的 URI 且处于播放/暂停：说明这个实例占着 DLNA 通道。
+        /// 有加载中的 URI 且处于播放/暂停/切换：说明这个实例占着 DLNA 通道。
         /// PAUSED 也算，清掉 URI 才不会一按播放又接着放。
         var isActive: Bool {
-            (isPlaying || isPaused) && isLoaded
+            // TRANSITIONING 可能还没把 URI 报出来，但它正在建连接，按占用处理
+            if isTransitioning { return true }
+            return (isPlaying || isPaused) && isLoaded
         }
 
-        /// 停完回读时用：PLAYING 就算还占着（即使 URI 没报出来），
+        /// 停完回读时用：PLAYING/TRANSITIONING 就算还占着（即使 URI 没报出来），
         /// PAUSED 只有 URI 还挂着才会自动续播。
         var holdsPlayback: Bool {
-            isPlaying || isActive
+            isPlaying || isTransitioning || isActive
         }
+    }
+
+    struct Exchange: Sendable {
+        let instanceID: Int
+        let action: String
+        let response: Response
     }
 
     struct EndpointProbe: Sendable {
         let endpoint: AVTransportEndpoint
-        var sawResponse = false
         var instances: [TransportInstance] = []
+        /// 原始应答。服务版本不对、固件回 500、XML 解析失败时，诊断只认这个。
+        var exchanges: [Exchange] = []
 
+        /// 至少有一个实例拿到了 2xx 的 GetTransportInfo；全 500 才退回库控制
+        var sawResponse: Bool { !instances.isEmpty }
         var active: [TransportInstance] { instances.filter(\.isActive) }
+        var stateUnparsed: Bool { instances.contains { $0.stateUnparsed } }
+    }
+
+    struct PositionSample: Sendable {
+        let response: Response
+        let seconds: Double?
     }
 
     static func probe(endpoint: AVTransportEndpoint) async -> EndpointProbe {
-        await withTaskGroup(of: TransportInstance?.self) { group in
+        await withTaskGroup(of: InstanceProbe.self) { group in
             for id in 0...3 {
-                group.addTask {
-                    let info = await perform("GetTransportInfo", instanceID: id, endpoint: endpoint)
-                    guard info.isOK, let body = info.body,
-                          let raw = xmlValue("CurrentTransportState", in: body) else { return nil }
-                    let state = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    // 只有正在播/暂停/切换中的实例才值得再查 URI；停着的查了也不会去动它
-                    var uri = ""
-                    if state == "PLAYING" || state == "PAUSED" || state == "PAUSED_PLAYBACK"
-                        || state == "TRANSITIONING" {
-                        let media = await perform("GetMediaInfo", instanceID: id, endpoint: endpoint)
-                        if media.isOK, let mediaBody = media.body {
-                            uri = xmlValue("CurrentURI", in: mediaBody)
-                                ?? xmlValue("AVTransportURI", in: mediaBody) ?? ""
-                        }
-                    }
-                    return TransportInstance(id: id, state: state, uri: uri)
-                }
+                group.addTask { await probeInstance(id, endpoint: endpoint) }
             }
             var probe = EndpointProbe(endpoint: endpoint)
-            for await instance in group {
-                guard let instance else { continue }
-                probe.sawResponse = true
-                probe.instances.append(instance)
+            for await result in group {
+                probe.instances.append(contentsOf: result.instances)
+                probe.exchanges.append(contentsOf: result.exchanges)
             }
             probe.instances.sort { $0.id < $1.id }
+            let actionOrder = ["GetTransportInfo": 0, "GetMediaInfo": 1, "GetPositionInfo": 2]
+            probe.exchanges.sort {
+                if $0.instanceID != $1.instanceID { return $0.instanceID < $1.instanceID }
+                return (actionOrder[$0.action] ?? 9) < (actionOrder[$1.action] ?? 9)
+            }
             return probe
         }
+    }
+
+    private struct InstanceProbe: Sendable {
+        var instances: [TransportInstance] = []
+        var exchanges: [Exchange] = []
+    }
+
+    private static func probeInstance(_ id: Int, endpoint: AVTransportEndpoint) async -> InstanceProbe {
+        var result = InstanceProbe()
+        let info = await perform("GetTransportInfo", instanceID: id, endpoint: endpoint)
+        result.exchanges.append(Exchange(instanceID: id, action: "GetTransportInfo", response: info))
+        guard info.isOK else { return result }
+
+        let body = info.body ?? ""
+        let raw = (xmlValue("CurrentTransportState", in: body) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        // 非 0 实例上的 Fault 只是「没这个实例」，不是状态解析失败；
+        // 0 号实例出同样的问题就必须当成解析失败，不能当成停止。
+        let fault = body.contains("Fault") || body.contains("UPnPError")
+        if fault && id > 0 { return result }
+
+        // 不管状态说什么都把媒体信息和位置拿回来：状态可能谎报 STOPPED，
+        // URI 和位置才是它到底在不在播的证据
+        let media = await perform("GetMediaInfo", instanceID: id, endpoint: endpoint)
+        result.exchanges.append(Exchange(instanceID: id, action: "GetMediaInfo", response: media))
+        let mediaURI = firstValue(["CurrentURI", "AVTransportURI"], in: media.body)
+        let positionInfo = await perform("GetPositionInfo", instanceID: id, endpoint: endpoint)
+        result.exchanges.append(Exchange(instanceID: id, action: "GetPositionInfo", response: positionInfo))
+        let position = seconds(fromTimecode: firstValue(["RelTime"], in: positionInfo.body))
+
+        // 200 也可能是空壳（非 0 实例常见）。只有拿到状态、Fault、0 号实例，
+        // 或者媒体/位置有内容时才算一个实例；否则不参与判断，但原始应答仍留在日志里。
+        let relevant = !raw.isEmpty || fault || id == 0
+            || body.contains("GetTransportInfoResponse")
+            || body.contains("CurrentTransportState")
+            || !mediaURI.isEmpty || (position ?? 0) > 0
+        guard relevant else { return result }
+
+        result.instances.append(TransportInstance(
+            id: id,
+            state: raw,
+            uri: mediaURI,
+            position: position,
+            stateUnparsed: raw.isEmpty
+        ))
+        return result
+    }
+
+    static func positionSample(endpoint: AVTransportEndpoint, instanceID: Int) async -> PositionSample {
+        let response = await perform("GetPositionInfo", instanceID: instanceID, endpoint: endpoint)
+        let relTime = response.isOK ? firstValue(["RelTime"], in: response.body) : ""
+        return PositionSample(response: response, seconds: seconds(fromTimecode: relTime))
+    }
+
+    private static func firstValue(_ tags: [String], in xml: String?) -> String {
+        guard let xml else { return "" }
+        return tags.compactMap { xmlValue($0, in: xml) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+    }
+
+    /// "00:12:34" / "0:00:05.500" → 秒；NOT_IMPLEMENTED 之类返回 nil
+    static func seconds(fromTimecode value: String) -> Double? {
+        let parts = value.split(separator: ":").compactMap { Double($0) }
+        guard parts.count == 3 else { return nil }
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
     }
 
     static func stop(endpoint: AVTransportEndpoint, instanceID: Int) async -> Response {

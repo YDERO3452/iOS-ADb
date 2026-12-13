@@ -714,6 +714,15 @@ struct DiagnosticsSheet: View {
                     .foregroundStyle(Color.md3OnSurface)
                 Spacer()
                 if !stopLog.isEmpty {
+                    ShareLink(item: stopLog) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 24, weight: .regular))
+                            .foregroundStyle(Color.md3Primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary, shape: Circle()))
+                    .accessibilityLabel("分享完整记录")
                     MDTextAction(copied ? "已复制" : "复制", tint: Color.md3Primary) {
                         UIPasteboard.general.string = stopLog
                         copied = true
@@ -728,11 +737,10 @@ struct DiagnosticsSheet: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
                     if !stopLog.isEmpty {
-                        MDSection("停止其他设备的记录", footer: "点右上角「复制」把整段记录发给开发者；对照每台设备的描述地址、控制地址、实例状态与 Stop 响应，能看出是没扫到、控制地址取错，还是 Stop 被电视拒绝。") {
-                            Text(stopLog)
+                        MDSection("停止其他设备的记录", footer: "点右上角「复制」或「分享」拿完整记录；正文只显示首尾，设备多或应答很长时不会卡住界面。对照描述地址、控制地址、实例状态、GetTransportInfo/GetMediaInfo 的 HTTP 状态与 body 片段，以及位置复查，能看出是没扫到、控制地址取错、状态解析失败，还是 Stop 被电视拒绝。") {
+                            Text(visibleStopLog)
                                 .font(MDType.mono)
                                 .foregroundStyle(Color.md3OnSurface)
-                                .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(14)
                         }
@@ -803,6 +811,18 @@ struct DiagnosticsSheet: View {
         }
         .background(AppBackground())
         .presentationDetents([.medium, .large])
+    }
+
+    /// 诊断日志可能有几十 KB，整段塞进 Text 会拖慢布局；复制/分享仍是全文
+    private var visibleStopLog: String {
+        let limit = 4_000
+        let total = stopLog.count
+        guard total > limit else { return stopLog }
+        let headCount = limit * 2 / 3
+        let tailCount = limit - headCount
+        return String(stopLog.prefix(headCount))
+            + "\n\n…（已省略中间 \(total - limit) 字，复制或分享的是完整记录）…\n\n"
+            + String(stopLog.suffix(tailCount))
     }
 
     private func row(_ title: String, _ value: String) -> some View {

@@ -36,3 +36,13 @@
 - 描述里可有 embedded deviceList，每个子设备有自己的 serviceList；只看根设备会漏。
 - 同 IP 可有多个渲染器（电视系统 DLNA + 乐播等软件渲染器），去重不能只按 IP，要按 UDN/controlURL。
 - 乐播同时支持 AirPlay/DLNA/乐联私有协议；DLNA 通道能停，乐联通道停不了，需界面区分。
+
+## 实测：LG smartshare 报 STOPPED（2026-12-14）
+- 对方用 go2tv（标准 DLNA 投屏）往电视推送，我们探测 3 台 LG smartshare，GetTransportInfo
+  的 0..3 实例全报 STOPPED，旧逻辑据此判成「不在 DLNA 通道」，实际内容在播。
+- 现在的判断：TRANSITIONING 也算占用；所有实例额外回读 GetMediaInfo / GetPositionInfo，
+  隔约 800ms 再采一次 RelTime，前进超过 0.3 秒就按播放中处理。停完复查同样做位置交叉验证，
+  状态说 STOPPED 但位置还在走照样算没停住。
+- 诊断日志逐实例记录 GetTransportInfo / GetMediaInfo / GetPositionInfo 的 HTTP 状态与 body 片段；
+  HTTP 200 但 CurrentTransportState 缺失/为空（且不是非 0 实例的 Fault）算解析失败，
+  该设备不报「已停止」，只报未确认。

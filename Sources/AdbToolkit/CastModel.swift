@@ -1089,8 +1089,9 @@ final class CastModel: ObservableObject {
         return stopped.count
     }
 
-    /// 停之前先确认对方在 DLNA 通道里：状态是 PLAYING/PAUSED 且挂着自己的 URI。
-    /// 满足才 Stop + 清 URI + 回读；状态不对就直说停不了，不把 200 当成功。
+    /// 停之前先确认对方在 DLNA 通道里：PLAYING/PAUSED/TRANSITIONING 且挂着自己的 URI，
+    /// 或者状态报停止但 RelTime 在前进。满足才 Stop + 清 URI + 回读；
+    /// 状态解析失败不判成功，不把 200 或一句 STOPPED 当结论。
     /// 同一个 CastDevice 上的每个 AVTransport 服务都要问一遍：在播的可能是另一个控制地址。
     private nonisolated static func stopAndVerify(_ device: CastDevice)
         async -> (StopOtherResult, [String]) {
@@ -1103,19 +1104,37 @@ final class CastModel: ObservableObject {
         var anyResponse = false
         var anyUnresponsive = false
         var anyActive = false
+        var anyParseFailure = false
         var stillPlaying = 0
 
         for endpoint in endpoints {
             logs.append("  控制 \(endpoint.controlURL.absoluteString)  [\(endpoint.serviceType)]")
             let before = await SOAP.probe(endpoint: endpoint)
             logs.append("    \(Self.instanceLine(before))")
+            logs.append(contentsOf: Self.rawLines(before))
             guard before.sawResponse else {
-                logs.append("    状态查询无返回")
+                logs.append("    状态查询没有可用实例")
                 anyUnresponsive = true
                 continue
             }
             anyResponse = true
+            if before.stateUnparsed {
+                anyParseFailure = true
+                logs.append("    有实例状态解析失败，不把 STOPPED 当结论")
+            }
+
             var targets = before.active
+            if targets.isEmpty {
+                // 实测 LG smartshare 在别家 App 投屏时会报 STOPPED。隔一会儿再采一次
+                // RelTime，位置往前走说明其实在播；状态说什么不能全信。
+                let cross = await Self.positionCrossCheck(
+                    before, endpoint: endpoint, sleepNanoseconds: 800_000_000)
+                logs.append(contentsOf: cross.logs)
+                if !cross.advancing.isEmpty {
+                    targets = cross.advancing
+                    logs.append("    状态报停止但位置在前进，按播放中处理")
+                }
+            }
             guard !targets.isEmpty else { continue }
             anyActive = true
 
@@ -1123,7 +1142,7 @@ final class CastModel: ObservableObject {
                 var roundAccepted = false
                 var roundRejected = false
                 for instance in targets {
-                    // 只碰已经在播/暂停、且带着 URI 的实例；空闲实例一律不发 Stop
+                    // 只碰已经在播/暂停/切换，或位置证明在播的实例；空闲实例一律不发 Stop
                     let stop = await SOAP.stop(endpoint: endpoint, instanceID: instance.id)
                     if stop.isOK { roundAccepted = true } else { roundRejected = true }
                     logs.append("    Stop(\(instance.id)) \(Self.responseLine(stop))")
@@ -1136,8 +1155,25 @@ final class CastModel: ObservableObject {
 
                 let after = await SOAP.probe(endpoint: endpoint)
                 logs.append("    复查 \(Self.instanceLine(after))")
+                logs.append(contentsOf: Self.rawLines(after))
+                if after.stateUnparsed {
+                    anyParseFailure = true
+                    logs.append("    复查有实例状态解析失败，不把 STOPPED 当结论")
+                }
                 if after.sawResponse {
-                    targets = after.instances.filter(\.holdsPlayback)
+                    var holding = after.instances.filter(\.holdsPlayback)
+                    // 状态已经说停止的实例再采两次位置：还在前进就是没停住
+                    let holdingIDs = Set(holding.map(\.id))
+                    var rest = after
+                    rest.instances = after.instances.filter { !holdingIDs.contains($0.id) }
+                    let cross = await Self.positionCrossCheck(
+                        rest, endpoint: endpoint, sleepNanoseconds: 700_000_000)
+                    logs.append(contentsOf: cross.logs)
+                    for instance in cross.advancing {
+                        holding.append(instance)
+                        logs.append("    实例 \(instance.id) 报 \(Self.stateLabel(instance))，但位置仍在前进")
+                    }
+                    targets = holding
                 } else {
                     // 停完不回状态查询的固件不少；这一轮所有指令都被接受才认成功
                     targets = (roundAccepted && !roundRejected) ? [] : targets
@@ -1154,12 +1190,39 @@ final class CastModel: ObservableObject {
             // 直接 SOAP 可能撞上服务版本/命名空间差异，退回 UPnPCast 再试
             return await stopViaLibrary(device, logs: logs)
         }
+        if anyParseFailure {
+            // 解析失败就没有「已停止」的证据，宁可报没停，不能假成功
+            return (.failed, logs)
+        }
         if !anyActive {
             // 有的控制地址完全不回状态：可能是地址取错或服务版本不对，
             // 不能当成「对方没在 DLNA 上播」安慰用户
             return (anyUnresponsive ? .failed : .notInDLNAChannel, logs)
         }
         return (stillPlaying == 0 ? .stopped : .failed, logs)
+    }
+
+    /// 同一个实例隔一段时间采两次 RelTime。状态可能谎报 STOPPED/解析失败，
+    /// 位置还在前进就按播放中处理；读不到位置时不作结论。
+    private nonisolated static func positionCrossCheck(
+        _ probe: SOAP.EndpointProbe,
+        endpoint: AVTransportEndpoint,
+        sleepNanoseconds: UInt64
+    ) async -> (advancing: [SOAP.TransportInstance], logs: [String]) {
+        let candidates = probe.instances.filter { $0.position != nil }
+        guard !candidates.isEmpty else { return ([], []) }
+        try? await Task.sleep(nanoseconds: sleepNanoseconds)
+        var advancing: [SOAP.TransportInstance] = []
+        var logs: [String] = []
+        for instance in candidates {
+            let sample = await SOAP.positionSample(endpoint: endpoint, instanceID: instance.id)
+            logs.append("    位置复查(\(instance.id)) \(Self.responseLine(sample.response)) "
+                + Self.positionLine(instance.position, sample.seconds))
+            if let from = instance.position, let to = sample.seconds, to > from + 0.3 {
+                advancing.append(instance)
+            }
+        }
+        return (advancing, logs)
     }
 
     /// 直接 SOAP 读不到状态时的兜底：用 UPnPCast 的 InstanceID=0 封装。
@@ -1202,14 +1265,44 @@ final class CastModel: ObservableObject {
     }
 
     private nonisolated static func instanceLine(_ probe: SOAP.EndpointProbe) -> String {
-        guard probe.sawResponse else { return "实例：无返回" }
-        guard !probe.instances.isEmpty else { return "实例：无状态" }
+        guard !probe.instances.isEmpty else {
+            return probe.exchanges.isEmpty ? "实例：无返回" : "实例：无可用状态"
+        }
         let parts = probe.instances.map { instance -> String in
-            var part = "\(instance.id)=\(instance.state.isEmpty ? "空" : instance.state)"
+            var part = "\(instance.id)=\(Self.stateLabel(instance))"
             if !instance.uri.isEmpty { part += " \(instance.uri)" }
+            if let position = instance.position { part += " pos=\(SOAP.timecode(position))" }
             return part
         }
         return "实例：" + parts.joined(separator: " · ")
+    }
+
+    /// 每一条 SOAP 应答都照抄状态码和 body 片段：200 但解析失败时，
+    /// 只有原始 body 能说明是标签名不对、固件回了 Fault，还是空响应。
+    private nonisolated static func rawLines(_ probe: SOAP.EndpointProbe) -> [String] {
+        probe.exchanges.map { exchange in
+            "    \(exchange.action)(\(exchange.instanceID)) "
+                + "\(Self.responseLine(exchange.response)) \(exchange.response.snippet())"
+        }
+    }
+
+    private nonisolated static func stateLabel(_ instance: SOAP.TransportInstance) -> String {
+        if instance.stateUnparsed { return "解析失败" }
+        return instance.state.isEmpty ? "空" : instance.state
+    }
+
+    private nonisolated static func positionLine(_ from: Double?, _ to: Double?) -> String {
+        switch (from, to) {
+        case let (start?, end?):
+            let delta = end - start
+            let trend = delta > 0.3 ? "前进" : (delta < -0.3 ? "后退" : "未前进")
+            return "\(SOAP.timecode(start)) → \(SOAP.timecode(end))，\(trend) "
+                + String(format: "%.1f", abs(delta)) + " 秒"
+        case (nil, _):
+            return "首次位置读不到，跳过"
+        case (_, nil):
+            return "复查位置读不到，跳过"
+        }
     }
 
     private nonisolated static func responseLine(_ response: SOAP.Response) -> String {
@@ -1224,9 +1317,9 @@ final class CastModel: ObservableObject {
         case .stopped:
             return "已停止"
         case .notInDLNAChannel:
-            return "不在 DLNA 通道（没有 PLAYING/PAUSED 且带 URI 的实例）"
+            return "不在 DLNA 通道（没有 PLAYING/PAUSED/TRANSITIONING 且带 URI 的实例，位置也未前进）"
         case .failed:
-            return "未停止（Stop 后仍在播放，或服务无响应）"
+            return "未停止（复查仍在播放、状态解析失败，或服务无响应）"
         }
     }
 
@@ -1241,7 +1334,7 @@ final class CastModel: ObservableObject {
         if !failed.isEmpty { parts.append("\(failed.count) 台没停下来（\(Self.label(failed))）") }
         var text = parts.joined(separator: "；")
         if !notDLNA.isEmpty || !failed.isEmpty {
-            text += "。可能是 AirPlay/Chromecast/厂商投屏，也可能是控制地址没取对或设备没响应"
+            text += "。可能是 AirPlay/Chromecast/厂商投屏，也可能控制地址不对、设备没响应或状态解析失败；诊断日志里有原始应答"
         }
         show(text, duration: 5_000_000_000)
     }
