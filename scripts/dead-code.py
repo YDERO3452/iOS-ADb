@@ -17,6 +17,9 @@ SYSTEM_CALLBACKS = {
     "makeUIView", "updateUIView", "dismantleUIView", "makeCoordinator",
     "viewForZooming", "numberOfPreviewItems", "previewController",
     "makeBody", "body", "makeCoordinator",
+    # SwiftTerm TerminalViewDelegate callbacks, invoked by the library
+    "setTerminalTitle", "hostCurrentDirectoryUpdate", "scrolled",
+    "requestOpenLink", "clipboardCopy", "iTermContent", "rangeChanged",
 }
 
 decl = re.compile(
