@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var showControl = false
     @Environment(\.dismiss) private var dismiss
     @State private var showTargets = false
+    @State private var confirmStopOthers = false
     @State private var showSources = false
     /// 迷你播放条封面：缓存成缩略图，避免每次 body 重算都在主线程解原图
     @State private var miniThumbnail: UIImage?
@@ -68,6 +69,17 @@ struct ContentView: View {
             MDDialogAction(title: "外挂字幕") { openAfterMenu { pickerIntent = .subtitle } },
             MDDialogAction(title: "取消") { }
         ])
+.md3Dialog(
+            title: "停止其他设备上的投屏？",
+            message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只在你自己的网络、且确认没人在用时再操作。",
+            isPresented: $confirmStopOthers,
+            actions: [
+                MDDialogAction(title: "取消") { confirmStopOthers = false },
+                MDDialogAction(title: "停止其他设备", destructive: true) {
+                    Task { _ = await model.stopOtherDevices() }
+                }
+            ]
+        )
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsSheet(report: model.report, permissionDenied: model.permissionDenied)
         }
@@ -258,9 +270,9 @@ struct ContentView: View {
                     .fill(Color.md3ContainerLow))
                 .animation(.easeInOut(duration: 0.25), value: unifiedDevices.map(\.id))
 
-                if model.readyDevices.count > 1 {
+                if !model.readyDevices.isEmpty {
                     MDTextAction("停止其他设备上的投屏", tint: Color.md3OnSurfaceVariant) {
-                        Task { _ = await model.stopOtherDevices() }
+                        confirmStopOthers = true
                     }
                     .padding(.leading, -12)
                 }
