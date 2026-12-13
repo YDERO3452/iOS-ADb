@@ -2,6 +2,10 @@ name: Build unsigned IPA (xtool)
 
 on:
   workflow_dispatch:
+  push:
+   branches:  [main]
+   paths-ignore:
+    -  '**.md'
 
 jobs:
   build:
