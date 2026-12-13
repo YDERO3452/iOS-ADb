@@ -10,7 +10,22 @@ struct BonjourSeeds: Sendable {
 /// 浏览具体服务类型不需要 multicast 授权，AirPlay、Cast、DIAL 设备通常都会广播。
 final class BonjourHarvest: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
 
+    /// 静态数组是跨调用共享的可变状态，统一用锁保护，
+    /// 不依赖 harvest 的创建/结束回调恰好都落在主线程
+    private static let activeLock = NSLock()
     private static var active: [BonjourHarvest] = []
+
+    private static func retain(_ worker: BonjourHarvest) {
+        activeLock.lock()
+        active.append(worker)
+        activeLock.unlock()
+    }
+
+    private static func release(_ worker: BonjourHarvest) {
+        activeLock.lock()
+        active.removeAll { $0 === worker }
+        activeLock.unlock()
+    }
 
     private var browsers: [NetServiceBrowser] = []
     private var services: [NetService] = []
@@ -41,9 +56,9 @@ final class BonjourHarvest: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
             // NetServiceBrowser 依赖调用线程的 run loop，统一放到主线程创建
             DispatchQueue.main.async {
                 let worker = BonjourHarvest()
-                active.append(worker)
+                retain(worker)
                 worker.start(timeout: timeout) { result in
-                    active.removeAll { $0 === worker }
+                    release(worker)
                     continuation.resume(returning: result)
                 }
             }

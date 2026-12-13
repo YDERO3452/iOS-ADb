@@ -196,6 +196,15 @@ enum TargetState: Equatable {
 struct LogcatLine: Identifiable, Equatable {
     let id: Int
     let text: String
+
+    /// `logcat -v threadtime`：`MM-DD HH:MM:SS.mmm  PID  TID L TAG: 消息`
+    var level: Character? {
+        let parts = text.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+        guard parts.count > 4, let level = parts[4].first, "VDIWEFA".contains(level) else {
+            return nil
+        }
+        return level
+    }
 }
 
 /// 终端行：和 LogcatLine 同理。用下标当身份的话，缓冲区淘汰头部那一瞬间

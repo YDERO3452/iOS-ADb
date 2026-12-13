@@ -92,8 +92,8 @@ extension AdbModel {
     }
 
     /// `input tap` 的坐标系是旋转后的显示坐标，横屏（1/3）必须对调宽高。
-    /// dumpsys input 输出很大，不能放进心跳里每 3 秒跑一次；这里只做一次兜底查询，
-    /// 之后方向由镜像旋转通知维护，需要当下方向时走 refreshRotation()。
+    /// dumpsys input 输出很大，不能放进心跳里每 3 秒跑一次，只在真正要点击时查，
+    /// 1.5 秒内复用上一次结果。
     /// 强制重查一次方向。ensureRotation 本身靠 rotationCheckedAt 只跑一次，
     /// 录屏这类需要"当下方向"的地方就得主动失效缓存。
     func refreshRotation() async {
@@ -657,9 +657,11 @@ extension AdbModel {
         var rows: [String: String] = [:]
 
         if let text = try? await client.shell("dumpsys cpuinfo") {
+            // Android 的 TOTAL 行是 `  35% TOTAL: 20% user + ...`，百分比在 TOTAL 前；
+            // 原来只认 `(35)%`，跟这个格式对不上。取行内第一个数字，位置变体也能吃下
             for line in text.components(separatedBy: "\n") where line.contains("TOTAL") {
-                if let range = line.range(of: #"\([0-9.]+)%"#, options: .regularExpression) {
-                    rows["CPU"] = String(line[range])
+                if let range = line.range(of: #"[0-9]+(?:\.[0-9]+)?"#, options: .regularExpression) {
+                    rows["CPU"] = String(line[range]) + "%"
                 }
             }
         }
@@ -1106,6 +1108,7 @@ extension AdbModel {
         }
 
         history.removeAll()
+        autoConnectTried = false
         autoConnectLastAttempt = nil
         autoConnectSuppressed = false
         pairingNotice = nil
@@ -1155,6 +1158,7 @@ extension AdbModel {
         }
 
         guard let picked else { return }
+        autoConnectTried = true
         autoConnectLastAttempt = Date()
         append("自动重连上次设备 \(picked.record.name)（\(picked.host):\(picked.port)）")
         await connect(host: picked.host, port: picked.port)

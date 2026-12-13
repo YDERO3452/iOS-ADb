@@ -123,6 +123,9 @@ final class AdbModel: ObservableObject {
     /// logcat 批量刷新：每行都赋值会让整页重绘，输出快时主线程直接被打满
     private var logcatPending: [LogcatLine] = []
     private var logcatFlushTask: Task<Void, Never>?
+    /// 日志会话代号。stopLogcat 会 +1，旧流/旧 flush 回来时直接丢弃，
+    /// 不会在用户点了停止之后还往列表里补几行
+    private var logcatSession = 0
     @Published var touchLog: String?
     @Published var recordSeconds = 30
     @Published var recordResolution = "native"
@@ -163,6 +166,7 @@ final class AdbModel: ObservableObject {
             UserDefaults.standard.set(autoReconnect, forKey: "adb.autoReconnect")
             // 重新打开开关就该重新获得自动重连资格，否则关一次再开就永远不连了
             if autoReconnect {
+                autoConnectTried = false
                 autoConnectLastAttempt = nil
                 autoConnectSuppressed = false
             }
@@ -172,6 +176,7 @@ final class AdbModel: ObservableObject {
     @Published var probedHosts: [String] = []
     /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
     @Published var portScanDone = false
+    var autoConnectTried = false
     /// 目录请求代际：快速连点两个目录时，后返回的旧请求不许把新目录的列表盖掉
     var browseGeneration = 0
     /// 上次自动重连尝试的时间，失败后给冷却
@@ -184,7 +189,7 @@ final class AdbModel: ObservableObject {
     private var discoveryTask: Task<Void, Never>?
     /// 监听 Wi-Fi 切换：旧网段的 mDNS 结果和 5555 扫描结果必须清掉
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "adbtoolkit.adb.network")
+    private let pathQueue = DispatchQueue(label: "pingtou.adb.network")
     private var lastNetworkKey: String?
     var portScanTask: Task<Void, Never>?
     /// 扫描代号：取消后旧任务收尾时不能把新任务的指针/结果一起清掉
@@ -317,9 +322,14 @@ final class AdbModel: ObservableObject {
     private var heartbeatTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var discoveryRetries = 0
+    /// 在途连接单独挡一层：disconnect 会把 busy 清掉，光靠 busy 挡不住
+    /// scheduleReconnect / tryAutoConnect 各建一个 ADBClient
+    private var connecting = false
+    /// 连接代号。disconnect 或新连接会 +1，旧尝试回来时据此丢弃结果
+    private var connectGeneration = 0
 
     func connect(host rawHost: String, port: UInt16 = 5555) async {
-        guard !busy else { return }
+        guard !busy, !connecting else { return }
         // 解析层可能拼出 `192.168.1.2%en0` 这种带接口后缀的地址，先归一化再判连通性，
         // 否则一台正常的局域网设备会被误判成"连不上"
         let host = Self.normalizedHost(rawHost)
@@ -329,6 +339,16 @@ final class AdbModel: ObservableObject {
             return
         }
         busy = true
+        connecting = true
+        connectGeneration += 1
+        let generation = connectGeneration
+        defer {
+            // 断开或新连接已经接管时，别把它们的 busy/connecting 清掉
+            if generation == connectGeneration {
+                busy = false
+                connecting = false
+            }
+        }
         lastError = nil
         // 换设备前先把旧的日志流停掉，否则重连后续还会往同一个列表里灌旧数据
         stopLogcat()
@@ -337,8 +357,15 @@ final class AdbModel: ObservableObject {
         do {
             let candidate = try ADBClient()
             try await candidate.connect(host: host, port: port)
-            await client?.disconnect()
+            // 握手期间用户断开或又发起了新连接：这个结果作废，并且必须自己关掉
+            guard generation == connectGeneration else {
+                await candidate.disconnect()
+                return
+            }
+            let previous = client
             client = candidate
+            if let previous { await previous.disconnect() }
+            guard generation == connectGeneration else { return }
             connectedHost = host
             connectedPort = port
             autoConnectSuppressed = false
@@ -359,12 +386,16 @@ final class AdbModel: ObservableObject {
             await browse(path: "/sdcard")
             await refreshScreenGeometry()
             await refreshStatus()
+            // 加载期间被断开：别再把“已连接”和历史记录补回去
+            guard generation == connectGeneration else { return }
             recordHistory(host: host, port: port, name: info["型号"] ?? host,
                           serial: info["序列号"],
                           mdnsName: discovered.first(where: { $0.host == host })?.name)
             append("已连接 \(info["型号"] ?? host)")
             startHeartbeat()
         } catch {
+            // 断开导致的取消不值得再报一次“连接失败”
+            guard generation == connectGeneration else { return }
             var reason = "连接失败：\(error.localizedDescription)"
             if discovered.contains(where: { $0.host == host }) {
                 reason += "\n这条来自无线调试广播，广播名谁都能注册，也可能不是 ADB 设备。"
@@ -372,7 +403,6 @@ final class AdbModel: ObservableObject {
             lastError = reason
             append(reason)
         }
-        busy = false
     }
 
     /// 手机休眠、换网或者 adbd 掉线时，ADB 不会主动告诉客户端；靠心跳尽早发现
@@ -1025,21 +1055,25 @@ final class AdbModel: ObservableObject {
             let stream = try await client.openLogcatStream()
             logcatStream = stream
             logcatOn = true
-            logcatTask = Task { await readLogcat(stream) }
+            let session = logcatSession
+            logcatTask = Task { await readLogcat(stream, session: session) }
         } catch {
             append("日志打开失败：\(error.localizedDescription)")
         }
     }
 
-    private func readLogcat(_ stream: ADBStream) async {
+    private func readLogcat(_ stream: ADBStream, session: Int) async {
         while !Task.isCancelled && !stream.isClosed {
             do {
                 let message = try await stream.readMessage(timeout: 20)
+                // readMessage 返回时任务可能已经被 stopLogcat 取消：这批数据属于旧会话
+                guard session == logcatSession else { break }
                 if message.command == ADBCommand.write.rawValue {
                     try await stream.sendReady()
+                    guard session == logcatSession else { break }
                     let text = String(data: message.data, encoding: .utf8) ?? ""
                     for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                        appendLogcat(String(line))
+                        appendLogcat(String(line), session: session)
                     }
                 } else if message.command == ADBCommand.close.rawValue {
                     await stream.acknowledgeRemoteClose()
@@ -1054,13 +1088,15 @@ final class AdbModel: ObservableObject {
         }
         // 这条流可能是被停掉之后才退出的（刚关又立刻重开的情况）。
         // 那时界面上的已经是新流，别把新流的状态一起清掉
-        if logcatStream === stream {
+        if session == logcatSession, logcatStream === stream {
             logcatStream = nil
             logcatOn = false
         }
     }
 
     private func stopLogcat() {
+        // 先推进代号：在途的 readMessage / flush 回来时会被下面两道 guard 丢掉
+        logcatSession += 1
         logcatTask?.cancel()
         logcatTask = nil
         resetLogcatBuffer()
@@ -1075,6 +1111,9 @@ final class AdbModel: ObservableObject {
 
     func disconnect(userInitiated: Bool = false) {
         if userInitiated { autoConnectSuppressed = true }
+        // 在途连接作废：等它回来时代号已经对不上，会自己关掉候选 client
+        connectGeneration += 1
+        connecting = false
         reconnectTask?.cancel()
         reconnectTask = nil
         heartbeatTask?.cancel()
@@ -1148,7 +1187,8 @@ final class AdbModel: ObservableObject {
         if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
     }
 
-    private func appendLogcat(_ text: String) {
+    private func appendLogcat(_ text: String, session: Int) {
+        guard session == logcatSession else { return }
         logcatSeq += 1
         logcatPending.append(LogcatLine(id: logcatSeq, text: text))
         if logcatFlushTask == nil {
@@ -1156,12 +1196,14 @@ final class AdbModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 // stopLogcat 会 cancel 这个任务；取消后不能再碰新会话的 flush 指针
                 guard let self, !Task.isCancelled else { return }
-                self.flushLogcat()
+                self.flushLogcat(session: session)
             }
         }
     }
 
-    private func flushLogcat() {
+    private func flushLogcat(session: Int) {
+        // resetLogcatBuffer 之后旧任务即使已经醒过来也不能再写列表
+        guard session == logcatSession else { return }
         logcatFlushTask = nil
         guard !logcatPending.isEmpty else { return }
         logcatLines.append(contentsOf: logcatPending)
@@ -1170,6 +1212,7 @@ final class AdbModel: ObservableObject {
         if logcatLines.count > 300 { logcatLines.removeFirst(logcatLines.count - 300) }
     }
 
+    /// 清空待写缓冲但不推进会话代号：clearLogcat 还要接着收当前流的日志
     private func resetLogcatBuffer() {
         logcatFlushTask?.cancel()
         logcatFlushTask = nil
@@ -1195,7 +1238,12 @@ struct AdbView: View {
     @State private var showFileMenu = false
     @State private var fileMenuTarget: FileEntry?
     @State private var shellText = ""
+    /// ↑/↓ 翻 shellHistory 时的位置；nil 表示没在翻，输入框里是用户自己的草稿
+    @State private var historyCursor: Int?
+    @State private var historyDraft = ""
     @State private var page: AdbPage = .info
+    /// 日志自动跟随最新；用户往回翻时暂停，点“回到最新”恢复
+    @State private var logcatFollow = true
     @State private var showCast = false
     @State private var showMirror = false
     @State private var showMirrorQuality = false
@@ -1563,6 +1611,44 @@ struct AdbView: View {
         return "正在查找设备…"
     }
 
+    // MARK: 分页
+
+    /// 连上之后像甲壳虫那样按功能分栏，不再把所有东西堆在一页里
+    private var pageBar: some View {
+        // 参考 scrcpy / 甲壳虫：分页用一条横向胶囊，选中的填实色。
+        // 之前是 3×2 的网格，跟下面的工具网格叠在一起，整屏全是格子，看着乱。
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(AdbPage.allCases) { item in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.22)) { page = item }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 12, weight: .medium))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(page == item
+                                         ? Color.md3OnPrimaryContainer
+                                         : Color.md3OnSurfaceVariant)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(page == item
+                                      ? Color.md3PrimaryContainer
+                                      : Color.md3ContainerHigh)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 1)
+        }
+    }
+
     @ViewBuilder
     private var pageContent: some View {
         switch page {
@@ -1593,7 +1679,6 @@ struct AdbView: View {
         }
     }
 
-
     // MARK: 设备列表
 
     private var deviceList: some View {
@@ -1618,7 +1703,11 @@ struct AdbView: View {
                     adb.lastPortScanAt = nil
                     adb.startPortScan(force: true)
                 } label: {
-                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {}
+                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
+                        adb.startDiscovery()
+                        adb.lastPortScanAt = nil
+                        adb.startPortScan(force: true)
+                    }
                 }
                 .accessibilityLabel("重新搜索设备")
             }
@@ -2313,26 +2402,60 @@ struct AdbView: View {
             MDSearchField(text: $adb.logcatQuery, placeholder: "按 tag 或关键字过滤", mono: true)
 
             let lines = adb.filteredLogcat
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    if lines.isEmpty {
-                        Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color.md3Outline)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        if lines.isEmpty {
+                            Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Color.md3Outline)
+                        }
+                        ForEach(lines) { line in
+                            Text(line.text)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(logcatColor(line.level))
+                                .textSelection(.enabled)
+                        }
                     }
-                    ForEach(lines) { line in
-                        Text(line.text)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
-                            .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                }
+                // 手指往下拖是在往回翻旧日志：暂停跟随，别把用户看的行顶走
+                .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { value in
+                    if value.translation.height > 4 { logcatFollow = false }
+                })
+                .onAppear { scrollLogcat(proxy, to: lines) }
+                .onChange(of: lines.last?.id) { _, _ in
+                    scrollLogcat(proxy, to: lines)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !logcatFollow {
+                        MDChip(title: "回到最新", selected: false) {
+                            logcatFollow = true
+                            scrollLogcat(proxy, to: lines)
+                        }
+                        .padding(8)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
             }
             .frame(height: 150)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.md3ContainerLow))
+        }
+    }
+
+    private func scrollLogcat(_ proxy: ScrollViewProxy, to lines: [LogcatLine]) {
+        guard logcatFollow, let last = lines.last else { return }
+        proxy.scrollTo(last.id, anchor: .bottom)
+    }
+
+    private func logcatColor(_ level: Character?) -> Color {
+        guard let level else { return Color.md3OnSurfaceVariant }
+        switch level {
+        case "E", "F", "A": return Color.md3Error
+        case "W": return Color.md3(light: 0x8A5100, dark: 0xFFB95C)
+        case "D", "V": return Color.md3Outline
+        default: return Color.md3OnSurfaceVariant
         }
     }
 
@@ -2376,6 +2499,37 @@ struct AdbView: View {
 
     // MARK: 输出台
 
+    private func submitShell() {
+        let command = shellText
+        historyCursor = nil
+        historyDraft = ""
+        shellText = ""
+        Task { await adb.run(command) }
+    }
+
+    /// ↑/↓ 复用 shellHistory：第一次 ↑ 先把当前输入存成草稿，翻过最新一条再 ↓ 还原
+    private func recallHistory(previous: Bool) {
+        if previous {
+            guard !adb.shellHistory.isEmpty else { return }
+            if let cursor = historyCursor {
+                historyCursor = max(0, cursor - 1)
+            } else {
+                historyDraft = shellText
+                historyCursor = adb.shellHistory.count - 1
+            }
+            if let cursor = historyCursor { shellText = adb.shellHistory[cursor] }
+        } else {
+            guard let cursor = historyCursor else { return }
+            if cursor + 1 < adb.shellHistory.count {
+                historyCursor = cursor + 1
+                shellText = adb.shellHistory[cursor + 1]
+            } else {
+                historyCursor = nil
+                shellText = historyDraft
+            }
+        }
+    }
+
     private var console: some View {
         VStack(alignment: .leading, spacing: 8) {
             MDPageHeader("终端") {
@@ -2396,7 +2550,15 @@ struct AdbView: View {
                         .submitLabel(.go)
                         .onSubmit {
                             guard canRun else { return }
-                            Task { await adb.run(shellText); shellText = "" }
+                            submitShell()
+                        }
+                        .onKeyPress(.upArrow) {
+                            recallHistory(previous: true)
+                            return .handled
+                        }
+                        .onKeyPress(.downArrow) {
+                            recallHistory(previous: false)
+                            return .handled
                         }
                 }
                 .padding(.horizontal, 16)
@@ -2405,7 +2567,7 @@ struct AdbView: View {
                     .fill(Color.md3ContainerHigh))
 
                 MDButton(title: "执行", style: .filled) {
-                    Task { await adb.run(shellText); shellText = "" }
+                    submitShell()
                 }
                 .disabled(!canRun)
                 .opacity(canRun ? 1 : 0.38)
