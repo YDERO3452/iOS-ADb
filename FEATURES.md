@@ -1,0 +1,523 @@
+# 功能路线图（FEATURES）
+
+> 基线：`main`，营销版本 5.2.8（根 `Info.plist`），提交 `0022592`。
+> 范围：只列**尚未实现**的功能。逐项对照 `Sources/AdbToolkit`、`Sources/ScrcpyBridge`、`ADBKit/Sources` 和根 `Info.plist`，不把 README / FOLLOW-UP 的历史描述当现状。
+> 约束：不新增第三方依赖。优先复用现有 ADBKit、scrcpy-mobile、UPnPCast、FlyingFox，以及系统框架（AVFoundation、AVKit、LocalAuthentication、Photos、Vision、CoreImage）。
+> 成本：S 约 0.5–2 天；M 约 3–7 天；L 两周以上，含真机验证或架构调整。排序先看用户价值，再看成本和依赖，不是纯算术。
+
+## 先给结论
+
+如果只做三件，优先做：
+
+1. **系统应用冻结与恢复**：不用 root、不用卸载，就能处理电视/手机预装应用，风险可控且立刻见效。
+2. **设备文件直接投到电视**：把 ADB 文件页和投屏页接起来，是当前两个核心能力之间唯一缺失的桥。
+3. **镜像内中文/emoji 输入**：Android `input text` 只支持 ASCII，剪贴板桥已经存在，接一个输入框就能补齐这个高频缺口。
+
+三个快赢：**文件打开方式入口**、**运行时权限授予/撤销**、**镜像内中文/emoji 输入**。
+
+战略项不要按性价比直接排掉：**虚拟显示运行应用**、**画中画镜像**、**镜像投到 DLNA 电视** 都有明显差异化，但都需要先做技术验证。
+
+## 已存在，不重复列
+
+| 领域 | 现有能力（代码依据） |
+| --- | --- |
+| 连接与配对 | mDNS `_adb._tcp` / `_adb-tls-connect` / `_adb-tls-pairing`，5555 网段扫描，历史设备，自动重连，配对码，生成二维码给安卓扫（`ADBKit/ADB/*Discovery.swift`、`QRCodePairingView.swift`） |
+| 设备信息 | 型号、序列号、系统、CPU、存储、内存、温度、电量、分辨率、局域网 IP、运行时长、实时性能、进程列表与强杀（`AdbExtras.swift`、`AdbPanels.swift`） |
+| 应用 | 列表/搜索、系统应用开关、详情、声明权限展示、强停、清除数据、卸载、单包导出 APK（含 split）、批量卸载/导出（`AdbView.swift` `packageSection`、`AdbAppDetailSheet`） |
+| 文件 | 浏览、上传文件/文件夹、单文件下载、图片/视频/文本/PDF/Office/压缩包预览、本机文件、重命名、删除、新建目录、缩略图、分享、存相册（`AdbView.swift`、`FilePreview.swift`、`LocalFiles.swift`） |
+| 日志 | logcat 实时流、等级过滤、关键字过滤、清空、导出过滤/全部（`AdbView.swift` `logcatSection`） |
+| 遥控 | 方向键/确认/返回/主页/菜单/音量/电源/通知栏/最近任务/息屏、触摸板、ASCII 文字输入、Shell 执行与历史（`AdbView.swift` `keypad`、`console`、`AdbTouchPad`） |
+| 镜像 | scrcpy 内核、硬解、满屏、SDL 触摸直通、手势/三键导航、边缘侧滑返回、兼容触摸（单指）、画质（码率/长边/帧率/编码器）、音频转发、息屏、剪贴板双向同步、屏幕键盘（`MirrorView.swift`、`MirrorQuality.swift`、`ScrcpyBridge`） |
+| 截图录屏 | `screencap` 多 display 降级、`screenrecord` 抽帧兜底、录屏时长/码率/分辨率、存相册（`AdbExtras.swift`） |
+| 安装 | 本地 APK 流式安装、`-r -d -t -g`、装完启动、取消、失败原因翻译、推送回退（`ADBClient.installApkStreaming`、`AdbExtras.swift`） |
+| 投屏 | DLNA 发现（SSDP 单播/组播/广播、Bonjour 种子、TCP 探活、诊断报告）、本地照片/视频/音乐、网址直投、WebDAV 浏览下载、外挂字幕、队列/循环/睡眠定时、音量、多目标同投、停止其他设备、封面、容器换封装（`CastModel.swift`、`Discovery.swift`、`MediaPrep.swift`、`MediaServer.swift`、`SOAP.swift`） |
+| 首页与 UI | ADB 与投屏设备按 IP 合并、历史设备、MD3Kit 组件与色板（`ContentView.swift`、`HomeModels.swift`、`MD3Kit.swift`、`Theme.swift`） |
+
+> README 的「DLNA 只走单播 M-SEARCH」已经过期：`Discovery.swift` 现在同时跑 unicast / multicast / broadcast，仍以真机结果为准。安全项（TLS 证书 pinning、`upgradeToTLS` 固定 50ms、私钥落盘位置）已在 FOLLOW-UP/AUDIT 跟踪，本文不重复。
+
+## 总榜
+
+| 排名 | 功能 | 区域 | 价值 | 成本 | 判断 |
+| ---: | --- | --- | ---: | --- | --- |
+| 1 | 系统应用冻结与恢复 | ADB | 5 | S | 快赢，需严格确认与关键包黑名单 |
+| 2 | 设备文件直接投到电视 | ADB + 投屏 | 5 | M | 核心链路补全，优先做 |
+| 3 | 镜像内中文/emoji 输入 | 镜像 | 4 | S | 复用剪贴板桥，解决现有 ASCII 限制 |
+| 4 | 文件「打开方式」与分享入口 | 打磨 | 4 | S | 系统集成，成本低 |
+| 5 | 运行时权限授予/撤销 | ADB | 4 | S | 调试和测试刚需 |
+| 6 | 虚拟显示运行应用 | 镜像 | 5 | M | 依赖 scrcpy server 版本，先验证 |
+| 7 | 镜像触摸路径验证与兼容模式多指补全 | 镜像 | 4 | M | 先验证 SDL 现状，避免重复实现 |
+| 8 | 递归下载与批量文件操作 | ADB | 4 | M | 上传文件夹已有，反向缺失 |
+| 9 | 设备端 APK / split APK 安装 | ADB | 4 | M | 设备上已有 APK 不该再下载一遍 |
+| 10 | 通知读取与打开 | ADB | 4 | M | 解析格式有厂商差异，限制要写清 |
+| 11 | 镜像硬件键盘/指针 | 镜像 | 4 | M | iPad 用户价值高 |
+| 12 | Dynamic Type 与 VoiceOver 收口 | 打磨 | 4 | M | 现有固定字号和缺失标签较多 |
+| 13 | HLS 转封装投屏 | 投屏 | 4 | M | 受 DRM/直播限制，只做无保护内容 |
+| 14 | 镜像音频路由与音量 | 镜像 | 3 | S | 现有参数已具备，补 UI |
+| 15 | 字幕编码与自动匹配 | 投屏 | 3 | S | 中文 SRT 常见 GBK |
+| 16 | 镜像内截图/录屏 | 镜像 | 3 | S | 复用现有截图/录屏 |
+| 17 | 危险操作确认与本地审计 | 打磨 | 3 | S | 批量卸载/清数据目前一键执行 |
+| 18 | Face ID / 应用锁 | 打磨 | 3 | S | 可选，不是安全边界 |
+| 19 | 扫安卓屏幕上的配对二维码 | ADB | 3 | M | 补另一种配对方向 |
+| 20 | 投屏队列持久化 | 投屏 | 3 | S | 现在杀进程即丢 |
+| 21 | 日志过滤增强 | ADB | 3 | M | tag/pid/包名/崩溃过滤 |
+| 22 | 一键 bugreport / 诊断包 | ADB | 3 | S/M | 注意体积和隐私 |
+| 23 | 画中画镜像 | 镜像 | 5 | L | 差异化强，但需改视频输出路径 |
+| 24 | 传输队列与重试 | ADB | 4 | L | 依赖 AdbModel 拆分 |
+| 25 | iPad 自适应布局 | 打磨 | 4 | L | MD3 navigation rail 缺口 |
+| 26 | 多设备会话 | ADB | 4 | L | 依赖 AdbModel 拆分 |
+| 27 | 镜像投到 DLNA 电视 | 镜像 + 投屏 | 4 | L | 研究项，电视兼容性不确定 |
+| 28 | 安卓相机作为无线摄像头 | 镜像 | 4 | M/L | 先确认 scrcpy server 是否支持 |
+| 29 | 英文界面本地化 | 打磨 | 4 | L | 适合 UI 稳定后再做 |
+| 30 | Material You 种子色/主题切换 | 打磨 | 3 | L | 静态 token 需重构 |
+
+---
+
+## 1. 系统应用冻结与恢复 · ADB · 5/S
+
+**做什么**：在应用列表和详情里区分「已安装」「已冻结」「系统应用」，支持单个或批量 `disable-user` / `enable`。冻结后应用从桌面消失、不再后台运行，但数据保留，随时可恢复。导出 APK 仍然可用。
+
+**为什么**：电视盒子、车机和手机预装应用经常不能直接卸载，或者卸载后系统更新又装回来。`pm disable-user` 是 ADB 里最实用的去臃肿手段，不需要 root，也不破坏分区。当前应用页只有强停、清数据、卸载，没有冻结。
+
+**实现**：
+- `AdbView.swift` 的 `packageSection` 加「冻结/恢复」动作，`AdbAppDetailSheet` 加状态行和开关。
+- `AdbExtras.swift` 新增 `setAppEnabled(_:enabled:)`：`pm disable-user --user 0 <pkg>`、`pm enable <pkg>`；用 `pm list packages -d` 判断冻结状态，或从 `dumpsys package` 的 `enabled=` 读取。
+- 复用现有 `packageQuery`、`batchMode`、`selectedPackages` 和 `uninstallFailureReason` 的错误翻译思路。
+- 批量操作前弹出 `MDDialog`，列出将受影响的包名；关键包（launcher、systemui、settings、package installer、adb/无线调试相关）直接拒绝，并说明原因。
+
+**风险**：冻结 launcher / systemui / settings 可能让设备界面不可用；部分厂商 ROM 忽略 `disable-user`；恢复仍需 ADB，若用户同时关闭无线调试会很难救。必须做关键包黑名单、明确不可逆提示，并保留「最近冻结」列表方便恢复。
+
+## 2. 设备文件直接投到电视 · ADB + 投屏 · 5/M
+
+**做什么**：在设备文件行的「更多」菜单里加「投到电视」。选中视频/音乐/图片后，先流式拉到本机临时目录，再进入现有投屏队列播放。文件大时显示下载进度，可取消；没有选中投屏设备时先弹出目标选择。
+
+**为什么**：现在投屏来源只有相册、网址和 WebDAV。用户把视频放在安卓设备的 `/sdcard/Movies` 里，必须先下载到 iPhone「文件」，再从相册/文件重新选一次。ADB 文件页和投屏页是两个核心页面，却没有互通。
+
+**实现**：
+- `AdbView.fileMenuActions()` 增加动作，按扩展名判断 `MediaKind`，复用 `CastModel.kind(for:)` 或 `MediaKind.mime(forPath:fallback:)`。
+- 用 `ADBClient.pullFile(remotePath:to:progress:)` 下到 `FileManager.default.temporaryDirectory` 的唯一文件；复用 `AdbModel.applyDownloadProgress` 的节流方式。
+- 调 `CastModel.enqueueFile(at:title:kind:)`、`enqueue(_:)`、`playQueueItem(_:)`；`CastModel` 已经在 `AdbView` 里以 `model` 注入。
+- 容器不兼容时由 `MediaPrep.prepare` 换 mp4；`MediaServer` 负责 Range/206。
+- 下载完成后不要立即删临时文件，等 `CastModel.pruneTempFiles` 或停止投屏后再清理。
+
+**风险**：大文件下载可能几分钟，用户容易以为卡死；临时文件占空间；电视可能不支持源编码；下载中断要清理半截文件。需要明确「先下载再投」的提示，不要把「投屏」写成「秒开」。
+
+## 3. 镜像内中文/emoji 输入 · 镜像 · 4/S
+
+**做什么**：镜像浮层加一个「输入文字」按钮。用户输入中文、emoji 或长文本后，App 把内容写入 iPhone 剪贴板，调用 scrcpy 的剪贴板同步下发到设备，再发送 `KEYCODE_PASTE`，最后恢复用户原来的剪贴板。
+
+**为什么**：Android 的 `input text` 只支持 ASCII，现有触摸板也明确写了「中文无法通过 input text 输入」。中文用户搜索、聊天、填表单时几乎一定要输入中文。scrcpy 的剪贴板通道已经打通，不需要装 ADBKeyboard。
+
+**实现**：
+- `ScrcpyADBClient.pushClipboardToDevice()` 已经存在；它依赖 `UIPasteboard.general` 和 scrcpy 的 control socket。
+- 在 `MirrorOverlayController` 加按钮，弹 `UIAlertController` 带文本框；提交时保存旧剪贴板，设置新值，调 `pushClipboardToDevice()`，等待约 200–400ms，再通过 `adb.client.shell("input keyevent 279")` 粘贴。
+- 只在 `ScrcpyControlReady()` 为真时启用；失败时提示改用设备输入法。
+
+**风险**：剪贴板同步有延迟，粘贴可能发生在内容到达前；Android 10+ 对后台剪贴板读取有限制；iOS 读取剪贴板可能弹系统粘贴授权；部分应用禁止粘贴；会短暂覆盖用户剪贴板，必须恢复；不保证所有输入框都接受粘贴。这个功能应做成「粘贴文本」而不是「模拟输入法」。
+
+## 4. 文件「打开方式」与分享入口 · 打磨 · 4/S
+
+**做什么**：把 APK、视频、音频、图片、文本注册为可打开类型。用户从「文件」、微信、浏览器或其它 App 分享进来时，直接进入安装、投屏、上传或预览流程，不必先打开 Adb Toolkit 再选文件。
+
+**为什么**：现在所有入口都在 App 内部。装一个下载好的 APK 要「打开 App → 装 APK → 文件选择器」；投一个视频要「打开 App → 投屏 → 相册」。系统分享是最短路径，成本也不高。
+
+**实现**：
+- 根 `Info.plist` 增加 `CFBundleDocumentTypes` 和 `UTImportedTypeDeclarations`；APK 用 `com.android.package-archive`，媒体用 `public.movie` / `public.audio` / `public.image`，文本用 `public.text`。`LSSupportsOpeningDocumentsInPlace` 已经是 true。
+- `App.swift` 或 `AppDelegate` 处理 `application(_:open:options:)` / `.onOpenURL`；按扩展名路由：APK → `installApkWithOptions`，媒体 → `CastModel.enqueueFile`，其它 → 上传到当前设备目录或存 Documents。
+- 外部 URL 先 `startAccessingSecurityScopedResource()`，复制到临时目录再处理；APK 安装前保留一次确认。
+
+**风险**：iOS 对 APK 没有系统 UTI，声明后也不保证所有来源都显示；App 未连接设备时要有落点；重复打开/同名文件要唯一化；不要把未知来源 APK 静默安装。
+
+## 5. 运行时权限授予/撤销 · ADB · 4/S
+
+**做什么**：应用详情里把「声明权限」拆成「已授予 / 未授予 / 危险权限」，支持单个或批量 `pm grant` / `pm revoke`。改完可选手动强停应用，让权限状态立即生效。
+
+**为什么**：测试和逆向调试经常要复现「拒绝权限后的行为」。现在只能看到 `dumpsys package` 里的声明列表，不知道哪些已授予，也不能在 App 里改。对普通用户，也能快速关掉某个应用的敏感权限。
+
+**实现**：
+- `AdbExtras.loadAppDetail` 已经解析 `dumpsys package <pkg>`；补充解析 `granted=true/false` 和 `runtime permissions:` 段。
+- 危险权限列表用 `pm list permissions -g -d` 获取，避免把 normal 权限也做成开关。
+- `AdbAppDetailSheet` 的权限行加 `MDSwitch` 或「授予/撤销」按钮；调 `pm grant <pkg> <perm>` / `pm revoke <pkg> <perm>`。
+- 复用 `AdbModel.notice` 和 `append` 回显失败原因；批量操作前确认。
+
+**风险**：撤销关键权限会让应用崩溃或无法启动；部分权限不能由 shell 授予；系统应用和预装应用行为不同；Android 版本对权限组和通知权限处理不同。默认只展示 dangerous 权限，并对「撤销」使用 error 色确认。
+
+## 6. 虚拟显示运行应用 · 镜像 · 5/M
+
+**做什么**：选择一个已安装应用，让 scrcpy 在安卓端新建虚拟显示并启动该应用，镜像里只显示这个应用，安卓手机本体仍可正常使用。适合在 iPhone 上开第二个微信/游戏/视频应用，不占用手机前台。
+
+**为什么**：现在镜像就是整块手机屏幕，开镜像等于把手机交给 iPhone。虚拟显示是 scrcpy 已有的能力，能把「远程控制手机」变成「在 iPhone 上多开一个安卓应用」。
+
+**实现**：
+- `ScrcpyADBClient.m` 的 `buildScrcpyArgs` 已经支持 `startNewDisplay` + `displayWidth/displayHeight/displayDPI`，会拼成 `--new-display`；Swift 侧目前没有任何地方设置。
+- 在 `optionArgumentKeyMapping` 增加 `startApp -> --start-app`，在 `MirrorQualitySettings.scrcpyOptions` 或新的「镜像模式」面板里传 `startNewDisplay`、`displayWidth/Height/DPI`、`startApp`。
+- 应用列表复用 `AdbModel.packages`，只显示有 launcher intent 的应用（`cmd package resolve-activity --brief <pkg>`）。
+- 启动失败或设备不支持时回退到普通镜像，并给出原因。
+
+**风险**：需要 Android 10+ 和较新的 scrcpy server；`--start-app` 是否被当前 vendor 的 server 支持必须先验证。部分应用在虚拟显示上黑屏、检测多开、DRM 失败；虚拟显示没有 launcher，必须依赖 start-app。音频和输入行为也要真机验证。
+
+## 7. 镜像触摸路径验证与兼容模式多指补全 · 镜像 · 4/M
+
+**做什么**：先在真机确认实时镜像的双指缩放是否已经由 SDL 转发；如果已经支持，补回归测试和文档，不再重复实现。真正缺的是自定义触摸路径：兼容触摸模式只发单指 `input tap/swipe`，边缘返回路径的 `report` 也只取 `touches.first`。若实时模式验证为不支持，再把多指映射补到 `MirrorPassThroughView`。
+
+**为什么**：代码里两条路径不一样。实时模式把非边缘触摸让给 SDL，理论上 SDL 会转发多指；兼容模式和边缘判定走自定义注入，固定 `fingerID = 1`。用户反馈双指缩放不可用时，需要先分清是哪条路径，避免把已经存在的 SDL 能力再写一遍。
+
+**实现**：
+- 真机验证实时模式：地图/相册双指缩放、两指旋转、双指点击；记录手势导航/三键导航两套设备的结果。
+- 如果实时模式已支持：只补文档、回归用例和边缘返回与多指的冲突处理；兼容模式明确提示「不支持多指，切回实时触摸」。
+- 如果实时模式不支持：`MirrorPassThroughView.report` 遍历 `touches`，给每个 `UITouch` 分配稳定 pointer id；`MirrorSession` 对每个 pointer 调 `ScrcpyADBClient.injectTouchAction(_:fingerID:...)`；边缘返回只在单指时启用。
+- 兼容模式无法可靠做多指：`input` 命令只支持单指，`sendevent` 跨设备不可移植，不要为它写第二套注入。
+
+**风险**：SDL 可能已经支持多指，最大风险是重复实现；自定义注入和 SDL 事件可能重复；pointer id 复用、掌压误触、边缘返回与缩放冲突；必须真机覆盖横竖屏。这个功能的第一产出应该是「现状结论」，不是代码。
+
+## 8. 递归下载与批量文件操作 · ADB · 4/M
+
+**做什么**：文件页支持多选（文件/文件夹），批量下载、删除、移动、复制。下载文件夹时递归创建本地目录，逐个 `pullFile`，显示当前文件和总进度，可取消并清理半截文件。
+
+**为什么**：现在上传支持整个文件夹（`uploadFolder`），下载只有单文件；批量删除/移动也没有。用户从设备搬一个相册或项目目录，只能一个个点。
+
+**实现**：
+- 反向复用 `AdbView.uploadFolder` 的遍历思路：用 `ADBClient.listDirectoryEntries` 递归，`FileManager` 建本地目录，`pullFile` 写文件。
+- 批量选择复用 `packageSection` 的 `batchMode` / `selectedPackages` 模式，新增 `selectedFiles`。
+- 移动/复制优先用远端 `mv` / `cp -r`，失败再退回「下载 + 上传 + 删除」；路径统一走 `adbShellQuote`。
+- 取消时删除本轮创建的本地半截文件和目录；远端不在取消时删源文件。
+
+**风险**：符号链接可能造成递归环；大目录耗时长；同名文件要用 `uniqueDestination` 避让；本地存储可能被占满；部分目录 shell 无读权限。默认限制递归深度和文件数，超过时提示用户缩小范围。
+
+## 9. 设备端 APK / split APK 安装 · ADB · 4/M
+
+**做什么**：在设备文件页点 APK 直接安装，不必先下载到 iPhone。多选同一目录下的 base APK + split APK 时，走设备端 `install-create` / `install-write` / `install-commit` 会话一次装完。沿用现有 `-r -d -t -g` 选项和失败原因翻译。
+
+**为什么**：现在安装只支持 iPhone 本地文件（`installApkStreaming(apkURL:)`）。如果 APK 已经在安卓设备上，用户要先下载再上传，白跑两遍网络。游戏和大型应用普遍是 split APK，当前单包安装装不全。
+
+**实现**：
+- 文件行对 `.apk` 显示「安装」；单包用 `client.shell("pm install -r -d -t -g <path>")`，或走 `exec:pm install` 流式通道。
+- split 多选后用设备端会话：`pm install-create -r -d -t -g -S <总字节>` 拿 session id，逐个 `pm install-write -S <大小> <session> <名字> <path>`，最后 `pm install-commit <session>`。不要假设设备端有 `pm install-multiple`，那是 `adb install-multiple` 的主机侧实现。
+- 可以复用 `ADBClient.sendServiceBytes` 和 `readInstallOutput` 处理本地 split 集合；但设备上已有文件时直接 shell 更省事。
+- 安装完成后复用 `installLaunch` 和包名解析逻辑启动应用。
+
+**风险**：厂商 ROM 可能禁止 shell 安装；split 集合不完整会 `INSTALL_FAILED_MISSING_SPLIT`；安装会话失败要清理；APK 签名不一致不能覆盖；从设备路径安装可能受 SELinux 限制。失败时要把 `pm` 原文完整回显。
+
+## 10. 通知读取与打开 · ADB · 4/M
+
+**做什么**：新增「通知」面板，列出当前活动通知的应用、标题、正文、时间和分组；点一条打开对应应用；支持刷新和按应用过滤。不做回复，不承诺 dismiss。
+
+**为什么**：镜像或遥控时，用户不想为了看一条验证码/消息切回安卓屏幕。现在只有「展开/收起通知栏」，看不到内容。
+
+**实现**：
+- `client.shell("dumpsys notification --noredact")`，解析 `NotificationRecord` 段；用 `pkg=`、`android.title=`、`android.text=`、`when=` 取字段。
+- 点按用 `monkey -p <pkg> 1` 或 `am start` 打开应用；失败时回显。
+- 新面板可以挂在 `AdbPage` 下，或从信息页进入的 sheet；复用 `MDSection` / `MDRow`。
+- 断开连接时清空列表；不要写入日志。
+
+**风险**：不同 Android/ROM 的 `dumpsys notification` 格式差异大；`--noredact` 可能被限制；通知内容含验证码等敏感信息，不能上传、不能长期保存；回复和 dismiss 没有稳定公开命令，不要画不存在的按钮。
+
+## 11. 镜像硬件键盘/指针 · 镜像 · 4/M
+
+**做什么**：iPad/Mac 外接键盘可用方向键、Enter、Esc、Tab、Ctrl+C/V 等操作镜像；触控板点击映射为触摸，双指滚动映射为滑动。iPhone 外接键盘同样受益。
+
+**为什么**：现在镜像浮层只有「屏幕键盘」按钮，硬件键盘的按键依赖 SDL 焦点，实际经常拿不到。iPad 用户接键盘后仍然只能用手点。
+
+**实现**：
+- `MirrorOverlayController` / `MirrorPassThroughView` 实现 `pressesBegan/Ended` 或 `UIKeyCommand`；文本输入走现有 `toggleScreenKeyboard()`。
+- 导航键继续用 `adb.client.shell("input keyevent")`；组合键尽量映射到 scrcpy 的 key event（需要桥接层暴露一个发送 keycode 的方法，现有 `sendKeycodeEvent` 是内部实现）。
+- 滚动用 `injectTouchAction` 合成上下滑动；指针点击映射为 tap。
+- 快捷键避免和 iOS 系统快捷键冲突，先做方向键、Enter、Esc、Backspace、Tab、Ctrl+C/V。
+
+**风险**：键盘焦点和第一响应者管理容易出问题；SDL 与 UIKit 的按键路径可能重复；iPad 指针 API 需要 iOS 13.4+，本项目 iOS 17 没问题；组合键在 scrcpy server 侧的映射要逐键验证。
+
+## 12. Dynamic Type 与 VoiceOver 收口 · 打磨 · 4/M
+
+**做什么**：把调用点里约 60 处固定 `.font(.system(size:))` 换成 `MDType` 或系统文字样式；给开关、滑杆、图标按钮、选中态补 accessibility label/value/traits；在 AX5 字号下检查列表、按钮行、镜像浮层不裁字。
+
+**为什么**：MD3-AUDIT 已经统计过：全 App `dynamicTypeSize` / `@ScaledMetric` 为 0，固定字号大量存在。大字号和 VoiceOver 用户现在很难用。MD3 本身也要求可访问性。
+
+**实现**：
+- `MD3Kit.swift` 的 `MDType` 已经映射系统文字样式，优先替换调用点。
+- 开关/滑杆按 MD3-AUDIT P1-1 加 `label` 参数，调用点传业务名称，不再统一读「开关」「进度」。
+- 装饰图标 `.accessibilityHidden(true)`；列表行合并语义；对话框加 modal 语义和焦点管理。
+- 需要真机开 VoiceOver 和最大字号逐页走。
+
+**风险**：字号变大后固定高度容器会裁字；按钮行可能换行；MD3 组件默认字号和系统 scale 有 1–2pt 偏差；改动面广，容易引入布局回归。建议按页面分批做，不要一次全改。
+
+## 13. HLS 转封装投屏 · 投屏 · 4/M
+
+**做什么**：识别 `.m3u8` 后，不再直接丢给电视，而是用 AVFoundation 把可访问的 HLS 流转成 mp4，再通过现有本地 HTTP 服务投屏。显示导出进度和取消；DRM、直播流明确拒绝。
+
+**为什么**：现在 `MediaPrep.prepare` 对 HLS 直接抛 `hlsIsPlaylist`，界面提示「电视自己得支持 HLS」。很多电视不支持 HLS，用户只能看着黑屏。对无 DRM 的点播流，转封装是可行路径。
+
+**实现**：
+- `MediaPrep.prepare` 增加 HLS 分支：`AVURLAsset` + `AVAssetExportSession`，优先 passthrough，失败再用 `AVAssetExportPresetHighestQuality`；输出到临时目录。
+- 复用 `MediaServer.publish(fileURL:mime:)` 和 `CastModel.play` 的现有流程。
+- 本地 `.m3u8` 只有在分片路径可解析时才处理；否则保留现有提示。
+- 导出前检查 `asset.hasProtectedContent`，有 DRM 就停止。
+
+**风险**：FairPlay/DRM 不能处理；直播流没有终点；导出可能很慢、占空间；部分服务器拒绝非播放器 UA；转码可能损失画质；HTTP 源可能被 ATS 拦截（根 `Info.plist` 只放行局域网，不全局关 ATS）。这个功能只能承诺「无保护的点播 HLS」，不能做成通用下载器。
+
+## 14. 镜像音频路由与音量 · 镜像 · 3/S
+
+**做什么**：镜像设置里增加「声音输出」：iPhone / 安卓设备 / 静音，以及镜像音量滑杆。退出镜像时恢复设备原音量。
+
+**为什么**：现在 `MirrorSession.start` 固定 `enableAudio: true`，并且启动时把设备媒体音量压低/静音，退出再恢复。用户可能希望声音留在电视/音箱，或者完全静音。参数其实已经有了，只是没有 UI。
+
+**实现**：
+- `MirrorQualitySettings` 增加 `audioMode` 和 `volumeScale`，存 UserDefaults。
+- `MirrorSession.start` 的 `adbOptions` 增加 `enableAudio`（false 时桥接层会映射成 `--no-audio`）和 `volumeScale`；`ScrcpyAudioVolumeScale` 已在桥接层存在。
+- 在 `MirrorQualitySheet` 增加分段选择；镜像浮层可再放一个音量快捷键。
+
+**风险**：Android 10+ 对音频采集有限制；蓝牙/耳机路由复杂；音画不同步；静音/恢复逻辑要和现有 `muteDeviceAudio` 合并，避免退出后设备仍然静音。
+
+## 15. 字幕编码与自动匹配 · 投屏 · 3/S
+
+**做什么**：挂载字幕时检测 UTF-8/UTF-16/GB18030，统一转成 UTF-8 SRT；投屏本地视频时自动找同目录、同文件名的 `.srt`；遇到 `.ass/.ssa` 提示电视可能不认。
+
+**为什么**：中文 SRT 很多是 GBK/GB18030，直接按字节发给电视会乱码。现有 `CastModel.attachSubtitle` 只把原始 Data 写成 `.srt`，没有编码转换，也没有自动匹配。
+
+**实现**：
+- `CastModel.attachSubtitle` 读 Data 后先做 BOM/UTF-8 校验，失败再用 `CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))` 解码，最后写 UTF-8。
+- 设备文件投屏时（见第 2 项），如果同目录存在同名 `.srt`，一并拉取并挂载。
+- 复用现有 `writeTempFile`、`MediaServer.publish`、`SOAP.cast` 和进度恢复逻辑。
+
+**风险**：编码猜测可能错；ASS 的样式/定位 DLNA 不支持；字幕时间轴和视频版本不匹配；转换失败时保留原文件并提示，不要静默替换。
+
+## 16. 镜像内截图/录屏 · 镜像 · 3/S
+
+**做什么**：镜像浮层侧栏加「截图」「录屏」两个按钮，直接调用现有 `captureScreenshot` / `startRecording`，完成后提示保存位置。
+
+**为什么**：现在截图/录屏在信息页，镜像全屏时看不到。用户看到画面想截图，必须先退出镜像。
+
+**实现**：
+- `MirrorOverlayController` 增加按钮和回调；`MirrorSession` 持有 `AdbModel`，直接调 `adb.captureScreenshot()`、`adb.startRecording()` / `stopRecording()`。
+- 录屏参数沿用 `AdbRecordOptionsSheet` 的上次设置；需要改参数时先退出镜像或弹一个小面板。
+- 截图/录屏结果复用现有相册保存和 `AppNotice`。
+
+**风险**：`screenrecord` 和镜像同时跑会增加设备负载；录屏期间旋转/息屏可能失败；浮层按钮多后侧栏变长，需要滚动或分组。
+
+## 17. 危险操作确认与本地审计 · 打磨 · 3/S
+
+**做什么**：卸载、清除数据、批量卸载、强杀进程、冻结系统应用、授予/撤销权限前，弹出明确说明影响的确认框。新增本地操作记录（时间、设备、动作、结果），可在「关于」或日志页查看和清空。
+
+**为什么**：现在 `uninstall`、`clearData`、`uninstallSelected` 都是一键执行；批量卸载选错一次就不可逆。操作记录也能帮用户回想「刚才停了哪个应用」。
+
+**实现**：
+- `AdbView` / `AdbPanels` 加 `md3Dialog`，文案写清「会删除数据」「需要重新登录」「影响其他用户」等。
+- `AdbModel` 增加最近 N 条 `AuditEntry`，存 UserDefaults；`clearPairingData` 时一并清空。
+- 复用 `append` / `AppNotice` 显示结果；不要记录通知内容、密码、配对码等敏感字段。
+
+**风险**：确认过多会让用户麻木；审计日志本身可能含包名/路径，只存本地；这不是安全边界，不能替代系统权限。
+
+## 18. Face ID / 应用锁 · 打磨 · 3/S
+
+**做什么**：可选开启「打开 App 时验证 Face ID」，或在执行卸载/清数据/冻结等动作前验证。验证失败回退设备密码。
+
+**为什么**：ADB 控制权限很大，手机借给别人或放在桌上时，应用锁能挡一下误操作。实现成本低，系统框架直接支持。
+
+**实现**：
+- `LocalAuthentication` 的 `LAContext.evaluatePolicy(.deviceOwnerAuthentication, ...)`；设置项存 UserDefaults。
+- 根 `Info.plist` 增加 `NSFaceIDUsageDescription`；没有这个键时 Face ID 会直接失败。
+- 在 `AdbToolkitApp` / `AdbView.onAppear` 或危险动作入口调用；失败时显示原因，不锁死。
+- 复用现有 `MDDialog` 和 `AppNotice`。
+
+**风险**：Face ID 不可用/被锁定时要有密码回退；模拟器不支持；用户可能觉得烦，默认关闭；它不能防止已解锁设备上的恶意操作，只是操作门槛。
+
+## 19. 扫安卓屏幕上的配对二维码 · ADB · 3/M
+
+**做什么**：配对页增加「扫码配对」，用 iPhone 相机扫安卓「使用二维码配对设备」屏幕上显示的二维码，解析出服务名和密码后直接配对。
+
+**为什么**：现在只支持「iPhone 显示二维码，安卓扫」。安卓端也会显示二维码给主机扫，相机路径步骤更少，而且在安卓相机坏掉/不方便扫时仍然可用。
+
+**实现**：
+- `AVCaptureSession` + `AVCaptureMetadataOutput` 的 `.qr` 类型；识别到字符串后交给 `ADBPairing.parseQRCode`（已存在，支持 `WIFI:T:ADB;S:...;P:...;;`）。
+- 调 `ADBServiceBrowser.discoverPairingService(serviceName:timeout:)`，再走 `ADBPairing.pair(host:port:qrPassword:)`。
+- 根 `Info.plist` 增加 `NSCameraUsageDescription`；扫码页复用 `QRCodePairingView` 的状态/步骤布局。
+- 相机权限被拒时退回手动输入配对码。
+
+**风险**：二维码格式/转义差异；相机权限；扫码后配对服务可能已经换端口；安卓屏幕反光/亮度；需要真机验证。
+
+## 20. 投屏队列持久化 · 投屏 · 3/S
+
+**做什么**：把当前队列、当前播放项、循环模式、睡眠定时保存到本地；App 被杀后重开可以恢复队列，默认暂停，不自动播放。
+
+**为什么**：现在队列只在内存里，切后台被系统杀掉就全丢。用户排了十几条视频，回来要重新选。
+
+**实现**：
+- `MediaItem` 目前不是 Codable；新增 `QueueSnapshot: Codable`，只存标题、kind、本地文件路径、remoteURL、subtitleURL、byteSize。
+- 在 `CastModel` 的队列变更处节流保存到 UserDefaults/JSON；启动时恢复并校验本地文件是否存在，缺失的条目标记出来。
+- 复用 `pruneTempFiles` 的保留规则，避免恢复后文件已经被清掉。
+
+**风险**：临时文件会被系统清理；安全作用域 URL 不能长期保存；恢复后自动播放会吓到用户；队列很大时 JSON 体积要限制。
+
+## 21. 日志过滤增强 · ADB · 3/M
+
+**做什么**：在现有等级 + 关键字过滤上，增加按 tag、pid、包名过滤，崩溃/ANR 快捷筛选，以及保存常用过滤预设。
+
+**为什么**：`logcat -v threadtime` 输出量很大，现在只能按等级和关键字粗筛。排查某个应用或某个 tag 时，关键字会误匹配正文。
+
+**实现**：
+- `LogcatLine` 已经解析 threadtime；补充 tag/pid 字段，或按行做结构化解析。
+- 包名 → pid 用 `pidof <pkg>`；pid 变化时刷新。
+- `AdbModel.logcatQuery` / `logcatLevel` 旁边加 tag/pid 输入和预设菜单，预设存 UserDefaults。
+- 导出沿用 `exportLogcat`，只是过滤条件更多。
+
+**风险**：高吞吐时正则/多条件过滤会卡主线程；不同 Android 版本的 logcat 格式略有差异；pid 复用；预设要能一键清空。
+
+## 22. 一键 bugreport / 诊断包 · ADB · 3/S/M
+
+**做什么**：生成一份可分享的诊断材料：App 版本、设备信息、发现报告、当前过滤日志、最近操作记录；需要更深时再触发 `adb bugreport` 并拉回设备生成的 zip。
+
+**为什么**：现在只能导出 logcat 或截图，用户报问题时缺少设备/网络/版本上下文。支持成本低，能明显减少来回问。
+
+**实现**：
+- 轻量诊断包用纯文本/JSON 写到 Documents，复用 `Info`、`DiscoveryReport`、`filteredLogcat`、`AuditEntry`；用 `ActivityShareSheet` 分享。
+- `adb bugreport` 由设备端生成 zip，`client.shell("bugreport")` 或 `pullFile` 拉回；显示进度和取消。不要自己实现 zip。
+- 生成前提示可能包含设备标识/日志内容，由用户决定是否分享。
+
+**风险**：`bugreport` 很大、很慢；不同 ROM 输出路径不同；包含敏感信息；不要自动上传到任何服务。
+
+## 23. 画中画镜像 · 镜像 · 5/L
+
+**做什么**：把安卓镜像缩小到 iOS 画中画窗口，用户可以在使用其它 iPhone App 的同时继续看/操作安卓画面。
+
+**为什么**：当前镜像是全屏 SDL 窗口，退出就停。PiP 是 iOS 上唯一合法的「后台继续看视频」路径，对监控、挂机、演示都很有价值。
+
+**实现**：
+- 技术验证优先：scrcpy-mobile 现在把解码帧交给 SDL 渲染，PiP 需要 `AVSampleBufferDisplayLayer` + `AVPictureInPictureController`。需要评估是在 `ScrcpyBridge` 暴露解码后的 `CVPixelBuffer`，还是增加第二条渲染路径。
+- 触摸在 PiP 窗口里不可用，至少保证能看；控制仍回全屏。
+- 音频走 `AVAudioSession` 的 playback 类别，退出时恢复。
+
+**风险**：改动落在 Vendor 外的桥接层，但会碰 scrcpy 渲染路径；PiP 对内容类型/尺寸有要求；后台音频和 App Store 审核；实现量远大于普通 UI 功能。先做 spike，不要直接排期。
+
+## 24. 传输队列与重试 · ADB · 4/L
+
+**做什么**：上传/下载支持排队、逐项进度、单独取消、失败重试；可选同时跑 1–2 个任务，不再一次只能传一个文件。
+
+**为什么**：现在 `downloadingName` / `uploadingName` 是单任务状态，文件页按钮在传输期间被禁用。批量搬文件只能等一个完成再点下一个。
+
+**实现**：
+- 把 `AdbModel` 里的 `downloadTask` / `uploadTask` 抽成 `TransferQueue`（actor 或 MainActor 状态机），每个任务复用 `ADBClient.pullFile/pushFile`。
+- 先做串行队列，稳定后再开 2 并发；ADB 多 stream 并发需要确认设备端和 `maxData` 行为。
+- 复用现有进度节流、取消清理、`uniqueDestination` 和错误回显。
+
+**风险**：`AdbModel` 已经是 God Object（FOLLOW-UP 第 4 项），直接加队列会更乱；并发 ADB 流可能互相影响；取消/重试要避免重复文件。建议先拆 model 再做。
+
+## 25. iPad 自适应布局 · 打磨 · 4/L
+
+**做什么**：iPad 横屏用 MD3 navigation rail + 内容区，竖屏/分屏按宽度切换；手机继续用底部/顶部 tab。信息、应用、文件、日志、遥控、终端都能利用宽屏。
+
+**为什么**：现在界面按手机宽度设计，iPad 上大量横向空白；MD3-AUDIT 也指出 `MDNavigationBar` 零调用、没有 navigation rail。
+
+**实现**：
+- `MD3Kit.swift` 增加 `MDNavigationRail`（80 宽、32 indicator、secondaryContainer 选中态），复用现有 `MDType` / `MDShape`。
+- `AdbView` 用 `horizontalSizeClass` 在 rail + 内容 / 现有 tab 之间切换；`ContentView` 投屏页可在宽屏做左右分栏（设备列表 + 播放控制）。
+- 不改手机布局的行为。
+
+**风险**：iPad 分屏/台前调度下宽度会动态变化；状态和 sheet 的呈现位置要重新检查；没有 iPad 真机时只能编译验证。
+
+## 26. 多设备会话 · ADB · 4/L
+
+**做什么**：同时保留多台已连接设备（手机、电视、盒子），顶部切换当前设备；每个设备保留自己的文件路径、应用列表、日志和终端会话。镜像同一时间只允许一台。
+
+**为什么**：现在 `AdbModel` 只有一个 `client` / `connectedHost`，换设备会清空上一个设备的状态。用户同时调试手机和电视时，只能反复重连。
+
+**实现**：
+- 依赖 `AdbModel` 拆分：把连接、文件、应用、日志、传输拆成 per-device `DeviceSession`，外层 `SessionStore` 管当前设备。
+- `ADBClient` 本身可以多实例；历史记录和自动重连沿用现有逻辑。
+- UI 顶栏加设备切换菜单；危险操作明确显示目标设备名称。
+
+**风险**：这是架构级改动，不是加一个数组；scrcpy 全局状态只能有一个会话；内存/连接数增加；后台多连接会加速耗电。建议在 `AdbModel` 拆分完成后再做。
+
+## 27. 镜像投到 DLNA 电视 · 镜像 + 投屏 · 4/L
+
+**做什么**：把实时镜像流投到 DLNA 电视，iPhone 当遥控器/中转，电视显示安卓画面。声音可选转发。
+
+**为什么**：现在的投屏只能播文件，镜像只能看 iPhone。把两者结合，能在电视上看安卓游戏/演示/直播 App，不需要额外硬件。
+
+**实现**：
+- 研究路径：scrcpy 输出 H.264，需要封装成电视可接受的 MPEG-TS/HLS，再通过 `MediaServer` 的本地 HTTP 提供；`SOAP.cast` 用 `SetAVTransportURI` 起播。
+- 封装优先用已经链接进 App 的 Vendor FFmpeg（libavformat/libavcodec），不要手写 MPEG-TS muxer；`Package.swift` 已经链接这些库。
+- `MediaServer` 目前是文件路由（`publish(fileURL:mime:)`），需要增加一个 chunked/live 路由；`UPnPCast` 的 DIDL 需要写 live 的 `protocolInfo`。
+- 先做技术 spike：找一台电视验证 H.264/TS 的 DLNA 直播兼容性，再决定是否投入。
+
+**风险**：DLNA 对直播流的支持极不统一；延迟、音画同步、seek 都没有标准答案；CPU/发热高；部分电视要求 Content-Length。不要在没有真机验证前承诺。
+
+## 28. 安卓相机作为无线摄像头 · 镜像 · 4/M-L
+
+**做什么**：把安卓手机/旧手机的后置或前置相机画面镜像到 iPhone，当作无线摄像头/监视器使用。
+
+**为什么**：旧安卓手机可以变成网络摄像头，不需要在安卓端装 App。scrcpy 新版本支持 `--video-source=camera`，与现有镜像链路天然契合。
+
+**实现**：
+- `ScrcpyADBClient.m` 的 `optionArgumentKeyMapping` 增加 `videoSource -> --video-source`、`cameraId`、`cameraFacing`、`cameraSize` 等参数；UI 放在镜像模式选择里。
+- 复用 `MirrorView` 的显示、截图、录屏；相机模式不需要触摸转发。
+- 启动前检查设备相机是否被占用，失败时回退普通镜像。
+
+**风险**：当前 vendor 的 scrcpy server 是否支持 camera source 必须先确认；相机权限/占用/厂商实现差异；没有音频；部分设备只支持特定分辨率；相机模式可能和虚拟显示/音频参数冲突。
+
+## 29. 英文界面本地化 · 打磨 · 4/L
+
+**做什么**：把界面文案抽到 String Catalog / `Localizable.strings`，提供英文；跟随系统语言，中文仍是默认。
+
+**为什么**：项目是 MIT 开源，README 和 release 面向国际用户，但 App 只有中文。英文界面能扩大使用面，也能逼着把散落的硬编码文案收口。
+
+**实现**：
+- 用 Xcode String Catalog（`.xcstrings`）或 `Localizable.strings`；把 `Text("…")`、`AppNotice`、错误文案、按钮标题逐步替换为 `String(localized:)`。
+- 先做高频路径：连接/配对、文件、镜像、投屏、错误提示；关于页和长说明后做。
+- 保留中文原文作为开发语言，英文翻译单独审。
+
+**风险**：文案量很大，容易漏；布局变长；动态拼接字符串（如「已连接 \(host)」）要用格式化占位符；没有本地化基础设施时一次性改完风险高。建议分页面提交。
+
+## 30. Material You 种子色/主题切换 · 打磨 · 3/L
+
+**做什么**：提供几套 M3 种子色（蓝、绿、紫、橙）和「跟随系统/浅色/深色」选择，所有 MD3 token 随主题切换；不做从 iOS 壁纸取色。
+
+**为什么**：现在 `Theme.swift` 是固定 Google blue。M3 的个性化是产品卖点之一，用户也希望界面不要和应用图标/壁纸完全不搭。iOS 没有公开的壁纸主色 API，所以只能做「种子色选择」而不是真正的 Material You 动态取色。
+
+**实现**：
+- 短期：在 `Theme.swift` 预生成 3–4 套亮/暗 token，`ThemeController` 用 `@Published` 选当前套；视图通过 Environment 或把静态 `Color.md3*` 改成从 `ThemeController.shared` 读。
+- 长期：引入 HCT/ tonal palette 计算（自己实现工作量大，可先手写预计算值）。
+- 复用现有 `Color.md3(light:dark:)` 和所有 MD3Kit 组件；不新增依赖。
+
+**风险**：`Color.md3*` 是静态 token，全 App 约几百处引用，改成动态主题是大范围重构；对比度和深色模式要逐套检查；不要为了「动态取色」引入不成熟的第三方库。
+
+---
+
+## 其他可选小项
+
+这些不值得单独开大任务，但可以顺手做：
+
+| 功能 | 做什么 | 为什么 | 实现 | 成本 | 风险 |
+| --- | --- | --- | --- | --- | --- |
+| 命令片段收藏 | 把 `quickCommands` 变成可编辑/收藏/排序，支持变量占位 | 现在 12 条写死，用户常用命令记不住 | `AdbModel.quickCommands` + UserDefaults；终端页复用 | S | 命令注入仍要 `adbShellQuote`；不要让片段静默执行危险命令 |
+| 传输/录屏期间保持屏幕常亮 | 任务开始设 `UIApplication.shared.isIdleTimerDisabled = true`，结束恢复 | 大文件传输时 iPhone 自动锁屏会断 | 复用现有任务开始/结束点 | S | 忘记恢复会耗电；只在该任务期间开启 |
+| 投屏设备别名/收藏 | 给电视/盒子起名、置顶、隐藏 | 同一网络设备多，名字常是型号 | 复用 `PairRecord` 的历史存储思路 | S | 设备 IP 变化后别名要按序列号/名称匹配 |
+| 远程文本文件编辑 | 预览页对小型文本文件提供编辑并保存回设备 | 改配置/脚本不用导出再上传 | 复用 `pullFile` / `pushFile`、`FilePreview` | M | 编码、换行、权限、大文件；默认只允许 <1MB 文本 |
+| ADB reverse 端口转发 | 把设备端口映射到 iPhone 上的本地服务 | 让安卓 App/浏览器访问 iPhone 上的调试服务 | ADBKit 增加 `reverse:forward:` 服务和本地监听 | L | 需要新协议/监听生命周期；iOS 后台限制；使用场景窄 |
+| 应用数据备份/恢复 | 对 debuggable 应用走 `run-as`，root 设备走 `su` | 开发/迁移数据 | `run-as <pkg> tar` + pull/push | M/L | 非 root、非 debuggable 不可用；不能承诺通用备份 |
+
+## iOS 平台限制与不做项
+
+这些不是「还没排期」，而是当前平台/依赖下不应该承诺的功能：
+
+| 限制 | 说明 | 结论 |
+| --- | --- | --- |
+| 后台投屏/镜像 | iOS 会在 App 进入后台后挂起进程；本地 HTTP 服务和镜像会话都会停。`beginBackgroundTask` 只有很短宽限期，静音音频保活既不可靠也不适合上架。 | 投屏/镜像明确要求前台；画中画只能解决「看」，不能解决「持续服务」 |
+| USB OTG / USB ADB | iOS App 不能像桌面一样枚举 USB 设备、跑 `adb` 主机协议，也不能靠 USB 执行 `adb tcpip 5555`。 | 只支持无线 ADB；Android 11+ 用无线调试配对，老设备要求 5555 已开启 |
+| AirPlay / Chromecast 控制 | iOS 没有公开 API 去控制任意 AirPlay/Chromecast 会话；`AVRoutePickerView` 只服务 App 自己的 AVPlayer；Google Cast 需要集成 SDK 和设备认证。 | 继续只做 DLNA；不要把「停止其他设备」扩展到 AirPlay/Chromecast |
+| DRM / 受保护内容 | FairPlay/Widevine、HDCP、需要登录的流媒体不能被转封装或代理；HLS 导出也会失败。 | HLS 功能只处理无保护点播；遇到 DRM 明确报错 |
+| 通知回复/删除 | ADB shell 没有稳定、跨版本的 `dismiss` / `reply` 命令；通知监听需要用户授权 listener。 | 只读通知 + 打开应用；不画回复/删除按钮 |
+| 应用数据备份 | `adb backup` 已废弃，Android 12+ 基本不可用；非 root 只能 `run-as` debuggable 应用。 | 不作为通用功能；只在明确标注限制时提供 |
+| 系统级端口监听 | iOS App 只能在自己的沙盒内监听，不能把 iPhone 变成局域网通用网关；本地网络权限和组播 entitlement 还会限制发现。 | 本地 HTTP 服务只用于当前投屏/传输，不承诺公网/跨网段 |
+| 跨 VLAN / 子网发现 | mDNS/SSDP 默认不出子网，路由器 AP 隔离也会阻断。 | 手动输入 IP 仍可连；不承诺自动发现 |
+| 屏幕录制音频 | Android `screenrecord` 的音频能力随版本/厂商变化；scrcpy 音频转发只覆盖镜像会话。 | 录屏功能保持现有视频为主；音频需求走镜像录音另评估 |
+| Widget / Live Activity / 分享扩展 | 需要额外的 extension target，xtool 对多 target 打包的支持要单独验证。 | 不放进近期路线；先确保主 App 稳定 |
+| App Store 审核 | ADB shell、安装 APK、冻结系统应用等能力在 App Store 分发时可能被质疑；当前项目以未签名 IPA 侧载为主。 | 文档和关于页要写清用途；不要把这些能力包装成绕过系统限制 |
+
+## 建议落地顺序
+
+1. **系统应用冻结/恢复**：S，先做关键包黑名单和确认框，真机覆盖电视/手机各一台。
+2. **文件打开方式**：S，先接 APK 和视频，验证 Info.plist 合并后系统分享里能出现。
+3. **运行时权限**：S，先只做 dangerous 权限，避免权限列表过长。
+4. **设备文件投电视**：M，先做单文件 + 进度 + 取消，批量/文件夹后补。
+5. **镜像内中文输入**：S，先验证剪贴板同步时序和 `KEYCODE_PASTE`，再补输入框。
+6. **虚拟显示 / 镜像触摸验证**：M，先验证 scrcpy server 能力，再决定是否投入多指改造。
+
+验证说明：本次只写文档，没有改代码，也没有在 Linux 上编译 iOS target。涉及 ADBKit 协议层的新增项（如果为 split 流式安装新增会话方法，或做 ADB reverse 转发）需要在有 Swift 工具链的机器上 `cd ADBKit && swift test`；涉及 UI、镜像、投屏的功能必须在 xtool + 真机上验证，不能只靠阅读代码判断可用。
