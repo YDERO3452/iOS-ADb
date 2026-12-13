@@ -138,6 +138,160 @@ enum SOAP {
         try? await run(device) { try await $0.volume() }
     }
 
+    // MARK: - AVTransport 多实例
+
+    /// 本工程从 UPnPCast 用到的封装只覆盖 InstanceID=0 的常用动作；
+    /// GetMediaInfo、SetAVTransportURI 和多实例探测没有现成入口，这里直接发 SOAP。
+    struct TransportInstance {
+        let id: Int
+        let state: String
+        let uri: String
+
+        var isPlaying: Bool { state == "PLAYING" }
+        var isPaused: Bool { state == "PAUSED_PLAYBACK" || state == "PAUSED" }
+        var isLoaded: Bool { !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        /// 有加载中的 URI 且处于播放/暂停：说明这个实例占着 DLNA 通道。
+        /// PAUSED 也算，清掉 URI 才不会一按播放又接着放。
+        var isActive: Bool {
+            (isPlaying || isPaused) && isLoaded
+        }
+
+        /// 停完回读时用：PLAYING 就算还占着（即使 URI 没报出来），
+        /// PAUSED 只有 URI 还挂着才会自动续播。
+        var holdsPlayback: Bool {
+            isPlaying || isActive
+        }
+    }
+
+    struct InstanceProbe {
+        var sawResponse = false
+        var instances: [TransportInstance] = []
+
+        var active: [TransportInstance] { instances.filter(\.isActive) }
+    }
+
+    static func probeInstances(device: CastDevice) async -> InstanceProbe {
+        guard let controlURL = device.controlURL else { return InstanceProbe() }
+        return await withTaskGroup(of: TransportInstance?.self) { group -> InstanceProbe in
+            for id in 0...3 {
+                group.addTask {
+                    guard let xml = await perform("GetTransportInfo", instanceID: id, controlURL: controlURL),
+                          let raw = xmlValue("CurrentTransportState", in: xml) else { return nil }
+                    let state = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    // 只有播放/暂停中的实例才值得再查 URI；停着的查了也不会去动它
+                    var uri = ""
+                    if state == "PLAYING" || state == "PAUSED" || state == "PAUSED_PLAYBACK" {
+                        let media = await perform("GetMediaInfo", instanceID: id, controlURL: controlURL)
+                        uri = media.flatMap {
+                            xmlValue("CurrentURI", in: $0) ?? xmlValue("AVTransportURI", in: $0)
+                        } ?? ""
+                    }
+                    return TransportInstance(id: id, state: state, uri: uri)
+                }
+            }
+            var probe = InstanceProbe()
+            for await instance in group {
+                guard let instance else { continue }
+                probe.sawResponse = true
+                probe.instances.append(instance)
+            }
+            probe.instances.sort { $0.id < $1.id }
+            return probe
+        }
+    }
+
+    static func stop(device: CastDevice, instanceID: Int) async -> Bool {
+        guard let controlURL = device.controlURL else { return false }
+        return await perform("Stop", instanceID: instanceID, controlURL: controlURL) != nil
+    }
+
+    /// 有的固件 Stop 后会把还挂着的 URI 重新捡起来播，必须把 URI 清空断根
+    static func clearURI(device: CastDevice, instanceID: Int) async -> Bool {
+        guard let controlURL = device.controlURL else { return false }
+        let extra = "<CurrentURI></CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
+        return await perform("SetAVTransportURI", instanceID: instanceID,
+                             controlURL: controlURL, extra: extra) != nil
+    }
+
+    private static let probeSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 2.2
+        configuration.timeoutIntervalForResource = 2.8
+        configuration.waitsForConnectivity = false
+        configuration.allowsCellularAccess = false
+        return URLSession(configuration: configuration)
+    }()
+
+    private static func perform(_ action: String, instanceID: Int,
+                                controlURL: URL, extra: String = "") async -> String? {
+        // 设备描述里基本都是 AVTransport:1；版本号对不上会被严格固件当未知动作拒掉
+        let service = "urn:schemas-upnp-org:service:AVTransport:1"
+        let body = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+        <s:Body>
+        <u:\(action) xmlns:u="\(service)">
+        <InstanceID>\(instanceID)</InstanceID>\(extra)
+        </u:\(action)>
+        </s:Body>
+        </s:Envelope>
+        """
+
+        var request = URLRequest(url: controlURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 2.2
+        request.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
+        request.setValue("\"\(service)#\(action)\"", forHTTPHeaderField: "SOAPAction")
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpBody = Data(body.utf8)
+
+        guard let (data, response) = try? await probeSession.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func xmlValue(_ tag: String, in xml: String) -> String? {
+        let parser = TagValueParser(tags: [tag])
+        let xmlParser = XMLParser(data: Data(xml.utf8))
+        xmlParser.delegate = parser
+        _ = xmlParser.parse()
+        return parser.values[tag]
+    }
+
+    private final class TagValueParser: NSObject, XMLParserDelegate {
+        private let tags: Set<String>
+        private(set) var values: [String: String] = [:]
+        private var current: String?
+        private var buffer = ""
+
+        init(tags: Set<String>) {
+            self.tags = tags
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?,
+                    attributes attributeDict: [String: String] = [:]) {
+            guard tags.contains(elementName) else { return }
+            current = elementName
+            buffer = ""
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard current != nil else { return }
+            buffer += string
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?) {
+            guard current == elementName else { return }
+            values[elementName] = buffer
+            current = nil
+            buffer = ""
+        }
+    }
+
     // MARK: - 格式化
 
     static func timecode(_ seconds: Double) -> String {

@@ -71,7 +71,7 @@ struct ContentView: View {
         ])
 .md3Dialog(
             title: "停止其他设备上的投屏？",
-            message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只在你自己的网络、且确认没人在用时再操作。",
+            message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只有走 DLNA 投的内容能停，AirPlay/Chromecast/厂商投屏和电视自带播放器不在控制范围内。只在你自己的网络、且确认没人在用时再操作。",
             isPresented: $confirmStopOthers,
             actions: [
                 MDDialogAction(title: "取消") { confirmStopOthers = false },

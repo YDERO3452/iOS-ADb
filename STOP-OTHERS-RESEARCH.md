@@ -19,3 +19,13 @@
 3. 尝试 InstanceID 0..3 逐个查状态，对 PLAYING 的实例发 Stop（注意副作用评估）。
 4. 扫描时识别设备支持的协议（Bonjour _airplay/_googlecast 等已在 NSBonjourServices），界面标注「可停/不可停」。
 5. 诊断日志：记录每台设备的 transportState、URI、Stop 响应码，方便用户反馈。
+
+## 用户补充（重要）
+用户在安卓上用过一款软件，能停别人正在投的、也能停投完关了 App 还在播的。
+说明：DLNA 无会话所有权，任何控制点都能 Stop 同一渲染器——那款安卓软件就是做对了 DLNA 控制点。
+所以我们停不了更可能是实现问题而非协议问题：
+- 扫描没发现真正在播的渲染器（软件渲染器如乐播投屏端口/描述不同，被我们的发现过滤掉了）
+- controlURL 取错（设备描述里多个 service/embedded device，取了第一个而非正在播的）
+- SOAP 请求格式被电视静默拒绝（SOAPACTION 头、InstanceID、命名空间）
+- Stop 发给了列表里的设备，但播放的是同 IP 的另一个渲染器服务
+排查：诊断日志记录每台发现设备的描述 URL、controlURL、transportState、URI、Stop 响应；和能停的安卓软件对比发现结果。

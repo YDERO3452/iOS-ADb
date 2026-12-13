@@ -1011,6 +1011,12 @@ final class CastModel: ObservableObject {
         }
     }
 
+    private enum StopOtherResult {
+        case stopped
+        case notInDLNAChannel
+        case failed
+    }
+
     /// 向自己正在投的设备之外的所有可控制设备发送 Stop，打断别人正在投的内容。
     /// 列表里只剩自己的投屏目标时（比如同投了两台），先补扫一轮：
     /// 进控制页时那次扫描早就跑完了，之后才开机的电视只能靠这次发现。
@@ -1021,51 +1027,110 @@ final class CastModel: ObservableObject {
             await scanForOtherDevices()
             others = stoppableOtherDevices()
         }
-        let found = others.count
-        guard found > 0 else {
+        guard !others.isEmpty else {
             show(isCasting ? "没有发现其他可控制的设备（自己正在投的那台不算）"
                            : "没有发现可控制的设备，确认电视已开机并在同一 Wi-Fi")
             return 0
         }
 
-        var succeeded = 0
-        await withTaskGroup(of: Bool.self) { group in
+        show("正在检查 \(others.count) 台设备的 DLNA 状态…")
+        var stopped: [String] = []
+        var notDLNA: [String] = []
+        var failed: [String] = []
+        await withTaskGroup(of: (String, StopOtherResult).self) { group in
             for device in others {
-                group.addTask { await Self.stopAndVerify(device) }
+                group.addTask {
+                    let result = await Self.stopAndVerify(device)
+                    return (device.name, result)
+                }
             }
-            for await success in group where success {
-                succeeded += 1
+            for await (name, result) in group {
+                switch result {
+                case .stopped: stopped.append(name)
+                case .notInDLNAChannel: notDLNA.append(name)
+                case .failed: failed.append(name)
+                }
             }
         }
 
-        if succeeded > 0 {
-            show("找到 \(found) 台其他设备，已发送停止，\(succeeded) 台成功")
-        } else {
-            show("找到 \(found) 台其他设备，停止指令都没成功（可能不是在播 DLNA 投屏）")
-        }
-        return succeeded
+        reportStopOthers(stopped: stopped, notDLNA: notDLNA, failed: failed)
+        return stopped.count
     }
 
+    /// 停之前先确认对方在 DLNA 通道里：状态是 PLAYING/PAUSED 且挂着自己的 URI。
+    /// 满足才 Stop + 清 URI + 回读；状态不对就直说停不了，不把 200 当成功。
+    private nonisolated static func stopAndVerify(_ device: CastDevice) async -> StopOtherResult {
+        let before = await SOAP.probeInstances(device: device)
+        guard before.sawResponse else {
+            // 直接 SOAP 可能撞上服务版本/命名空间差异，退回 UPnPCast 再试 InstanceID=0
+            return await stopViaLibrary(device)
+        }
+        var targets = before.active
+        guard !targets.isEmpty else { return .notInDLNAChannel }
 
-    /// 发 Stop 后回读状态确认真停了。有些电视对 Stop 只回成功不执行，
-    /// 还在播就先 Pause 再 Stop 一次；两次都不停才算失败，不报假成功。
-    private static func stopAndVerify(_ device: CastDevice) async -> Bool {
-        for attempt in 0..<2 {
-            do {
-                if attempt == 1 { try? await SOAP.pause(device: device) }
-                try await SOAP.stop(device: device)
-            } catch {
-                if attempt == 1 { return false }
-                continue
+        var stopAccepted = false
+        for _ in 0..<2 {
+            for instance in targets {
+                // 只碰已经在播/暂停、且带着 URI 的实例；空闲实例一律不发 Stop
+                if await SOAP.stop(device: device, instanceID: instance.id) {
+                    stopAccepted = true
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                _ = await SOAP.clearURI(device: device, instanceID: instance.id)
             }
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard let state = await SOAP.transportState(device: device) else {
-                // 读不到状态但 Stop 被接受：多数电视停了就不回状态查询，按成功算
-                return true
+
+            let after = await SOAP.probeInstances(device: device)
+            guard after.sawResponse else {
+                // 停完不回状态查询的固件不少；Stop 被接受才认成功
+                return stopAccepted ? .stopped : .failed
             }
-            if state == .stopped || state == .noMedia { return true }
+            targets = after.instances.filter(\.holdsPlayback)
+            if targets.isEmpty { return .stopped }
         }
-        return false
+        return .failed
+    }
+
+    /// 直接 SOAP 读不到状态时的兜底：用 UPnPCast 的 InstanceID=0 封装。
+    /// 拿不到 URI 就无法区分通道，只能相信库读到的 transportState。
+    private nonisolated static func stopViaLibrary(_ device: CastDevice) async -> StopOtherResult {
+        guard let state = await SOAP.transportState(device: device) else { return .failed }
+        guard state == .playing || state == .paused || state == .transitioning else {
+            return .notInDLNAChannel
+        }
+        for _ in 0..<2 {
+            do {
+                try await SOAP.stop(device: device)
+            } catch {
+                return .failed
+            }
+            // 库没有清 URI 的接口，还是走直接 SOAP；失败不影响 Stop 的判定
+            _ = await SOAP.clearURI(device: device, instanceID: 0)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard let after = await SOAP.transportState(device: device) else {
+                // 停完不回状态查询的固件不少；Stop 被接受才认成功
+                return .stopped
+            }
+            if after == .stopped || after == .noMedia { return .stopped }
+        }
+        return .failed
+    }
+
+    private func reportStopOthers(stopped: [String], notDLNA: [String], failed: [String]) {
+        var parts: [String] = []
+        if !stopped.isEmpty { parts.append("已停止 \(stopped.count) 台") }
+        if !notDLNA.isEmpty { parts.append("\(notDLNA.count) 台不在 DLNA 通道（\(Self.label(notDLNA))）") }
+        if !failed.isEmpty { parts.append("\(failed.count) 台没停下来（\(Self.label(failed))）") }
+        var text = parts.joined(separator: "；")
+        if !notDLNA.isEmpty || !failed.isEmpty {
+            text += "。可能是 AirPlay/Chromecast/厂商投屏，也可能是控制地址没取对或设备没响应"
+        }
+        show(text, duration: 5_000_000_000)
+    }
+
+    private static func label(_ names: [String]) -> String {
+        let shown = names.prefix(2).joined(separator: "、")
+        return names.count > 2 ? "\(shown) 等" : shown
     }
 
     /// 自己正在投的设备（主设备 + 同投的副设备），停止其他设备时必须跳过，
@@ -1207,11 +1272,11 @@ final class CastModel: ObservableObject {
         }
     }
 
-    func show(_ text: String) {
+    func show(_ text: String, duration: UInt64 = 2_400_000_000) {
         toast = text
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            try? await Task.sleep(nanoseconds: duration)
             guard let self, !Task.isCancelled else { return }
             self.toast = nil
         }
