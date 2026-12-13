@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 xtool 产出的未签名 IPA 补上 Info.plist 配置与图标，输出 PingTou-unsigned.ipa"""
+"""把 xtool 产出的未签名 IPA 补上 Info.plist 配置与图标，输出 AdbToolkit-unsigned.ipa"""
 
 import os
 import plistlib
@@ -7,8 +7,8 @@ import shutil
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(ROOT, "xtool", "PingTou.ipa")
-OUT = os.path.join(ROOT, "PingTou-unsigned.ipa")
+SRC = os.path.join(ROOT, "xtool", "AdbToolkit.ipa")
+OUT = os.path.join(ROOT, "AdbToolkit-unsigned.ipa")
 TMP = "/tmp/pingtou_pack"
 
 # 营销版本号随功能大改手动升；构建号每次打包自动 +1
@@ -32,7 +32,7 @@ os.makedirs(TMP)
 with zipfile.ZipFile(SRC) as z:
     z.extractall(TMP)
 
-app = os.path.join(TMP, "Payload", "PingTou.app")
+app = os.path.join(TMP, "Payload", "AdbToolkit.app")
 plist_path = os.path.join(app, "Info.plist")
 with open(plist_path, "rb") as f:
     info = plistlib.load(f)

@@ -100,8 +100,8 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 依赖 Swift 6 工具链与 [xtool](https://github.com/xtool-org/xtool)（在 Linux 上运行，安装方式见其文档）。需要真终端，SwiftNIO 在伪终端外会触发 `epoll_ctl` 崩溃：
 
 ```sh
-script -qec "xtool dev build -c release --ipa"   # 产出 xtool/PingTou.ipa
-python3 pack.py                                  # 补 Info.plist、图标、版本；输出 PingTou-unsigned.ipa
+script -qec "xtool dev build -c release --ipa"   # 产出 xtool/AdbToolkit.ipa
+python3 pack.py                                  # 补 Info.plist、图标、版本；输出 AdbToolkit-unsigned.ipa
 ```
 
 `pack.py` 顶部的 `MARKETING_VERSION` 手改版本号，build 号由 `.build-number` 自增。
@@ -117,7 +117,7 @@ python3 pack.py                                  # 补 Info.plist、图标、版
 ## 目录结构
 
 ```
-Sources/PingTou/
+Sources/AdbToolkit/
 ├── App.swift              入口
 ├── AdbView.swift          ADB 主界面与 AdbModel
 ├── AdbExtras.swift        截图/录屏/安装/上传/性能采集
@@ -162,8 +162,8 @@ iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isVali
 构建走 [xtool](https://github.com/xtool-org/xtool)，没有 Xcode 工程文件：
 
 ```sh
-xtool dev build -c release --ipa   # 产出 xtool/PingTou.ipa
-python3 pack.py                    # 补 Info.plist 与图标，产出 PingTou-unsigned.ipa
+xtool dev build -c release --ipa   # 产出 xtool/AdbToolkit.ipa
+python3 pack.py                    # 补 Info.plist 与图标，产出 AdbToolkit-unsigned.ipa
 ```
 
 协议层 `ADBKit/` 是一个独立 SwiftPM 包，不链接 `Vendor/` 下的预编译静态库，因此可以脱离真机直接验证：
