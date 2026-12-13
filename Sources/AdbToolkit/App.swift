@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct PingTouApp: App {
+struct AdbToolkitApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = CastModel()
     @StateObject private var adb = AdbModel()

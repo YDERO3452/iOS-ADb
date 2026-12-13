@@ -6,15 +6,15 @@ let packageDir = Context.packageDirectory
 let scrcpyLibDir = "\(packageDir)/Vendor/scrcpy-mobile/libs/iphoneos/arm64"
 
 let package = Package(
-    name: "PingTou",
+    name: "AdbToolkit",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
     ],
     products: [
         .library(
-            name: "PingTou",
-            targets: ["PingTou"]
+            name: "AdbToolkit",
+            targets: ["AdbToolkit"]
         ),
     ],
     dependencies: [
@@ -54,7 +54,7 @@ let package = Package(
             ]
         ),
         .target(
-            name: "PingTou",
+            name: "AdbToolkit",
             dependencies: [
                 .product(name: "ADBKit", package: "ADBKit"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
@@ -62,7 +62,7 @@ let package = Package(
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),
             ],
-            path: "Sources/PingTou",
+            path: "Sources/AdbToolkit",
             resources: [
                 .copy("Resources/scrcpy-server"),
             ],

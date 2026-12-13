@@ -5,7 +5,7 @@ Package.resolved.bak
 
 # xtool 构建产物
 xtool/
-PingTou-unsigned.ipa
+AdbToolkit-unsigned.ipa
 *.ipa
 .build-number
 
