@@ -32,6 +32,12 @@ final class AdbModel: ObservableObject {
     @Published var info: [String: String] = [:]
     @Published var packages: [String] = []
     @Published var showSystemApps = false
+    /// 已冻结的包（`pm list packages -d`）。列表徽标和详情状态都读这里。
+    @Published var disabledPackages: Set<String> = []
+    /// 本设备最近冻结过的包。按序列号分开存，断开无线调试后还能回来恢复。
+    @Published var recentFrozen: [String] = []
+    /// 当前桌面启动器，用来挡住厂商自带的 launcher
+    @Published var homePackage: String?
     @Published var screenshot: UIImage?
     @Published var logcatOn = false
     @Published var logcatLines: [LogcatLine] = []
@@ -377,6 +383,9 @@ final class AdbModel: ObservableObject {
             thumbnails = [:]
             thumbnailOrder = []
             selectedPackages = []
+            disabledPackages = []
+            recentFrozen = []
+            homePackage = nil
             appDetail = nil
             statusRows = []
             processes = []
@@ -467,6 +476,7 @@ final class AdbModel: ObservableObject {
         // 拉列表期间换了设备：这是上一台的应用，写进去会对着错设备卸载/导出
         guard self.client === client else { return }
         packages = list
+        await loadDisabledPackages()
     }
 
     func toggleSystemApps() async {
@@ -1155,6 +1165,9 @@ final class AdbModel: ObservableObject {
         thumbnailOrder = []
         statusRows = []
         selectedPackages = []
+        disabledPackages = []
+        recentFrozen = []
+        homePackage = nil
         appDetail = nil
         resetLogcatBuffer()
         logcatLines.removeAll()
@@ -1237,6 +1250,11 @@ struct AdbView: View {
     @State private var showSortMenu = false
     @State private var showFileMenu = false
     @State private var fileMenuTarget: FileEntry?
+    /// 等待确认的冻结目标；非空时弹出 MDDialog，确认后才执行
+    @State private var pendingFreeze: [String] = []
+    @State private var freezeMessage = ""
+    @State private var freezeRefusalMessage: String?
+    @State private var showRecentFrozen = false
     @State private var shellText = ""
     /// ↑/↓ 翻 shellHistory 时的位置；nil 表示没在翻，输入框里是用户自己的草稿
     @State private var historyCursor: Int?
@@ -1284,6 +1302,64 @@ struct AdbView: View {
             fileMenuTarget = nil
         })
         items.append(MDDialogAction(title: "取消") { fileMenuTarget = nil })
+        return items
+    }
+
+    /// 冻结前先在本地过一遍黑名单，再把要冻的包名列进确认框。
+    /// 关键包不进入确认流程，直接给出拒绝原因。
+    private func requestFreeze(_ packages: [String]) {
+        guard !packages.isEmpty else {
+            adb.notice = AppNotice(title: "冻结", message: "先选择要冻结的应用")
+            return
+        }
+        var allowed: [String] = []
+        var refused: [String] = []
+        for package in Set(packages).sorted() {
+            // 已冻结的不用再下一次 disable-user，免得把恢复记录重复一遍
+            guard !adb.disabledPackages.contains(package) else { continue }
+            if let reason = adb.freezeRefusalReason(for: package) {
+                refused.append("\(package)：\(reason)")
+            } else {
+                allowed.append(package)
+            }
+        }
+        guard !allowed.isEmpty else {
+            if refused.isEmpty {
+                adb.notice = AppNotice(title: "冻结", message: "选中的应用已经是冻结状态")
+            } else {
+                freezeRefusalMessage = refused.joined(separator: "\n")
+            }
+            return
+        }
+        var lines = ["将冻结 \(allowed.count) 个应用："]
+        lines.append(contentsOf: allowed.prefix(10))
+        if allowed.count > 10 { lines.append("…另有 \(allowed.count - 10) 个") }
+        if !refused.isEmpty {
+            lines.append("")
+            lines.append("已跳过 \(refused.count) 个关键应用：")
+            lines.append(contentsOf: refused.prefix(6))
+            if refused.count > 6 { lines.append("…") }
+        }
+        lines.append("")
+        lines.append("冻结会禁用应用但保留数据；恢复仍需这台设备能继续连上 ADB。")
+        freezeMessage = lines.joined(separator: "\n")
+        pendingFreeze = allowed
+    }
+
+    /// 最近冻结列表兼作恢复入口：点哪个就 pm enable 哪个
+    private func recentFrozenActions() -> [MDDialogAction] {
+        let frozen = adb.recentFrozen
+        var items = frozen.map { package in
+            MDDialogAction(title: "恢复 \(package)") {
+                Task { await adb.restorePackages([package]) }
+            }
+        }
+        if frozen.count > 1 {
+            items.insert(MDDialogAction(title: "全部恢复") {
+                Task { await adb.restorePackages(frozen) }
+            }, at: 0)
+        }
+        items.append(MDDialogAction(title: "取消") {})
         return items
     }
 
@@ -1487,6 +1563,36 @@ struct AdbView: View {
                     set: { if !$0 { adb.notice = nil } }
                 ),
                 actions: [MDDialogAction(title: "好") { adb.notice = nil }]
+            )
+            .md3Dialog(
+                title: "冻结 \(pendingFreeze.count) 个应用",
+                message: freezeMessage,
+                isPresented: Binding(
+                    get: { !pendingFreeze.isEmpty },
+                    set: { if !$0 { pendingFreeze = [] } }
+                ),
+                actions: [
+                    MDDialogAction(title: "取消") { pendingFreeze = [] },
+                    MDDialogAction(title: "冻结", destructive: true) {
+                        let targets = pendingFreeze
+                        pendingFreeze = []
+                        Task { await adb.freezePackages(targets) }
+                    }
+                ]
+            )
+            .md3Dialog(
+                title: "不能冻结",
+                message: freezeRefusalMessage ?? "",
+                isPresented: Binding(
+                    get: { freezeRefusalMessage != nil },
+                    set: { if !$0 { freezeRefusalMessage = nil } }
+                ),
+                actions: [MDDialogAction(title: "好") { freezeRefusalMessage = nil }]
+            )
+            .md3Menu(
+                title: "最近冻结",
+                isPresented: $showRecentFrozen,
+                items: recentFrozenActions()
             )
             .md3Dialog(
                 title: "新建目录",
@@ -2039,18 +2145,52 @@ struct AdbView: View {
             MDSearchField(text: $adb.packageQuery, placeholder: "搜索包名", mono: true)
 
             if adb.batchMode {
-                HStack(spacing: 8) {
-                    Text(verbatim: "已选 \(adb.selectedPackages.count)")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
-                    Spacer()
-                    miniButton("全选") { adb.selectedPackages = Set(visiblePackages) }
-                    miniButton("清空") { adb.selectedPackages.removeAll() }
-                    miniButton("导出") { Task { await adb.exportSelected(Array(adb.selectedPackages)) } }
-                    miniButton("卸载", destructive: true) {
-                        Task { await adb.uninstallSelected(Array(adb.selectedPackages)) }
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: "已选 \(adb.selectedPackages.count)")
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                        Spacer()
+                        miniButton("全选") { adb.selectedPackages = Set(visiblePackages) }
+                        miniButton("清空") { adb.selectedPackages.removeAll() }
+                    }
+                    HStack(spacing: 8) {
+                        miniButton("冻结") { requestFreeze(Array(adb.selectedPackages)) }
+                        let frozenSelected = adb.selectedPackages.filter {
+                            adb.disabledPackages.contains($0)
+                        }
+                        if !frozenSelected.isEmpty {
+                            miniButton("恢复") {
+                                Task { await adb.restorePackages(Array(frozenSelected)) }
+                            }
+                        }
+                        miniButton("导出") {
+                            Task { await adb.exportSelected(Array(adb.selectedPackages)) }
+                        }
+                        Spacer(minLength: 8)
+                        miniButton("卸载", destructive: true) {
+                            Task { await adb.uninstallSelected(Array(adb.selectedPackages)) }
+                        }
                     }
                 }
+            }
+
+            if !adb.recentFrozen.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "pause.circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .accessibilityHidden(true)
+                    Text("最近冻结 \(adb.recentFrozen.count) 个")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    Spacer(minLength: 8)
+                    miniButton("恢复…") { showRecentFrozen = true }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.md3ContainerLow))
             }
 
             if adb.packages.isEmpty {
@@ -2073,6 +2213,7 @@ struct AdbView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     ForEach(Array(list.enumerated()), id: \.offset) { index, package in
+                        let frozen = adb.disabledPackages.contains(package)
                         VStack(spacing: 8) {
                             HStack(spacing: 8) {
                                 if adb.batchMode {
@@ -2086,12 +2227,32 @@ struct AdbView: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                if frozen {
+                                    Text("已冻结")
+                                        .font(MDType.labelSmall)
+                                        .foregroundStyle(Color.md3OnTertiaryContainer)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.md3TertiaryContainer))
+                                        .lineLimit(1)
+                                }
+                                if !adb.batchMode {
+                                    miniButton(frozen ? "恢复" : "冻结") {
+                                        if frozen {
+                                            Task { await adb.restorePackages([package]) }
+                                        } else {
+                                            requestFreeze([package])
+                                        }
+                                    }
+                                }
                                 Button {
                                     Task { await adb.loadAppDetail(package) }
                                 } label: {
                                     Image(systemName: "info.circle")
                                         .font(.system(size: 13))
                                         .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .frame(width: 32, height: 32)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("应用详情")

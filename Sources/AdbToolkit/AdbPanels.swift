@@ -228,6 +228,10 @@ struct AdbAppDetailSheet: View {
     @ObservedObject var adb: AdbModel
     let package: String
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmFreeze = false
+    @State private var actionNotice: String?
+
+    private var isFrozen: Bool { adb.disabledPackages.contains(package) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -263,9 +267,72 @@ struct AdbAppDetailSheet: View {
                             row("版本", "\(detail.versionName)（\(detail.versionCode)）")
                             MDDivider()
                             row("类型", detail.isSystem ? "系统应用" : "第三方应用")
+                            MDDivider()
+                            HStack {
+                                Text("状态")
+                                    .font(MDType.body)
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                Spacer(minLength: 12)
+                                Text(isFrozen ? "已冻结" : "正常")
+                                    .font(MDType.label)
+                                    .foregroundStyle(isFrozen ? Color.md3OnTertiaryContainer
+                                                              : Color.md3OnSurfaceVariant)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(isFrozen ? Color.md3TertiaryContainer
+                                                                        : Color.md3ContainerHigh))
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
                             if !detail.size.isEmpty { MDDivider(); row("占用", detail.size) }
                             if !detail.installed.isEmpty { MDDivider(); row("首次安装", detail.installed) }
                             if !detail.updated.isEmpty { MDDivider(); row("最近更新", detail.updated) }
+                        }
+
+                        MDSection("冻结 / 恢复", footer: "冻结会禁用应用但保留数据；恢复需要这台设备仍能连上 ADB。") {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("冻结应用")
+                                        .font(MDType.body)
+                                        .foregroundStyle(Color.md3OnSurface)
+                                    Text(isFrozen ? "已冻结，数据保留" : "禁用应用，数据保留")
+                                        .font(MDType.labelSmall)
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                                Spacer(minLength: 12)
+                                MDSwitch(isOn: Binding(
+                                    get: { isFrozen },
+                                    set: { wantsFrozen in
+                                        guard wantsFrozen else {
+                                            Task {
+                                                if let reason = await adb.setAppEnabled(package, enabled: true) {
+                                                    actionNotice = reason
+                                                } else {
+                                                    adb.append("已恢复 \(package)")
+                                                    // 以设备回读为准，别让开关停在命令回显上
+                                                    await adb.loadDisabledPackages()
+                                                }
+                                            }
+                                            return
+                                        }
+                                        if let reason = adb.freezeRefusalReason(for: package) {
+                                            actionNotice = reason
+                                        } else {
+                                            confirmFreeze = true
+                                        }
+                                    }
+                                ))
+                                .accessibilityLabel("冻结应用")
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 56)
+                            if !isFrozen, let reason = adb.freezeRefusalReason(for: package) {
+                                Text(reason)
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(Color.md3Error)
+                                    .padding(.horizontal, 14)
+                                    .padding(.bottom, 10)
+                            }
                         }
 
                         if !detail.codePath.isEmpty || !detail.dataDir.isEmpty {
@@ -311,6 +378,34 @@ struct AdbAppDetailSheet: View {
         .background(AppBackground())
         .presentationDetents([.medium, .large])
         .task { await adb.loadAppDetail(package) }
+        .md3Dialog(
+            title: "冻结应用",
+            message: "冻结 \(package) 后它会从桌面消失、停止后台运行，数据保留。\n恢复需要设备仍能连上 ADB。",
+            isPresented: $confirmFreeze,
+            actions: [
+                MDDialogAction(title: "取消") { confirmFreeze = false },
+                MDDialogAction(title: "冻结", destructive: true) {
+                    confirmFreeze = false
+                    Task {
+                        if let reason = await adb.setAppEnabled(package, enabled: false) {
+                            actionNotice = reason
+                        } else {
+                            adb.append("已冻结 \(package)")
+                            await adb.loadDisabledPackages()
+                        }
+                    }
+                }
+            ]
+        )
+        .md3Dialog(
+            title: "不能冻结",
+            message: actionNotice ?? "",
+            isPresented: Binding(
+                get: { actionNotice != nil },
+                set: { if !$0 { actionNotice = nil } }
+            ),
+            actions: [MDDialogAction(title: "好") { actionNotice = nil }]
+        )
     }
 
     private func row(_ label: String, _ value: String) -> some View {

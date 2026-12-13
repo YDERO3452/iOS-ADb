@@ -435,6 +435,213 @@ extension AdbModel {
         }
     }
 
+    // MARK: 冻结 / 恢复
+
+    /// 冻结后设备可能没法操作，或者没法再用 ADB 救回来。这些包一律拒绝。
+    /// 桌面启动器按设备实际 HOME 解析，厂商自带的名字太多，静态表会漏。
+    nonisolated static func freezeRefusalReason(for package: String, home: String?) -> String? {
+        if let home, package == home {
+            return "这是当前桌面启动器，冻结后回不到桌面"
+        }
+        switch package {
+        case "com.android.systemui":
+            return "系统界面负责状态栏和导航栏，冻结后界面会失灵"
+        case "com.android.settings", "com.android.tv.settings":
+            return "系统设置，冻结后没法在设备上改设置"
+        case "com.android.shell", "com.android.adb":
+            return "与 ADB / 无线调试相关，冻结后可能再也连不上设备恢复"
+        default:
+            break
+        }
+        if package.hasSuffix(".packageinstaller") {
+            return "应用安装器，冻结后没法安装或卸载应用"
+        }
+        if package.hasSuffix(".permissioncontroller") {
+            return "系统权限控制器，冻结后应用权限会异常"
+        }
+        let launchers: Set<String> = [
+            "com.android.launcher", "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.miui.home", "com.sec.android.app.launcher",
+            "com.huawei.android.launcher", "com.hihonor.android.launcher",
+            "com.bbk.launcher2", "com.oppo.launcher", "com.coloros.launcher"
+        ]
+        if launchers.contains(package) {
+            return "这是桌面启动器，冻结后回不到桌面"
+        }
+        return nil
+    }
+
+    /// 视图层用这个：实例方法能带上当前设备解析出的 HOME 包名。
+    func freezeRefusalReason(for package: String) -> String? {
+        Self.freezeRefusalReason(for: package, home: homePackage)
+    }
+
+    /// `pm list packages -d` 是冻结状态的唯一来源，列表徽标和详情都读 disabledPackages。
+    func loadDisabledPackages() async {
+        guard let client else { return }
+        // 顺带记下当前桌面；批量冻结时要挡住厂商自带 launcher
+        homePackage = nil
+        if let output = try? await client.shell(
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
+        ) {
+            homePackage = Self.packageNameFromResolve(output)
+        }
+        guard let output = try? await client.shell("pm list packages -d") else { return }
+        guard self.client === client else { return }
+        disabledPackages = Self.packageNames(from: output)
+        loadRecentFrozen()
+        pruneRecentFrozen()
+    }
+
+    nonisolated static func packageNames(from output: String) -> Set<String> {
+        Set(output.split(separator: "\n").compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("package:") else { return nil }
+            return String(trimmed.dropFirst("package:".count))
+        })
+    }
+
+    /// `cmd package resolve-activity` 的正文最后一行是 `包名/Activity`
+    nonisolated static func packageNameFromResolve(_ output: String) -> String? {
+        for line in output.split(separator: "\n").reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.contains("/") else { continue }
+            let name = String(trimmed.prefix { $0 != "/" })
+            if name.contains(".") { return name }
+        }
+        return nil
+    }
+
+    /// 冻结或恢复。成功返回 nil，失败返回可以直接展示给用户的原因。
+    func setAppEnabled(_ package: String, enabled: Bool) async -> String? {
+        guard let client else { return "未连接设备" }
+        if !enabled, let reason = freezeRefusalReason(for: package) {
+            return reason
+        }
+        let command = enabled
+            ? "pm enable \(adbShellQuote(package))"
+            : "pm disable-user --user 0 \(adbShellQuote(package))"
+        do {
+            let output = try await client.shell(command)
+            let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = text.lowercased()
+            let failed = lower.hasPrefix("error") || lower.contains("exception occurred")
+                || lower.contains("securityexception") || lower.contains("cannot disable")
+                || lower.contains("unknown package")
+            let confirmed = lower.contains(enabled ? "enabled" : "disabled")
+            // 部分 ROM 成功时不回显，空输出按成功处理
+            if failed || (!text.isEmpty && !confirmed) {
+                return Self.freezeFailureReason(text, enabling: enabled)
+            }
+            guard self.client === client else { return "连接已断开" }
+            if enabled {
+                disabledPackages.remove(package)
+                removeRecentFrozen(package)
+            } else {
+                disabledPackages.insert(package)
+                rememberFrozen(package)
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func freezePackages(_ packages: [String]) async {
+        guard let client, !packages.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        for package in packages.sorted() {
+            // 中途换了设备就停手，别把上一台选中的包名冻到新设备上
+            guard self.client === client else { return }
+            if let reason = await setAppEnabled(package, enabled: false) {
+                append("冻结 \(package) 失败：\(reason)")
+            } else {
+                append("已冻结 \(package)")
+            }
+        }
+        // 批量跑完再对一次设备状态，厂商 ROM 忽略 disable-user 时界面不会假装成功
+        await loadDisabledPackages()
+    }
+
+    func restorePackages(_ packages: [String]) async {
+        guard let client, !packages.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        for package in packages.sorted() {
+            guard self.client === client else { return }
+            if let reason = await setAppEnabled(package, enabled: true) {
+                append("恢复 \(package) 失败：\(reason)")
+            } else {
+                append("已恢复 \(package)")
+            }
+        }
+        await loadDisabledPackages()
+    }
+
+    nonisolated static func freezeFailureReason(_ text: String, enabling: Bool) -> String {
+        let lower = text.lowercased()
+        if lower.contains("unknown package") || lower.contains("not installed") {
+            return "设备上没有这个包"
+        }
+        if lower.contains("securityexception") || lower.contains("permission") {
+            return "设备不允许通过 ADB \(enabling ? "启用" : "冻结")这个应用"
+        }
+        if lower.contains("cannot disable") || lower.contains("protected") {
+            return "系统保护的应用不能冻结"
+        }
+        if lower.contains("user 0") || lower.contains("user_restricted") {
+            return "当前用户下不能\(enabling ? "启用" : "冻结")"
+        }
+        return text.isEmpty ? "设备没有返回结果" : text
+    }
+
+    // MARK: 冻结恢复记录
+
+    static let recentFrozenPrefix = "adb.frozen.recent."
+
+    private var frozenDeviceKey: String {
+        Self.sanitizedIdentity(info["序列号"]) ?? connectedHost ?? "unknown"
+    }
+
+    private func loadRecentFrozen() {
+        let key = Self.recentFrozenPrefix + frozenDeviceKey
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([String].self, from: data) else {
+            recentFrozen = []
+            return
+        }
+        recentFrozen = list
+    }
+
+    private func saveRecentFrozen() {
+        if let data = try? JSONEncoder().encode(recentFrozen) {
+            UserDefaults.standard.set(data, forKey: Self.recentFrozenPrefix + frozenDeviceKey)
+        }
+    }
+
+    private func rememberFrozen(_ package: String) {
+        recentFrozen.removeAll { $0 == package }
+        recentFrozen.insert(package, at: 0)
+        if recentFrozen.count > 8 { recentFrozen.removeLast(recentFrozen.count - 8) }
+        saveRecentFrozen()
+    }
+
+    private func removeRecentFrozen(_ package: String) {
+        let count = recentFrozen.count
+        recentFrozen.removeAll { $0 == package }
+        if recentFrozen.count != count { saveRecentFrozen() }
+    }
+
+    /// 设备上已经不再是冻结态的条目从恢复列表剔掉。
+    /// 只有 `pm list packages -d` 读成功时才会走到这里，读失败不会误清空整张表。
+    private func pruneRecentFrozen() {
+        let before = recentFrozen
+        recentFrozen.removeAll { !disabledPackages.contains($0) }
+        if recentFrozen != before { saveRecentFrozen() }
+    }
+
     // MARK: 应用详情
 
     func loadAppDetail(_ package: String) async {
