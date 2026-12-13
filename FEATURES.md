@@ -521,3 +521,116 @@
 6. **虚拟显示 / 镜像触摸验证**：M，先验证 scrcpy server 能力，再决定是否投入多指改造。
 
 验证说明：本次只写文档，没有改代码，也没有在 Linux 上编译 iOS target。涉及 ADBKit 协议层的新增项（如果为 split 流式安装新增会话方法，或做 ADB reverse 转发）需要在有 Swift 工具链的机器上 `cd ADBKit && swift test`；涉及 UI、镜像、投屏的功能必须在 xtool + 真机上验证，不能只靠阅读代码判断可用。
+
+---
+
+## 大胆想法与 fastboot
+
+> 本节不进总榜，也不改上面的排序。胆量指差异化程度，可行性按 iOS 17 + 当前代码库估：S 约 1–2 天，M 约 3–7 天，L 两周以上或需要架构调整。所有“可行”都以真机验证为准。
+
+### fastboot：普通手机不能从 iPhone 刷
+
+**结论：能从 iPhone 做的只有三件事——把设备重启到 bootloader/fastbootd/recovery、刷机前读取状态、给出桌面端操作指引。刷机本身不行。**
+
+| 路径 | 可行性 | 原因 |
+| --- | --- | --- |
+| USB fastboot（bootloader） | 不可能 | iOS 第三方 App 没有公开 USB host API。`ExternalAccessory` 只服务 MFi 认证配件；安卓手机不是 MFi 配件，fastboot 也不是 EA 协议。 |
+| USB fastbootd | 不可能 | fastbootd 只是把 fastboot 从 bootloader 搬到 Android userspace，传输仍是 USB。 |
+| TCP fastboot | 理论可行，实际没有手机 | 较新的 platform-tools 主机端有 TCP transport / `fastboot connect`（具体版本和命令拼写我没有把握）；设备端支持集中在 Cuttlefish、开发板一类，stock 手机 bootloader 不监听 TCP。 |
+| UDP fastboot | 不适用 | U-Boot 有 fastboot over UDP，面向开发板，不是手机。 |
+| `adb reboot bootloader` / `fastboot` / `recovery` / `download` / `edl` | 可行（按设备支持） | 只是发一条 reboot 命令；重启后 ADB 断开，iPhone 立刻失去控制面。 |
+| root + `dd` 写分区 | 技术上可行，不建议 | 不是 fastboot；写错分区没有恢复路径，iPhone 也救不了。不要做成产品功能。 |
+
+**为什么 fastbootd 也不行**：fastbootd 是 Android 10+ 的 userspace fastboot，用于动态分区。`adb reboot fastboot` 能进去，但进去之后负责刷分区的是电脑上的 fastboot，不是 iPhone。它运行在带网络栈的 Linux 用户态，但 AOSP 默认只提供 USB transport；是否有厂商在 fastbootd 里开 TCP，我没有可靠依据。即便有，刷机中途 Wi-Fi 掉线、休眠、IP 变化都会中断写分区，这不是无线调试级别的风险。
+
+**如果真要做 TCP fastboot 客户端**：协议本身不复杂，4 字节十六进制长度 + 命令，响应 `OKAY` / `FAIL` / `DATA` / `INFO`；放在 ADBKit 里做一个独立 transport 大约一天。问题不在客户端，在没有设备可连。不要为假设排期。
+
+**无线刷机的风险**（如果某天真有设备支持）：
+
+- fastboot 传输没有认证和加密；能连到端口的人就能发 `flash` / `erase` / `oem` 命令。设备侧的解锁确认不是传输层安全。
+- 写分区不是事务性的；断电/断网可能留下半写状态。A/B 设备有回滚槽，但 bootloader 刷坏仍然要 USB/EDL 救。
+- 解锁 bootloader 会清数据，影响保修、支付和 DRM；anti-rollback 可能让降级直接变砖。
+- iPhone 没有 USB 救砖能力，这些风险没有兜底。
+
+**能做的三件事**：
+
+1. **重启菜单 · S**：ADBKit 的 `reboot(mode:)` 已经支持带参（`ADBClient.swift`），UI 目前只调了默认重启。加 `bootloader` / `fastboot` / `recovery` / `download` 选项即可，按设备能力显示。确认框写清“设备会断开无线 ADB，需要 USB 或实体键才能回来”。重启后不要无限轮询，直接显示桌面端下一步。
+2. **刷机前检查 · S**：只读 `getprop`，展示 `ro.bootloader`、`ro.boot.slot_suffix`、`ro.boot.verifiedbootstate`、`ro.boot.flash.locked`、`ro.boot.vbmeta.device_state`、`ro.boot.veritymode`、`ro.build.version.security_patch`、`ro.product.*`、`ro.build.fingerprint`。这些值只作参考，不保证厂商都填对。不要根据它自动判断“可以刷”。
+3. **操作指引 · S**：重启后给“音量键选择、电源键确认”“连 USB 后跑 `fastboot devices`”这类步骤，可复制一段命令给桌面端。这是这个功能真正的落点：iPhone 负责准备和确认，刷机在电脑上做。
+
+**不建议做**：
+
+- 把 TCP fastboot 当卖点。几乎没有手机支持，用户试一次失败就会归咎于 App。
+- EDL / Odin / SP Flash Tool 集成。都是 USB 主机侧工具。
+- 一键 `adb reboot edl`。会把设备送进 iPhone 更救不了的状态；如果保留，只能放在高级入口并明确警告。
+- root + `dd` 刷分区。不可逆，没有恢复路径。
+
+### 大胆想法（按胆量排序）
+
+| 想法 | 胆量 | 可行性 | 判断 |
+| --- | ---: | --- | --- |
+| 实时视觉自动化（OCR 点按 + 宏录制） | 5 | M | 截屏 → Vision 找字 → 点按；录触摸/按键为可重放任务。不依赖 uiautomator，游戏/WebView/Flutter 也能用。 |
+| 多设备手机墙 | 5 | L（v1 M） | v1 用 `takeScreenshot` 做 2–5 秒缩略图，选中一台再开镜像；实时多路要改 ScrcpyBridge 全局状态。iPad 是主场景。 |
+| iPhone 反向投屏到安卓/电视 | 5 | L/不确定 | ReplayKit 广播扩展抓屏，VideoToolbox/FFmpeg 封 TS/HLS，MediaServer 输出到 DLNA。卡在扩展 target 打包和后台广播，先做 spike。 |
+| 换机助手（Android→Android，iPhone 中转） | 4 | M | 导出 APK/split、列应用、传到新机安装；数据只有 debuggable/root 能迁。不要承诺“一键换机”。 |
+| 设备实验室批量运维 | 4 | L | 批量安装、截图、改设置、重启、同步输入、出报告。依赖多设备会话和传输队列。 |
+| 副屏/DeX 镜像 | 4 | M（需验证） | 桥接层已有 `displayId -> --display-id`，Swift 没入口；用 `--display-id` 镜像 DeX/车机/副屏，和 #6 的“新建虚拟显示”是两件事。 |
+| 实时翻译/字幕叠加 | 4 | M/不确定 | 复用 OCR，用 iOS 17.4+ Translation 框架在镜像上叠字幕；系统语言包和延迟要先验。 |
+| 跨网远程控制 | 4 | S/M（复用 VPN） | 用户自己开 Tailscale/WireGuard，App 支持手动 host:port 和书签；mDNS 不跨网。不要内嵌 VPN，entitlement 和运维都不划算。 |
+| 安卓当 Wi-Fi/蓝牙勘测仪 | 4 | M | Wi-Fi 扫描为主（`cmd wifi`），蓝牙只能拿适配器/已配对状态；iPhone 看信道拥堵/漫游。Android 版本和权限差异大。 |
+| 旧手机监控节点 | 4 | M/L | 复用相机镜像 + Vision 移动侦测，本地录制/WebDAV，前台告警；依赖 #28。 |
+| 通知/剪贴板接力 | 3 | M | 通知收进 App（#10），剪贴板双向历史；iOS 粘贴授权和后台限制要写清。 |
+| 文件夹双向同步 | 3 | M | 按大小/时间/哈希增量，冲突策略明确；复用传输队列，后台只能 opportunistic。 |
+| 游戏手柄映射 | 3 | M | GameController → keyevent/触摸；先做方向键/ABXY/肩键，摇杆映射要死区和连发。 |
+| App Intents / 快捷指令 | 3 | S/M | 截屏、重启到 recovery、装 APK、开镜像做成 Shortcuts 动作；动作要短，别假设后台长连接。 |
+| 去臃肿配置包/恢复点 | 3 | S | 在 #1 上做命名配置（电视/小米/三星）、导入导出、“最近冻结”恢复点；关键包永远排除。 |
+
+读法：先看胆量 5 + 可行性 M 的项（OCR 自动化）；胆量 5 + L 的先做 spike，不排期；胆量 3 + S 的可以顺手做，但不要挤掉 #1–#5。
+
+### 值得先验证的三个
+
+**1. OCR 点按 + 宏录制（胆量 5 / 可行性 M）**
+
+现有积木基本齐了：`grabScreenshot()` 返回 `UIImage`，`tap(normalized:)` 和 `ScrcpyADBClient.injectTouchAction` 都能注入，`displaySize` 已处理旋转后的坐标。缺的是 Vision 识图、把识别框映射回镜像/设备坐标、以及一个任务编辑器。
+
+先做 spike，不要先做 UI：
+
+- 两台设备各跑一个场景：一个普通列表页，一个游戏或 WebView。测 `VNRecognizeTextRequest` 的耗时和识别率，记录从截屏到可点的时间。
+- 验证坐标：截图像素 → 设备坐标 → `input tap` / scrcpy 注入，横竖屏各测一次。
+- 宏格式用 JSON，步骤只保留 `tap`、`swipe`、`text`、`keyevent`、`wait`、`waitForText`、`shell`、`screenshot`。回放只在前台运行，不假装能后台定时。
+- `uiautomator dump` 作为第二定位器：能拿到结构化节点时更快更准，拿不到再退回 OCR。不要只做 OCR。
+- 隐私写清：截图和识别都在本机，不上传；日志不记录屏幕内容。
+
+风险：OCR 延迟通常几百毫秒，动态画面会点空；纯文字定位对图标按钮无效；不同分辨率/缩放下阈值要调。这个功能的价值不在“AI”，在“把重复操作变成可重放的任务”，不要引入 LLM。
+
+**2. 多设备手机墙 v1（胆量 5 / 可行性 M）**
+
+先做缩略图墙，不要一上来就多路 scrcpy。v1 可以只持有多个 `ADBClient`，每隔 2–5 秒对每台设备 `takeScreenshot`，复用 `isBlankFrame` 处理黑帧；点某一台再进入现有单设备镜像。这样不需要等 `AdbModel` 拆分，也不会碰 `ScrcpyBridge` 的全局状态。
+
+v2 才是实时墙：每台设备一个 scrcpy 会话，需要先确认 `ScrcpyRuntime` / `ScrcpyADBClient` 的全局变量能否按 session 隔离，以及 iPhone/iPad 同时解多路 H.264 的功耗。设备实验室的批量操作也依赖 #24 传输队列和 #26 多设备会话。
+
+风险：Wi-Fi 带宽、设备发热、截图被禁止（黑帧）、缩略图刷新把设备唤醒。默认只在前台、只对选中的设备开实时。
+
+**3. 副屏/DeX 镜像（胆量 4 / 可行性 M，需验证）**
+
+`ScrcpyADBClient.m` 的 `optionArgumentKeyMapping` 已经有 `displayId -> --display-id`，Swift 侧没有入口。先验证三件事：当前 vendor 的 scrcpy server 是否支持 `--display-id`；`dumpsys display` 能否稳定列出副屏 id；镜像副屏时音频和输入是否还走默认 display。验证通过后，加一个 display 选择器就能差异化，成本远低于 #6 的虚拟显示。三星 DeX、车机、带副屏的电视盒子是主要场景。
+
+### 不建议做
+
+- **通用 LLM/AI agent 自动点按**：不可控、隐私边界模糊、每次都要联网或带模型；OCR + 规则 + 宏更稳，也更容易解释失败。
+- **云端中转/远程控制服务**：会把本地工具变成服务，带来账号、隐私、运维和合规成本；本项目继续坚持局域网。
+- **把 iPhone 做成 ADB server/网关**：iOS 沙盒和后台挂起不允许长期监听，做了也没有稳定场景。
+- **无线 fastboot**：见上，普通手机没有设备端支持。
+- **依赖越狱、私有 API 或 App Store 灰色能力**：侧载也要能长期维护。
+- **后台常驻镜像/投屏**：平台限制见上一节，不要用静音音频保活绕过。
+
+### 和现有路线的关系
+
+- OCR 自动化可以独立做，不依赖架构拆分；先 spike，再决定是否进总榜。
+- 手机墙 v1 只需多 `ADBClient`；实时墙和设备实验室依赖 #24、#26。
+- 换机助手依赖 #9 设备端安装、APK 导出、递归文件操作。
+- 副屏镜像和 #6 共用参数入口，但先验证 server 能力。
+- 去臃肿配置包依赖 #1，不要先做配置包再补冻结。
+- 这些想法不应该插到 #1–#5 前面。先做快赢，再谈差异化；大胆方向先写验证结论，不写排期。
+
+验证说明：本节只写文档，没有改代码。fastboot 的设备端支持、scrcpy `--display-id`、OCR 延迟、ReplayKit 扩展打包都必须在真机/对应工具链上验证；尤其不要把“TCP fastboot 主机端存在”当成“手机支持”。
