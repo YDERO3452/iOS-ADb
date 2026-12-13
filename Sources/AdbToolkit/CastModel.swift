@@ -77,7 +77,7 @@ final class CastModel: ObservableObject {
     /// 当前网络指纹（接口 + /24 网段），换 Wi-Fi 就变
     private var lastNetworkKey: String?
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "com.ydero3452.adbtoolkit.path")
+    private let pathQueue = DispatchQueue(label: "com.example.pingtou.path")
 
     private final class CancelFlag: @unchecked Sendable {
         private var _cancelled = false
@@ -271,9 +271,6 @@ final class CastModel: ObservableObject {
         barrenHits = 0
         emptyHint = nil
         scanCancelled = false
-        // 同步置位：等 performScan 里再置位的话，连点两次能同时通过上面的检查，
-        // 代号互相覆盖后 isScanning 永远清不掉，扫描永久卡死
-        isScanning = true
         scanGeneration += 1
         let generation = scanGeneration
         let flag = CancelFlag()
@@ -303,7 +300,12 @@ final class CastModel: ObservableObject {
     }
 
     private func performScan(flag: CancelFlag, generation: Int) async {
-        // isScanning 已在 startScan 同步置位，这里不再重复检查
+        if isScanning {
+            // 被 cancel 的上一轮还没退干净，标个待办等它收尾时续跑
+            pendingScan = true
+            return
+        }
+        isScanning = true
         scanProgress = 0
         scanStage = "正在读取网络信息…"
         permissionDenied = false
@@ -1009,15 +1011,24 @@ final class CastModel: ObservableObject {
         }
     }
 
-    /// 向当前设备之外的所有可控制设备发送 Stop，打断别人正在投的内容。
+    /// 向自己正在投的设备之外的所有可控制设备发送 Stop，打断别人正在投的内容。
+    /// 列表里只剩自己的投屏目标时（比如同投了两台），先补扫一轮：
+    /// 进控制页时那次扫描早就跑完了，之后才开机的电视只能靠这次发现。
     func stopOtherDevices() async -> Int {
-        let excludedID = isCasting ? (nowPlayingDeviceID ?? selectedDevice?.id) : nil
-        let others = devices.filter {
-            $0.id != excludedID && !castingExtraIDs.contains($0.id) && $0.controlURL != nil && $0.isReady
+        var others = stoppableOtherDevices()
+        if others.isEmpty {
+            show("正在搜索其他可控制的设备…")
+            await scanForOtherDevices()
+            others = stoppableOtherDevices()
         }
-        guard !others.isEmpty else { return 0 }
+        let found = others.count
+        guard found > 0 else {
+            show(isCasting ? "没有发现其他可控制的设备（自己正在投的那台不算）"
+                           : "没有发现可控制的设备，确认电视已开机并在同一 Wi-Fi")
+            return 0
+        }
 
-        var count = 0
+        var succeeded = 0
         await withTaskGroup(of: Bool.self) { group in
             for device in others {
                 group.addTask {
@@ -1030,11 +1041,42 @@ final class CastModel: ObservableObject {
                 }
             }
             for await success in group where success {
-                count += 1
+                succeeded += 1
             }
         }
-        show(count > 0 ? "已停止 \(count) 台设备上的投屏" : "没有可打断的会话")
-        return count
+
+        if succeeded > 0 {
+            show("找到 \(found) 台其他设备，已发送停止，\(succeeded) 台成功")
+        } else {
+            show("找到 \(found) 台其他设备，停止指令都没成功（可能不是在播 DLNA 投屏）")
+        }
+        return succeeded
+    }
+
+    /// 自己正在投的设备（主设备 + 同投的副设备），停止其他设备时必须跳过，
+    /// 否则会把本机正在放的内容一起停掉。
+    private var ownCastingTargetIDs: Set<String> {
+        guard isCasting else { return [] }
+        var ids = castingExtraIDs
+        if let id = nowPlayingDeviceID ?? selectedDevice?.id { ids.insert(id) }
+        return ids
+    }
+
+    private func stoppableOtherDevices() -> [CastDevice] {
+        let own = ownCastingTargetIDs
+        return devices.filter {
+            !own.contains($0.id) && $0.controlURL != nil && $0.isReady
+        }
+    }
+
+    /// 等当前扫描收尾，没有扫描就补一轮。最多等 12 秒，
+    /// 超时直接用已经上屏的设备发停止，不让一次卡住的扫描拖死按钮。
+    private func scanForOtherDevices() async {
+        if scanTask == nil { scan() }
+        let deadline = Date().addingTimeInterval(12)
+        while scanTask != nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 
     // MARK: - 状态轮询

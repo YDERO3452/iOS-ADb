@@ -258,7 +258,7 @@ struct ContentView: View {
                     .fill(Color.md3ContainerLow))
                 .animation(.easeInOut(duration: 0.25), value: unifiedDevices.map(\.id))
 
-                if model.readyDevices.count > 1 {
+                if !model.readyDevices.isEmpty {
                     MDTextAction("停止其他设备上的投屏", tint: Color.md3OnSurfaceVariant) {
                         Task { _ = await model.stopOtherDevices() }
                     }

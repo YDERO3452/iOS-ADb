@@ -508,22 +508,20 @@ struct CastingView: View {
                 }
                 .buttonStyle(PressScaleStyle())
 
-                if model.readyDevices.count > 1 {
-                    Button {
-                        Task { _ = await model.stopOtherDevices() }
-                    } label: {
-                        Text("停止其他设备")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.md3ContainerHigh)
-                            }
-                    }
-                    .buttonStyle(PressScaleStyle())
+                Button {
+                    Task { _ = await model.stopOtherDevices() }
+                } label: {
+                    Text("停止其他设备")
+                        .font(MDType.body)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.md3ContainerHigh)
+                        }
                 }
+                .buttonStyle(PressScaleStyle())
             }
         }
         .padding(.top, 2)
