@@ -1,0 +1,43 @@
+name: Build unsigned IPA (xtool)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: xtool build IPA
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun -sdk iphoneos -show-sdk-path
+
+      - name: Install xtool
+        run: |
+          brew install xtool-org/tap/xtool
+          if ! command -v xtool >/dev/null; then
+            sudo ln -fs /Applications/xtool.app/Contents/Resources/bin/xtool /usr/local/bin/xtool
+          fi
+          xtool --version
+
+      - name: Build unsigned IPA
+        run: xtool dev build --ipa -c release
+
+      - name: Find IPA
+        id: ipa
+        run: |
+          IPA_PATH=$(find . -name '*.ipa' -not -path './.git/*' | head -1)
+          echo "Found: $IPA_PATH"
+          test -n "$IPA_PATH"
+          echo "path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AdbToolkit-unsigned-ipa
+          path: ${{ steps.ipa.outputs.path }}
