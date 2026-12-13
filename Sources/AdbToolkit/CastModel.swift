@@ -1031,14 +1031,7 @@ final class CastModel: ObservableObject {
         var succeeded = 0
         await withTaskGroup(of: Bool.self) { group in
             for device in others {
-                group.addTask {
-                    do {
-                        try await SOAP.stop(device: device)
-                        return true
-                    } catch {
-                        return false
-                    }
-                }
+                group.addTask { await Self.stopAndVerify(device) }
             }
             for await success in group where success {
                 succeeded += 1
@@ -1051,6 +1044,28 @@ final class CastModel: ObservableObject {
             show("找到 \(found) 台其他设备，停止指令都没成功（可能不是在播 DLNA 投屏）")
         }
         return succeeded
+    }
+
+
+    /// 发 Stop 后回读状态确认真停了。有些电视对 Stop 只回成功不执行，
+    /// 还在播就先 Pause 再 Stop 一次；两次都不停才算失败，不报假成功。
+    private static func stopAndVerify(_ device: CastDevice) async -> Bool {
+        for attempt in 0..<2 {
+            do {
+                if attempt == 1 { try? await SOAP.pause(device: device) }
+                try await SOAP.stop(device: device)
+            } catch {
+                if attempt == 1 { return false }
+                continue
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard let state = await SOAP.transportState(device: device) else {
+                // 读不到状态但 Stop 被接受：多数电视停了就不回状态查询，按成功算
+                return true
+            }
+            if state == .stopped || state == .noMedia { return true }
+        }
+        return false
     }
 
     /// 自己正在投的设备（主设备 + 同投的副设备），停止其他设备时必须跳过，
