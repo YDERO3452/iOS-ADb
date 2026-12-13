@@ -426,6 +426,11 @@ struct TargetPickerSheet: View {
                         .font(.system(size: 11))
                         .foregroundStyle(statusColor(state))
                         .lineLimit(1)
+                } else if !device.canCast {
+                    Text("仅可停止，不能作为投屏目标")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
                 } else if !device.subtitle.isEmpty {
                     Text(device.subtitle)
                         .font(.system(size: 11.5))
@@ -476,6 +481,7 @@ struct TargetPickerSheet: View {
             Image(systemName: isSelected(device) ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 18))
                 .foregroundStyle(isSelected(device) ? Color.md3Primary : Color.md3Outline)
+                .opacity(device.canCast ? 1 : 0.35)
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
                 // 这个圆圈看着像开关，之前却画在勾选 Button 外面，点它一点反应都没有

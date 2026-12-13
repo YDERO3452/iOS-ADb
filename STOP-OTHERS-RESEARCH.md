@@ -29,3 +29,10 @@
 - SOAP 请求格式被电视静默拒绝（SOAPACTION 头、InstanceID、命名空间）
 - Stop 发给了列表里的设备，但播放的是同 IP 的另一个渲染器服务
 排查：诊断日志记录每台发现设备的描述 URL、controlURL、transportState、URI、Stop 响应；和能停的安卓软件对比发现结果。
+
+## 发现层要点
+- SSDP M-SEARCH 要多 ST：upnp:rootdevice、MediaRenderer:1、AVTransport:1、ssdp:all；只搜一种会漏软件渲染器。
+- controlURL 常为相对路径，必须用 URLBase/LOCATION 解析。
+- 描述里可有 embedded deviceList，每个子设备有自己的 serviceList；只看根设备会漏。
+- 同 IP 可有多个渲染器（电视系统 DLNA + 乐播等软件渲染器），去重不能只按 IP，要按 UDN/controlURL。
+- 乐播同时支持 AirPlay/DLNA/乐联私有协议；DLNA 通道能停，乐联通道停不了，需界面区分。

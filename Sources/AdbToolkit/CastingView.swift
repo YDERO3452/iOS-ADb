@@ -13,6 +13,7 @@ struct CastingView: View {
     @State private var showPicker = false
     @State private var showSleepMenu = false
     @State private var confirmStopOthers = false
+    @State private var showStopLog = false
     @State private var pickedItems: [PhotosPickerItem] = []
     @State private var showSubtitle = false
     @State private var artwork: UIImage?
@@ -91,6 +92,11 @@ struct CastingView: View {
                 }
             ]
         )
+        .sheet(isPresented: $showStopLog) {
+            DiagnosticsSheet(report: model.report,
+                             permissionDenied: model.permissionDenied,
+                             stopLog: model.stopOthersLog)
+        }
         .sheet(isPresented: $showQueue) { QueueSheet(model: model) }
         .fileImporter(isPresented: $showSubtitle,
                       allowedContentTypes: [.text],
@@ -528,6 +534,23 @@ struct CastingView: View {
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.md3ContainerHigh)
+                        }
+                }
+                .buttonStyle(PressScaleStyle())
+            }
+
+            if !model.stopOthersLog.isEmpty {
+                Button {
+                    showStopLog = true
+                } label: {
+                    Text("查看停止诊断")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
                         .background {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.md3ContainerHigh)

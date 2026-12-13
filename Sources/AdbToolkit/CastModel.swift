@@ -33,6 +33,8 @@ final class CastModel: ObservableObject {
     @Published var toast: String?
     @Published var didScanOnce = false
     @Published var report: DiscoveryReport?
+    /// 「停止其他设备」这一轮的可复制诊断记录：描述地址、控制地址、实例状态、URI、Stop 响应
+    @Published var stopOthersLog = ""
     @Published var scanStage = ""
     @Published var permissionDenied = false
     /// 列表为空时常驻显示的原因说明（比一闪而过的 toast 有用）
@@ -136,7 +138,7 @@ final class CastModel: ObservableObject {
             if permissionDenied { return "本地网络权限被拒绝，需要在设置里打开" }
             return didScanOnce ? "没有发现可投屏的设备" : "同一 Wi-Fi 下的电视与盒子"
         }
-        return "已发现 \(devices.count) 台可投屏设备"
+        return "已发现 \(Set(devices.map(\.ip)).count) 台 DLNA 设备"
     }
 
     var readyDevices: [CastDevice] { devices.filter { $0.isReady } }
@@ -433,6 +435,8 @@ final class CastModel: ObservableObject {
         }
         devices.sort { lhs, rhs in
             if lhs.isReady != rhs.isReady { return lhs.isReady }
+            // 同一 IP 的多套渲染器排在一起，目标列表里不会隔得很远
+            if lhs.ip != rhs.ip { return lhs.ip < rhs.ip }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
     }
@@ -544,7 +548,7 @@ final class CastModel: ObservableObject {
     }
 
     var extraTargetDevices: [CastDevice] {
-        devices.filter { extraTargetIDs.contains($0.id) && $0.controlURL != nil && $0.isReady }
+        devices.filter { extraTargetIDs.contains($0.id) && $0.canCast && $0.isReady }
     }
 
     /// 当前要投的全部设备：主设备在最前，顺序稳定
@@ -559,6 +563,10 @@ final class CastModel: ObservableObject {
     func toggleTarget(_ device: CastDevice) {
         guard device.controlURL != nil, device.isReady else {
             show("这台设备暂时不能投")
+            return
+        }
+        guard device.canCast else {
+            show("这是设备内部的另一个渲染器，只能停止，不能用来投屏")
             return
         }
         if selectedDevice?.id == device.id {
@@ -620,7 +628,7 @@ final class CastModel: ObservableObject {
 
     /// 把某台已勾选的设备设为主设备
     func setPrimaryTarget(_ device: CastDevice) {
-        guard device.controlURL != nil, device.isReady else { return }
+        guard device.controlURL != nil, device.isReady, device.canCast else { return }
         oldPrimaryID = selectedDevice?.id
         if let current = selectedDevice, current.id != device.id {
             extraTargetIDs.insert(current.id)
@@ -700,6 +708,10 @@ final class CastModel: ObservableObject {
         }
         guard device.controlURL != nil else {
             show("这台设备没有返回控制地址，换一台试试")
+            return
+        }
+        guard device.canCast else {
+            show("这个渲染器只能停止，不能用来投屏")
             return
         }
         var item = queue[index]
@@ -977,41 +989,31 @@ final class CastModel: ObservableObject {
     }
 
     /// 停掉某台电视上正在播的内容——不区分是不是本 App 投的。
-    /// DLNA 的 Stop 是发给电视本身，不看内容是谁发的，所以别人 App 投的也能停。
+    /// 同一台电视可能同时有系统 DLNA 和乐播这类软件渲染器，每个控制地址都要试。
     func stopPlayback(on device: CastDevice) async {
-        let before = await SOAP.transportState(device: device)
-        if let before, before == .noMedia || before == .stopped {
-            show("\(device.name) 现在没有在播放")
-            return
-        }
         // 自己投的那台走正常收尾，顺带清队列和副屏
         if isCasting, device.id == nowPlayingDeviceID {
             await stopCasting()
             return
         }
-        do {
-            try await SOAP.stop(device: device)
-        } catch {
-            show("\(device.name) 不收停止指令")
-            return
-        }
-        if castingExtraIDs.contains(device.id) {
-            castingExtraIDs.remove(device.id)
-            castedExtraCount = castingExtraIDs.count
+        let (result, _) = await Self.stopAndVerify(device)
+        switch result {
+        case .stopped:
+            if castingExtraIDs.contains(device.id) {
+                castingExtraIDs.remove(device.id)
+                castedExtraCount = castingExtraIDs.count
+                extraTargetIDs.remove(device.id)
+            }
             targetStatus[device.id] = .idle
-            extraTargetIDs.remove(device.id)
-        }
-        // 回读确认，别报假成功：有些电视自带播放器不理 DLNA
-        try? await Task.sleep(nanoseconds: 700_000_000)
-        let after = await SOAP.transportState(device: device)
-        if let after, after == .playing || after == .paused || after == .transitioning {
-            show("停止指令已送达，但电视还在播（它可能用的是自带播放器）")
-        } else {
             show("已停止 \(device.name) 上的播放")
+        case .notInDLNAChannel:
+            show("\(device.name) 现在没有在播放")
+        case .failed:
+            show("\(device.name) 没有停下来，可能在用 AirPlay/厂商投屏或自带播放器")
         }
     }
 
-    private enum StopOtherResult {
+    private enum StopOtherResult: Sendable, Equatable {
         case stopped
         case notInDLNAChannel
         case failed
@@ -1021,99 +1023,215 @@ final class CastModel: ObservableObject {
     /// 列表里只剩自己的投屏目标时（比如同投了两台），先补扫一轮：
     /// 进控制页时那次扫描早就跑完了，之后才开机的电视只能靠这次发现。
     func stopOtherDevices() async -> Int {
-        var others = stoppableOtherDevices()
-        if others.isEmpty {
-            show("正在搜索其他可控制的设备…")
-            await scanForOtherDevices()
-            others = stoppableOtherDevices()
-        }
+        // 进控制页时那次扫描早就跑完了；软件渲染器也可能是在那之后才开始广播，
+        // 发停止前必须重新发现一轮，不能拿旧列表碰运气
+        show("正在刷新设备列表…")
+        await scanForOtherDevices()
+        let others = stoppableOtherDevices()
         guard !others.isEmpty else {
+            stopOthersLog = "\(Self.timestamp()) 没有发现可控制的设备\n"
+                + (isCasting ? "自己正在投的那台已排除。" : "确认电视已开机并在同一 Wi-Fi。")
             show(isCasting ? "没有发现其他可控制的设备（自己正在投的那台不算）"
                            : "没有发现可控制的设备，确认电视已开机并在同一 Wi-Fi")
             return 0
         }
 
-        show("正在检查 \(others.count) 台设备的 DLNA 状态…")
-        var stopped: [String] = []
-        var notDLNA: [String] = []
-        var failed: [String] = []
-        await withTaskGroup(of: (String, StopOtherResult).self) { group in
-            for device in others {
+        let hostCount = Set(others.map(\.ip)).count
+        show("正在检查 \(hostCount) 台设备的 \(others.count) 个控制地址…")
+        // 日志按 IP/名称排序，和并发完成的顺序无关，用户反馈时好对照
+        let ordered = others.sorted { lhs, rhs in
+            if lhs.ip != rhs.ip { return lhs.ip < rhs.ip }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+
+        var outcomes: [String: (StopOtherResult, [String])] = [:]
+        await withTaskGroup(of: (String, StopOtherResult, [String]).self) { group in
+            for device in ordered {
                 group.addTask {
-                    let result = await Self.stopAndVerify(device)
-                    return (device.name, result)
+                    let (result, detail) = await Self.stopAndVerify(device)
+                    return (device.id, result, detail)
                 }
             }
-            for await (name, result) in group {
-                switch result {
-                case .stopped: stopped.append(name)
-                case .notInDLNAChannel: notDLNA.append(name)
-                case .failed: failed.append(name)
-                }
+            for await (id, result, detail) in group {
+                outcomes[id] = (result, detail)
             }
         }
 
+        var log = ["停止其他设备 · \(Self.timestamp())"]
+        // 同一 IP 下可能有两套渲染器，诊断逐套记，给用户的统计按 IP 合成一台
+        var byIP: [String: [(CastDevice, StopOtherResult)]] = [:]
+        for device in ordered {
+            guard let (result, detail) = outcomes[device.id] else { continue }
+            byIP[device.ip, default: []].append((device, result))
+            log.append("")
+            log.append("\(device.name) · \(device.ip) · \(device.canCast ? "根设备" : "embedded")")
+            log.append("  描述 \(device.location.absoluteString)")
+            if !device.udn.isEmpty { log.append("  UDN \(device.udn)") }
+            log.append(contentsOf: detail)
+            log.append("  结果：\(Self.stopResultLabel(result))")
+        }
+        stopOthersLog = log.joined(separator: "\n")
+
+        var stopped: [String] = []
+        var notDLNA: [String] = []
+        var failed: [String] = []
+        for ip in byIP.keys.sorted() {
+            guard let group = byIP[ip], let first = group.first else { continue }
+            if let stoppedDevice = group.first(where: { $0.1 == .stopped }) {
+                stopped.append(stoppedDevice.0.name)
+            } else if let failedDevice = group.first(where: { $0.1 == .failed }) {
+                failed.append(failedDevice.0.name)
+            } else {
+                notDLNA.append(first.0.name)
+            }
+        }
         reportStopOthers(stopped: stopped, notDLNA: notDLNA, failed: failed)
         return stopped.count
     }
 
     /// 停之前先确认对方在 DLNA 通道里：状态是 PLAYING/PAUSED 且挂着自己的 URI。
     /// 满足才 Stop + 清 URI + 回读；状态不对就直说停不了，不把 200 当成功。
-    private nonisolated static func stopAndVerify(_ device: CastDevice) async -> StopOtherResult {
-        let before = await SOAP.probeInstances(device: device)
-        guard before.sawResponse else {
-            // 直接 SOAP 可能撞上服务版本/命名空间差异，退回 UPnPCast 再试 InstanceID=0
-            return await stopViaLibrary(device)
+    /// 同一个 CastDevice 上的每个 AVTransport 服务都要问一遍：在播的可能是另一个控制地址。
+    private nonisolated static func stopAndVerify(_ device: CastDevice)
+        async -> (StopOtherResult, [String]) {
+        let endpoints = device.transportEndpoints
+        guard !endpoints.isEmpty else {
+            return (.failed, ["  没有可用的 AVTransport 控制地址"])
         }
-        var targets = before.active
-        guard !targets.isEmpty else { return .notInDLNAChannel }
 
-        var stopAccepted = false
-        for _ in 0..<2 {
-            for instance in targets {
-                // 只碰已经在播/暂停、且带着 URI 的实例；空闲实例一律不发 Stop
-                if await SOAP.stop(device: device, instanceID: instance.id) {
-                    stopAccepted = true
+        var logs: [String] = []
+        var anyResponse = false
+        var anyUnresponsive = false
+        var anyActive = false
+        var stillPlaying = 0
+
+        for endpoint in endpoints {
+            logs.append("  控制 \(endpoint.controlURL.absoluteString)  [\(endpoint.serviceType)]")
+            let before = await SOAP.probe(endpoint: endpoint)
+            logs.append("    \(Self.instanceLine(before))")
+            guard before.sawResponse else {
+                logs.append("    状态查询无返回")
+                anyUnresponsive = true
+                continue
+            }
+            anyResponse = true
+            var targets = before.active
+            guard !targets.isEmpty else { continue }
+            anyActive = true
+
+            for round in 1...2 {
+                var roundAccepted = false
+                var roundRejected = false
+                for instance in targets {
+                    // 只碰已经在播/暂停、且带着 URI 的实例；空闲实例一律不发 Stop
+                    let stop = await SOAP.stop(endpoint: endpoint, instanceID: instance.id)
+                    if stop.isOK { roundAccepted = true } else { roundRejected = true }
+                    logs.append("    Stop(\(instance.id)) \(Self.responseLine(stop))")
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    let clear = await SOAP.clearURI(endpoint: endpoint, instanceID: instance.id)
+                    if !clear.isOK { roundRejected = true }
+                    logs.append("    清URI(\(instance.id)) \(Self.responseLine(clear))")
                 }
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                _ = await SOAP.clearURI(device: device, instanceID: instance.id)
-            }
-            try? await Task.sleep(nanoseconds: 700_000_000)
+                try? await Task.sleep(nanoseconds: 700_000_000)
 
-            let after = await SOAP.probeInstances(device: device)
-            guard after.sawResponse else {
-                // 停完不回状态查询的固件不少；Stop 被接受才认成功
-                return stopAccepted ? .stopped : .failed
+                let after = await SOAP.probe(endpoint: endpoint)
+                logs.append("    复查 \(Self.instanceLine(after))")
+                if after.sawResponse {
+                    targets = after.instances.filter(\.holdsPlayback)
+                } else {
+                    // 停完不回状态查询的固件不少；这一轮所有指令都被接受才认成功
+                    targets = (roundAccepted && !roundRejected) ? [] : targets
+                }
+                if targets.isEmpty { break }
+                if round == 2 {
+                    stillPlaying += targets.count
+                    logs.append("    仍有 \(targets.count) 个实例占着播放")
+                }
             }
-            targets = after.instances.filter(\.holdsPlayback)
-            if targets.isEmpty { return .stopped }
         }
-        return .failed
+
+        if !anyResponse {
+            // 直接 SOAP 可能撞上服务版本/命名空间差异，退回 UPnPCast 再试
+            return await stopViaLibrary(device, logs: logs)
+        }
+        if !anyActive {
+            // 有的控制地址完全不回状态：可能是地址取错或服务版本不对，
+            // 不能当成「对方没在 DLNA 上播」安慰用户
+            return (anyUnresponsive ? .failed : .notInDLNAChannel, logs)
+        }
+        return (stillPlaying == 0 ? .stopped : .failed, logs)
     }
 
     /// 直接 SOAP 读不到状态时的兜底：用 UPnPCast 的 InstanceID=0 封装。
     /// 拿不到 URI 就无法区分通道，只能相信库读到的 transportState。
-    private nonisolated static func stopViaLibrary(_ device: CastDevice) async -> StopOtherResult {
-        guard let state = await SOAP.transportState(device: device) else { return .failed }
+    private nonisolated static func stopViaLibrary(_ device: CastDevice, logs: [String])
+        async -> (StopOtherResult, [String]) {
+        var logs = logs
+        guard let state = await SOAP.transportState(device: device) else {
+            logs.append("  库控制：状态读不到")
+            return (.failed, logs)
+        }
+        logs.append("  库控制：状态 \(state.rawValue)")
         guard state == .playing || state == .paused || state == .transitioning else {
-            return .notInDLNAChannel
+            return (.notInDLNAChannel, logs)
         }
         for _ in 0..<2 {
             do {
                 try await SOAP.stop(device: device)
+                logs.append("  库控制：Stop 成功")
             } catch {
-                return .failed
+                logs.append("  库控制：Stop 失败（\(error.localizedDescription)）")
+                return (.failed, logs)
             }
-            // 库没有清 URI 的接口，还是走直接 SOAP；失败不影响 Stop 的判定
-            _ = await SOAP.clearURI(device: device, instanceID: 0)
+            // 库没有清 URI 的接口，还是走直接 SOAP
+            var clearOK = true
+            if let endpoint = device.transportEndpoints.first {
+                let clear = await SOAP.clearURI(endpoint: endpoint, instanceID: 0)
+                clearOK = clear.isOK
+                logs.append("  库控制：清URI \(Self.responseLine(clear))")
+            }
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard let after = await SOAP.transportState(device: device) else {
-                // 停完不回状态查询的固件不少；Stop 被接受才认成功
-                return .stopped
+                // 停完不回状态查询的固件不少；Stop 和清 URI 都被接受才认成功
+                return (clearOK ? .stopped : .failed, logs)
             }
-            if after == .stopped || after == .noMedia { return .stopped }
+            logs.append("  库控制：复查 \(after.rawValue)")
+            if after == .stopped || after == .noMedia { return (.stopped, logs) }
         }
-        return .failed
+        return (.failed, logs)
+    }
+
+    private nonisolated static func instanceLine(_ probe: SOAP.EndpointProbe) -> String {
+        guard probe.sawResponse else { return "实例：无返回" }
+        guard !probe.instances.isEmpty else { return "实例：无状态" }
+        let parts = probe.instances.map { instance -> String in
+            var part = "\(instance.id)=\(instance.state.isEmpty ? "空" : instance.state)"
+            if !instance.uri.isEmpty { part += " \(instance.uri)" }
+            return part
+        }
+        return "实例：" + parts.joined(separator: " · ")
+    }
+
+    private nonisolated static func responseLine(_ response: SOAP.Response) -> String {
+        guard response.status != 0 else {
+            return response.error.map { "连接失败（\($0)）" } ?? "连接失败"
+        }
+        return "HTTP \(response.status)"
+    }
+
+    private nonisolated static func stopResultLabel(_ result: StopOtherResult) -> String {
+        switch result {
+        case .stopped:
+            return "已停止"
+        case .notInDLNAChannel:
+            return "不在 DLNA 通道（没有 PLAYING/PAUSED 且带 URI 的实例）"
+        case .failed:
+            return "未停止（Stop 后仍在播放，或服务无响应）"
+        }
+    }
+
+    private nonisolated static func timestamp() -> String {
+        Date.now.formatted(date: .numeric, time: .standard)
     }
 
     private func reportStopOthers(stopped: [String], notDLNA: [String], failed: [String]) {
@@ -1152,9 +1270,9 @@ final class CastModel: ObservableObject {
     /// 等当前扫描收尾，没有扫描就补一轮。最多等 12 秒，
     /// 超时直接用已经上屏的设备发停止，不让一次卡住的扫描拖死按钮。
     private func scanForOtherDevices() async {
-        if scanTask == nil { scan() }
+        if scanTask == nil && !isScanning { scan() }
         let deadline = Date().addingTimeInterval(12)
-        while scanTask != nil, Date() < deadline {
+        while isScanning || scanTask != nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }

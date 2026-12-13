@@ -142,7 +142,16 @@ enum SOAP {
 
     /// 本工程从 UPnPCast 用到的封装只覆盖 InstanceID=0 的常用动作；
     /// GetMediaInfo、SetAVTransportURI 和多实例探测没有现成入口，这里直接发 SOAP。
-    struct TransportInstance {
+    /// 诊断日志要看到 HTTP 状态码，所以不再把结果压成 Bool。
+    struct Response: Sendable {
+        let status: Int
+        let body: String?
+        let error: String?
+
+        var isOK: Bool { (200..<300).contains(status) }
+    }
+
+    struct TransportInstance: Sendable {
         let id: Int
         let state: String
         let uri: String
@@ -164,33 +173,36 @@ enum SOAP {
         }
     }
 
-    struct InstanceProbe {
+    struct EndpointProbe: Sendable {
+        let endpoint: AVTransportEndpoint
         var sawResponse = false
         var instances: [TransportInstance] = []
 
         var active: [TransportInstance] { instances.filter(\.isActive) }
     }
 
-    static func probeInstances(device: CastDevice) async -> InstanceProbe {
-        guard let controlURL = device.controlURL else { return InstanceProbe() }
-        return await withTaskGroup(of: TransportInstance?.self) { group -> InstanceProbe in
+    static func probe(endpoint: AVTransportEndpoint) async -> EndpointProbe {
+        await withTaskGroup(of: TransportInstance?.self) { group in
             for id in 0...3 {
                 group.addTask {
-                    guard let xml = await perform("GetTransportInfo", instanceID: id, controlURL: controlURL),
-                          let raw = xmlValue("CurrentTransportState", in: xml) else { return nil }
+                    let info = await perform("GetTransportInfo", instanceID: id, endpoint: endpoint)
+                    guard info.isOK, let body = info.body,
+                          let raw = xmlValue("CurrentTransportState", in: body) else { return nil }
                     let state = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    // 只有播放/暂停中的实例才值得再查 URI；停着的查了也不会去动它
+                    // 只有正在播/暂停/切换中的实例才值得再查 URI；停着的查了也不会去动它
                     var uri = ""
-                    if state == "PLAYING" || state == "PAUSED" || state == "PAUSED_PLAYBACK" {
-                        let media = await perform("GetMediaInfo", instanceID: id, controlURL: controlURL)
-                        uri = media.flatMap {
-                            xmlValue("CurrentURI", in: $0) ?? xmlValue("AVTransportURI", in: $0)
-                        } ?? ""
+                    if state == "PLAYING" || state == "PAUSED" || state == "PAUSED_PLAYBACK"
+                        || state == "TRANSITIONING" {
+                        let media = await perform("GetMediaInfo", instanceID: id, endpoint: endpoint)
+                        if media.isOK, let mediaBody = media.body {
+                            uri = xmlValue("CurrentURI", in: mediaBody)
+                                ?? xmlValue("AVTransportURI", in: mediaBody) ?? ""
+                        }
                     }
                     return TransportInstance(id: id, state: state, uri: uri)
                 }
             }
-            var probe = InstanceProbe()
+            var probe = EndpointProbe(endpoint: endpoint)
             for await instance in group {
                 guard let instance else { continue }
                 probe.sawResponse = true
@@ -201,17 +213,14 @@ enum SOAP {
         }
     }
 
-    static func stop(device: CastDevice, instanceID: Int) async -> Bool {
-        guard let controlURL = device.controlURL else { return false }
-        return await perform("Stop", instanceID: instanceID, controlURL: controlURL) != nil
+    static func stop(endpoint: AVTransportEndpoint, instanceID: Int) async -> Response {
+        await perform("Stop", instanceID: instanceID, endpoint: endpoint)
     }
 
     /// 有的固件 Stop 后会把还挂着的 URI 重新捡起来播，必须把 URI 清空断根
-    static func clearURI(device: CastDevice, instanceID: Int) async -> Bool {
-        guard let controlURL = device.controlURL else { return false }
+    static func clearURI(endpoint: AVTransportEndpoint, instanceID: Int) async -> Response {
         let extra = "<CurrentURI></CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
-        return await perform("SetAVTransportURI", instanceID: instanceID,
-                             controlURL: controlURL, extra: extra) != nil
+        return await perform("SetAVTransportURI", instanceID: instanceID, endpoint: endpoint, extra: extra)
     }
 
     private static let probeSession: URLSession = {
@@ -224,9 +233,11 @@ enum SOAP {
     }()
 
     private static func perform(_ action: String, instanceID: Int,
-                                controlURL: URL, extra: String = "") async -> String? {
-        // 设备描述里基本都是 AVTransport:1；版本号对不上会被严格固件当未知动作拒掉
-        let service = "urn:schemas-upnp-org:service:AVTransport:1"
+                                endpoint: AVTransportEndpoint, extra: String = "") async -> Response {
+        // 用描述里写明的版本（AVTransport:2 之类）；写死 :1 会被严格固件当未知动作拒掉
+        let service = endpoint.serviceType.isEmpty
+            ? "urn:schemas-upnp-org:service:AVTransport:1"
+            : endpoint.serviceType
         let body = """
         <?xml version="1.0" encoding="utf-8"?>
         <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
@@ -238,18 +249,25 @@ enum SOAP {
         </s:Envelope>
         """
 
-        var request = URLRequest(url: controlURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 2.2
-        request.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
-        request.setValue("\"\(service)#\(action)\"", forHTTPHeaderField: "SOAPAction")
-        request.setValue("close", forHTTPHeaderField: "Connection")
-        request.httpBody = Data(body.utf8)
+        var urlRequest = URLRequest(url: endpoint.controlURL)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 2.2
+        urlRequest.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue("\"\(service)#\(action)\"", forHTTPHeaderField: "SOAPAction")
+        urlRequest.setValue("close", forHTTPHeaderField: "Connection")
+        urlRequest.httpBody = Data(body.utf8)
 
-        guard let (data, response) = try? await probeSession.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else { return nil }
-        return String(data: data, encoding: .utf8)
+        do {
+            let (data, response) = try await probeSession.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                return Response(status: 0, body: nil, error: "不是 HTTP 应答")
+            }
+            return Response(status: http.statusCode,
+                            body: String(data: data, encoding: .utf8),
+                            error: nil)
+        } catch {
+            return Response(status: 0, body: nil, error: error.localizedDescription)
+        }
     }
 
     private static func xmlValue(_ tag: String, in xml: String) -> String? {

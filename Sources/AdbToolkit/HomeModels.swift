@@ -7,6 +7,8 @@ struct UnifiedDevice: Identifiable {
     var name: String
     var model: String
     var cast: CastDevice?
+    /// 同一 IP 下发现了几套 DLNA 渲染器（电视系统 DLNA + 乐播之类）；0 表示只有 ADB 目标
+    var castChannelCount = 0
     var adbHost: String?
     var adbPort: UInt16 = 5555
     var adbConnected = false
@@ -45,6 +47,8 @@ struct UnifiedDeviceRow: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                     if row.casting { tag("投屏中") }
+                    if row.cast == nil, row.castChannelCount > 0 { tag("仅可停止") }
+                    if row.castChannelCount > 1 { tag("\(row.castChannelCount) 个通道") }
                     if row.adbHost != nil, !row.adbConnected { tag("ADB") }
                     if !row.online { tag("离线") }
                 }

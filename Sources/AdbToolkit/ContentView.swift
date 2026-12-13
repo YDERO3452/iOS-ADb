@@ -81,7 +81,9 @@ struct ContentView: View {
             ]
         )
         .sheet(isPresented: $showDiagnostics) {
-            DiagnosticsSheet(report: model.report, permissionDenied: model.permissionDenied)
+            DiagnosticsSheet(report: model.report,
+                             permissionDenied: model.permissionDenied,
+                             stopLog: model.stopOthersLog)
         }
         .sheet(isPresented: $showURLSheet) { URLCastSheet(model: model) }
         .sheet(isPresented: $showWebDAV) { WebDAVSheet(model: model) }
@@ -169,10 +171,34 @@ struct ContentView: View {
     private var unifiedDevices: [UnifiedDevice] {
         var map: [String: UnifiedDevice] = [:]
 
+        // 同一 IP 可能有多套渲染器（电视系统 DLNA + 乐播），首页合成一条；
+        // 正在投/根设备优先，其余通道仍留在 model.devices 里供停止和诊断使用
         for device in model.devices {
-            var row = UnifiedDevice(ip: device.ip, name: device.name, model: device.model, cast: device)
-            row.casting = model.isCasting && model.nowPlayingDeviceID == device.id
-            map[device.ip] = row
+            let casting = model.isCasting && model.nowPlayingDeviceID == device.id
+            if var row = map[device.ip] {
+                row.castChannelCount += 1
+                if device.canCast {
+                    if let current = row.cast {
+                        if prefer(device, over: current) {
+                            row.cast = device
+                            row.name = device.name
+                            row.model = device.model
+                        }
+                    } else {
+                        row.cast = device
+                        row.name = device.name
+                        row.model = device.model
+                    }
+                }
+                row.casting = row.casting || casting
+                map[device.ip] = row
+            } else {
+                var row = UnifiedDevice(ip: device.ip, name: device.name, model: device.model,
+                                        cast: device.canCast ? device : nil)
+                row.castChannelCount = 1
+                row.casting = casting
+                map[device.ip] = row
+            }
         }
 
         func upsert(_ host: String, _ port: UInt16, _ name: String) {
@@ -218,6 +244,16 @@ struct ContentView: View {
             if rank($0) != rank($1) { return rank($0) < rank($1) }
             return $0.ip < $1.ip
         }
+    }
+
+    /// 同一 IP 的多套渲染器里，正在投的那套最重要，其次是根设备上的（普通投屏走它最稳）
+    private func prefer(_ candidate: CastDevice, over current: CastDevice) -> Bool {
+        let candidateCasting = model.isCasting && model.nowPlayingDeviceID == candidate.id
+        let currentCasting = model.isCasting && model.nowPlayingDeviceID == current.id
+        if candidateCasting != currentCasting { return candidateCasting }
+        if (candidate.depth == 0) != (current.depth == 0) { return candidate.depth == 0 }
+        if (candidate.controlURL != nil) != (current.controlURL != nil) { return candidate.controlURL != nil }
+        return false
     }
 
     private var deviceSection: some View {
@@ -273,6 +309,13 @@ struct ContentView: View {
                 if !model.readyDevices.isEmpty {
                     MDTextAction("停止其他设备上的投屏", tint: Color.md3OnSurfaceVariant) {
                         confirmStopOthers = true
+                    }
+                    .padding(.leading, -12)
+                }
+
+                if !model.stopOthersLog.isEmpty {
+                    MDTextAction("查看停止诊断日志", tint: Color.md3OnSurfaceVariant) {
+                        showDiagnostics = true
                     }
                     .padding(.leading, -12)
                 }
@@ -658,16 +701,24 @@ struct DiagnosticsSheet: View {
 
     let report: DiscoveryReport?
     let permissionDenied: Bool
+    let stopLog: String
 
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("搜索诊断")
+                Text("诊断")
                     .font(MDType.headline)
                     .foregroundStyle(Color.md3OnSurface)
                 Spacer()
+                if !stopLog.isEmpty {
+                    MDTextAction(copied ? "已复制" : "复制", tint: Color.md3Primary) {
+                        UIPasteboard.general.string = stopLog
+                        copied = true
+                    }
+                }
                 MDIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
@@ -676,6 +727,17 @@ struct DiagnosticsSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
+                    if !stopLog.isEmpty {
+                        MDSection("停止其他设备的记录", footer: "点右上角「复制」把整段记录发给开发者；对照每台设备的描述地址、控制地址、实例状态与 Stop 响应，能看出是没扫到、控制地址取错，还是 Stop 被电视拒绝。") {
+                            Text(stopLog)
+                                .font(MDType.mono)
+                                .foregroundStyle(Color.md3OnSurface)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                        }
+                    }
+
                     MDSection("外观") {
                         row("系统版本", UIDevice.current.systemVersion)
                         MDDivider()

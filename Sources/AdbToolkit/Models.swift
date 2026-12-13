@@ -110,6 +110,13 @@ struct MediaItem: Identifiable, Equatable {
     }
 }
 
+/// 描述文档里的一个 AVTransport 服务。控制地址可能来自根设备，也可能来自
+/// embedded deviceList 里的子设备；同一个 IP 上可以有好几个。
+struct AVTransportEndpoint: Equatable, Sendable {
+    let controlURL: URL
+    let serviceType: String
+}
+
 struct CastDevice: Identifiable, Equatable {
     let id: String
     var name: String
@@ -120,6 +127,23 @@ struct CastDevice: Identifiable, Equatable {
     var renderingURL: URL?
     var ip: String
     var isReady: Bool = true
+    var udn: String = ""
+    var deviceType: String = ""
+    /// 描述树里的层级：0 是根设备，大于 0 是 embedded device
+    var depth: Int = 0
+    /// 这个设备节点上的全部 AVTransport 服务，第一个同时作为 controlURL 供普通投屏使用
+    var transports: [AVTransportEndpoint] = []
+
+    var transportEndpoints: [AVTransportEndpoint] {
+        if !transports.isEmpty { return transports }
+        guard let controlURL else { return [] }
+        return [AVTransportEndpoint(controlURL: controlURL,
+                                    serviceType: "urn:schemas-upnp-org:service:AVTransport:1")]
+    }
+
+    /// 普通投屏走 UPnPCast 的 MediaRenderer，它只认描述根节点上的服务。
+    /// embedded 渲染器仍然保留，用于停止其他设备和诊断。
+    var canCast: Bool { depth == 0 && controlURL != nil }
 
     var subtitle: String {
         if !isReady {

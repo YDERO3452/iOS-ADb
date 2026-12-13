@@ -139,6 +139,8 @@ enum SSDP {
 
     static let multicastGroup = "239.255.255.250"
 
+    /// 软件渲染器（乐播这类）不一定应答 MediaRenderer:1，ssdp:all 和 AVTransport:1
+    /// 都要发；只搜一种会整台设备都看不到。
     static let searchTargets = [
         "ssdp:all",
         "upnp:rootdevice",
@@ -155,8 +157,10 @@ enum SSDP {
         var responses: Int = 0
     }
 
+    /// MX 必须落在我们实际的收包窗口内：写 2 秒但只等 1.2 秒，慢一点的软件渲染器
+    /// 会被自己过滤掉。1 秒既符合规范，也能赶在 socket 关闭前收完。
     static func searchMessage(host: String, st: String) -> String {
-        "M-SEARCH * HTTP/1.1\r\nHOST: \(host):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: \(st)\r\nUSER-AGENT: iOS UPnP/1.1 AdbToolkit/1.0\r\n\r\n"
+        "M-SEARCH * HTTP/1.1\r\nHOST: \(host):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: \(st)\r\nUSER-AGENT: iOS UPnP/1.1 AdbToolkit/1.0\r\n\r\n"
     }
 
     /// 对逐个 IP 发单播 M-SEARCH。用临时源端口（正常控制点行为），分多轮重发让 ARP 有时间解析。
@@ -252,15 +256,9 @@ enum SSDP {
                              isCancelled: @Sendable () -> Bool = { false }) {
         for (index, target) in targets.enumerated() {
             if isCancelled() { return }
-            // 每个地址发 5 条：HOST 写本机 IP 和写组播地址各一份 ssdp:all，再补三种 ST
-            var messages: [String] = []
-            messages.append(searchMessage(host: target, st: "ssdp:all"))
+            // 每个地址发 5 条：四种 ST 各一份，再补一条 HOST 写组播地址的 ssdp:all
+            var messages = searchTargets.map { searchMessage(host: target, st: $0) }
             messages.append(searchMessage(host: multicastGroup, st: "ssdp:all"))
-            for st in ["upnp:rootdevice",
-                       "urn:schemas-upnp-org:device:MediaRenderer:1",
-                       "urn:schemas-upnp-org:service:AVTransport:1"] {
-                messages.append(searchMessage(host: target, st: st))
-            }
 
             var addr = sockaddr_in()
             addr.sin_family = sa_family_t(AF_INET)
@@ -374,11 +372,10 @@ enum SSDP {
             }
         }
 
-        sendOne("ssdp:all")
-        usleep(120_000)
-        sendOne("urn:schemas-upnp-org:device:MediaRenderer:1")
-        usleep(120_000)
-        sendOne("upnp:rootdevice")
+        for st in searchTargets {
+            sendOne(st)
+            usleep(120_000)
+        }
         if sendErrno != 0 { outcome.firstErrno = sendErrno }
 
         var seen: Set<String> = []
@@ -430,16 +427,24 @@ enum SSDP {
         addr.sin_port = UInt16(1900).bigEndian
         addr.sin_addr.s_addr = inet_addr("255.255.255.255")
 
-        let message = searchMessage(host: "255.255.255.255", st: "ssdp:all")
-        let sent: Int = message.withCString { cString in
-            withUnsafePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    sendto(fd, cString, strlen(cString), 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+        var sendErrno: Int32 = 0
+        for st in searchTargets {
+            let message = searchMessage(host: "255.255.255.255", st: st)
+            let sent: Int = message.withCString { cString in
+                withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        sendto(fd, cString, strlen(cString), 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
                 }
             }
+            if sent > 0 {
+                outcome.sent += 1
+            } else if sendErrno == 0 {
+                sendErrno = errno
+            }
+            usleep(80_000)
         }
-        guard sent > 0 else { return (outcome, errno) }
-        outcome.sent = 1
+        guard outcome.sent > 0 else { return (outcome, sendErrno) }
 
         var seen: Set<String> = []
         let deadline = Date().addingTimeInterval(timeout)
