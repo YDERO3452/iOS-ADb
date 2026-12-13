@@ -163,7 +163,6 @@ final class AdbModel: ObservableObject {
             UserDefaults.standard.set(autoReconnect, forKey: "adb.autoReconnect")
             // 重新打开开关就该重新获得自动重连资格，否则关一次再开就永远不连了
             if autoReconnect {
-                autoConnectTried = false
                 autoConnectLastAttempt = nil
                 autoConnectSuppressed = false
             }
@@ -173,7 +172,6 @@ final class AdbModel: ObservableObject {
     @Published var probedHosts: [String] = []
     /// 5555 扫描这一轮是否已经跑完（用来区分"还在扫"和"扫完没找到"）
     @Published var portScanDone = false
-    var autoConnectTried = false
     /// 目录请求代际：快速连点两个目录时，后返回的旧请求不许把新目录的列表盖掉
     var browseGeneration = 0
     /// 上次自动重连尝试的时间，失败后给冷却
@@ -186,7 +184,7 @@ final class AdbModel: ObservableObject {
     private var discoveryTask: Task<Void, Never>?
     /// 监听 Wi-Fi 切换：旧网段的 mDNS 结果和 5555 扫描结果必须清掉
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "pingtou.adb.network")
+    private let pathQueue = DispatchQueue(label: "adbtoolkit.adb.network")
     private var lastNetworkKey: String?
     var portScanTask: Task<Void, Never>?
     /// 扫描代号：取消后旧任务收尾时不能把新任务的指针/结果一起清掉
@@ -1565,44 +1563,6 @@ struct AdbView: View {
         return "正在查找设备…"
     }
 
-    // MARK: 分页
-
-    /// 连上之后像甲壳虫那样按功能分栏，不再把所有东西堆在一页里
-    private var pageBar: some View {
-        // 参考 scrcpy / 甲壳虫：分页用一条横向胶囊，选中的填实色。
-        // 之前是 3×2 的网格，跟下面的工具网格叠在一起，整屏全是格子，看着乱。
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(AdbPage.allCases) { item in
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.snappy(duration: 0.22)) { page = item }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 12, weight: .medium))
-                            Text(item.title)
-                                .font(.system(size: 13, weight: .medium))
-                        }
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(page == item
-                                         ? Color.md3OnPrimaryContainer
-                                         : Color.md3OnSurfaceVariant)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(page == item
-                                      ? Color.md3PrimaryContainer
-                                      : Color.md3ContainerHigh)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 1)
-        }
-    }
-
     @ViewBuilder
     private var pageContent: some View {
         switch page {
@@ -1633,6 +1593,7 @@ struct AdbView: View {
         }
     }
 
+
     // MARK: 设备列表
 
     private var deviceList: some View {
@@ -1657,11 +1618,7 @@ struct AdbView: View {
                     adb.lastPortScanAt = nil
                     adb.startPortScan(force: true)
                 } label: {
-                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
-                        adb.startDiscovery()
-                        adb.lastPortScanAt = nil
-                        adb.startPortScan(force: true)
-                    }
+                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {}
                 }
                 .accessibilityLabel("重新搜索设备")
             }

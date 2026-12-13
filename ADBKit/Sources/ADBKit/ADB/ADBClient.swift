@@ -129,8 +129,9 @@ public final class ADBClient: @unchecked Sendable {
     }
 
     private func handleAuth(_ authMessage: ADBMessage) async throws {
-        guard authMessage.arg0 == ADBAuthType.token.rawValue else {
-            throw ADBError.protocolError("Unexpected auth type: \(authMessage.arg0)")
+        guard authMessage.commandType == .auth,
+              authMessage.arg0 == ADBAuthType.token.rawValue else {
+            throw ADBError.protocolError("Expected AUTH TOKEN challenge")
         }
 
         try await transport.sendMessage(.authSignature(try identity.sign(token: authMessage.data)))
@@ -138,6 +139,10 @@ public final class ADBClient: @unchecked Sendable {
         if signResponse.commandType == .connect {
             handleConnectResponse(signResponse)
             return
+        }
+        guard signResponse.commandType == .auth,
+              signResponse.arg0 == ADBAuthType.token.rawValue else {
+            throw ADBError.protocolError("Expected CNXN or AUTH TOKEN after signature")
         }
 
         try await transport.sendMessage(.authRSAPublicKey(try identity.adbPublicKey()))
@@ -184,7 +189,8 @@ public final class ADBClient: @unchecked Sendable {
                         remoteId: response.arg0,
                         transport: transport,
                         router: router,
-                        inbox: inbox
+                        inbox: inbox,
+                        maxData: maxData
                     )
                 case .close:
 
