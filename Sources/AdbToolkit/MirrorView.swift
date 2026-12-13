@@ -26,6 +26,7 @@ final class MirrorSession: ObservableObject {
     private var screenOff = false
     /// 镜像前设备媒体音量原值，退出时写回
     private var savedDeviceVolume: String?
+    private var muteTask: Task<Void, Never>?
     private var mutedByKeyEvent = false
     private var gestureStart: CGPoint = .zero
     /// 边缘侧滑返回的追踪状态
@@ -214,7 +215,7 @@ final class MirrorSession: ObservableObject {
     /// 不压就是两边一起响。原值记下来，退出镜像时写回，所以断开后设备恢复正常。
     private func muteDeviceAudio() {
         guard let client = adb?.client else { return }
-        Task { [weak self] in
+        muteTask = Task { [weak self] in
             let raw = (try? await client.shell("settings get system volume_music"))?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard let value = Int(raw), value > 0, !Task.isCancelled else { return }
@@ -232,11 +233,16 @@ final class MirrorSession: ObservableObject {
 
     private func restoreDeviceAudio() {
         guard let client = adb?.client else { return }
-        let saved = savedDeviceVolume
-        let byKey = mutedByKeyEvent
-        savedDeviceVolume = nil
-        mutedByKeyEvent = false
-        Task {
+        let pendingMute = muteTask
+        muteTask = nil
+        Task { [weak self] in
+            // 快速开关时静音任务可能还没把原音量写回来，等它结束再读，
+            // 否则 savedDeviceVolume 是 nil，设备音量就一直留在 0
+            await pendingMute?.value
+            let saved = self?.savedDeviceVolume
+            let byKey = self?.mutedByKeyEvent ?? false
+            self?.savedDeviceVolume = nil
+            self?.mutedByKeyEvent = false
             if let saved {
                 _ = try? await client.shell("settings put system volume_music \(saved)")
             }

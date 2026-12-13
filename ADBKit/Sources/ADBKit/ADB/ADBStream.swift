@@ -246,6 +246,7 @@ public final class ADBStream: @unchecked Sendable {
     private let transport: any ADBMessageTransport
     private let router: ADBMessageRouter
     private let inbox: ADBStreamInbox
+    private let maxData: UInt32
     private let stateLock = NSLock()
     private var closed = false
     private var deferredServiceMessages: [ADBMessage] = []
@@ -260,13 +261,15 @@ public final class ADBStream: @unchecked Sendable {
         remoteId: UInt32,
         transport: any ADBMessageTransport,
         router: ADBMessageRouter,
-        inbox: ADBStreamInbox
+        inbox: ADBStreamInbox,
+        maxData: UInt32
     ) {
         self.localId = localId
         self.remoteId = remoteId
         self.transport = transport
         self.router = router
         self.inbox = inbox
+        self.maxData = maxData
     }
 
     deinit {
@@ -287,9 +290,23 @@ public final class ADBStream: @unchecked Sendable {
     public func write(_ data: Data) async throws {
         guard !isClosed else { throw ADBError.connectionClosed }
         try Task.checkCancellation()
-        try await transport.sendMessage(
-            ADBMessage.writeMessage(localId: localId, remoteId: remoteId, data: data)
-        )
+        let payloadLimit = Int(min(maxData, ADBMessage.maxPayload))
+        guard payloadLimit > 0 else {
+            throw ADBError.protocolError("Invalid negotiated maxData: \(maxData)")
+        }
+
+        // OKAY shares the inbox with concurrent readers, and sendServiceBytes consumes
+        // its own ACKs. Waiting here requires separate ACK routing and serialized writers.
+        var offset = data.startIndex
+        repeat {
+            guard !isClosed else { throw ADBError.connectionClosed }
+            try Task.checkCancellation()
+            let end = offset + min(payloadLimit, data.endIndex - offset)
+            try await transport.sendMessage(
+                ADBMessage.writeMessage(localId: localId, remoteId: remoteId, data: Data(data[offset..<end]))
+            )
+            offset = end
+        } while offset < data.endIndex
     }
 
     /// Читает следующее сообщение, адресованное этому потоку.

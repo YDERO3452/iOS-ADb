@@ -77,7 +77,7 @@ final class CastModel: ObservableObject {
     /// 当前网络指纹（接口 + /24 网段），换 Wi-Fi 就变
     private var lastNetworkKey: String?
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "com.example.pingtou.path")
+    private let pathQueue = DispatchQueue(label: "com.ydero3452.adbtoolkit.path")
 
     private final class CancelFlag: @unchecked Sendable {
         private var _cancelled = false
@@ -271,6 +271,9 @@ final class CastModel: ObservableObject {
         barrenHits = 0
         emptyHint = nil
         scanCancelled = false
+        // 同步置位：等 performScan 里再置位的话，连点两次能同时通过上面的检查，
+        // 代号互相覆盖后 isScanning 永远清不掉，扫描永久卡死
+        isScanning = true
         scanGeneration += 1
         let generation = scanGeneration
         let flag = CancelFlag()
@@ -300,12 +303,7 @@ final class CastModel: ObservableObject {
     }
 
     private func performScan(flag: CancelFlag, generation: Int) async {
-        if isScanning {
-            // 被 cancel 的上一轮还没退干净，标个待办等它收尾时续跑
-            pendingScan = true
-            return
-        }
-        isScanning = true
+        // isScanning 已在 startScan 同步置位，这里不再重复检查
         scanProgress = 0
         scanStage = "正在读取网络信息…"
         permissionDenied = false
