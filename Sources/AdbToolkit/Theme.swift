@@ -2,12 +2,36 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// 全局视觉：Material 3 实色体系，不用系统玻璃材质。
-/// 旧名 Theme 保留（panelRadius / rowRadius / chipRadius 被 MD3 组件引用）。
-enum Theme {
-    static let panelRadius: CGFloat = 12
-    static let rowRadius: CGFloat = 12
-    static let chipRadius: CGFloat = 8
+/// M3 shape scale。组件圆角统一从这里取，调用点别再各写 10/14/16/24。
+/// full 档用 Capsule/Circle 表达，不落成具体半径。
+enum MDShape {
+    static let extraSmall: CGFloat = 4
+    static let small: CGFloat = 8
+    static let medium: CGFloat = 12
+    static let large: CGFloat = 16
+    static let extraLarge: CGFloat = 28
+}
+
+/// M3 state layer 透明度。hover/focus 在触屏上基本用不到，先留 token。
+enum MDState {
+    static let hover: Double = 0.08
+    static let focus: Double = 0.10
+    static let pressed: Double = 0.10
+    static let dragged: Double = 0.16
+    static let disabledContent: Double = 0.38
+    static let disabledContainer: Double = 0.12
+}
+
+struct MDShadow {
+    var color: Color
+    var radius: CGFloat
+    var y: CGFloat
+}
+
+/// M3 elevation。目前只有对话框和模态底部 sheet 用得上。
+enum MDElevation {
+    static let level1 = MDShadow(color: Color.md3Shadow.opacity(0.10), radius: 3, y: 1)
+    static let level3 = MDShadow(color: Color.md3Shadow.opacity(0.16), radius: 12, y: 4)
 }
 
 struct AppBackground: View {
@@ -34,28 +58,51 @@ extension Color {
         })
     }
 
+    // M3 用 surface container 五档表达层级，不再只靠阴影。
     static let md3Surface = Color.md3(light: 0xFEF7FF, dark: 0x141218)
-    static let md3SurfaceLow = Color.md3(light: 0xF7F2FA, dark: 0x1D1B20)
+    static let md3SurfaceDim = Color.md3(light: 0xDED8E1, dark: 0x141218)
+    static let md3SurfaceBright = Color.md3(light: 0xFEF7FF, dark: 0x3B383E)
+    static let md3ContainerLowest = Color.md3(light: 0xFFFFFF, dark: 0x0F0D13)
     static let md3ContainerLow = Color.md3(light: 0xF7F2FA, dark: 0x1D1B20)
     static let md3Container = Color.md3(light: 0xF3EDF7, dark: 0x211F26)
     static let md3ContainerHigh = Color.md3(light: 0xECE6F0, dark: 0x2B2930)
+    static let md3ContainerHighest = Color.md3(light: 0xE6E0E9, dark: 0x36343B)
     static let md3OnSurface = Color.md3(light: 0x1D1B20, dark: 0xE6E1E5)
     static let md3OnSurfaceVariant = Color.md3(light: 0x49454F, dark: 0xCAC4D0)
+    // Google blue 方案；secondary/tertiary 不是随手中性色，必须带色调
     static let md3Primary = Color.md3(light: 0x0B57D0, dark: 0xA8C7FA)
     static let md3OnPrimary = Color.md3(light: 0xFFFFFF, dark: 0x062E6F)
     static let md3PrimaryContainer = Color.md3(light: 0xD3E3FD, dark: 0x0842A0)
     static let md3OnPrimaryContainer = Color.md3(light: 0x041E49, dark: 0xD3E3FD)
-    static let md3SecondaryContainer = Color.md3(light: 0xDDE2EF, dark: 0x3E4759)
-    static let md3OnSecondaryContainer = Color.md3(light: 0x161B26, dark: 0xDDE2EF)
+    static let md3Secondary = Color.md3(light: 0x00639B, dark: 0x7FCFFF)
+    static let md3OnSecondary = Color.md3(light: 0xFFFFFF, dark: 0x003354)
+    static let md3SecondaryContainer = Color.md3(light: 0xC2E7FF, dark: 0x004A77)
+    static let md3OnSecondaryContainer = Color.md3(light: 0x001D35, dark: 0xC2E7FF)
+    static let md3Tertiary = Color.md3(light: 0x146C2E, dark: 0x6DD58C)
+    static let md3OnTertiary = Color.md3(light: 0xFFFFFF, dark: 0x00391B)
+    static let md3TertiaryContainer = Color.md3(light: 0xC4EED0, dark: 0x00522C)
+    static let md3OnTertiaryContainer = Color.md3(light: 0x00210B, dark: 0xC4EED0)
     static let md3Outline = Color.md3(light: 0x79747E, dark: 0x938F99)
+    static let md3OutlineVariant = Color.md3(light: 0xCAC4D0, dark: 0x49454F)
     // MD3 error 色组：破坏性操作、失败提示统一走这四档，不要用系统的 .red
     static let md3Error = Color.md3(light: 0xB3261E, dark: 0xF2B8B5)
     static let md3OnError = Color.md3(light: 0xFFFFFF, dark: 0x601410)
     static let md3ErrorContainer = Color.md3(light: 0xF9DEDC, dark: 0x8C1D18)
     static let md3OnErrorContainer = Color.md3(light: 0x410E0B, dark: 0xF9DEDC)
+    static let md3InverseSurface = Color.md3(light: 0x313033, dark: 0xE6E1E5)
+    static let md3InverseOnSurface = Color.md3(light: 0xF4EFF4, dark: 0x313033)
+    static let md3InversePrimary = Color.md3(light: 0xA8C7FA, dark: 0x0B57D0)
+    static let md3SurfaceTint = Color.md3(light: 0x0B57D0, dark: 0xA8C7FA)
+    static let md3Shadow = Color.black
+    /// 模态遮罩。M3 的 scrim 固定黑色，不随亮暗切换
+    static let md3Scrim = Color.black.opacity(0.32)
 }
 
 extension View {
+    /// 只给背景形状加阴影，避免文字也被投影
+    func md3Elevation(_ shadow: MDShadow) -> some View {
+        self.shadow(color: shadow.color, radius: shadow.radius, x: 0, y: shadow.y)
+    }
 }
 
 // MARK: - 固定目录
