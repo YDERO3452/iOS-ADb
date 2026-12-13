@@ -1,2 +1,7 @@
 version: 1
 bundleID: com.ydero3452.adbtoolkit
+# CI 直接 xtool build，不跑 pack.py：本地网络、Bonjour、ATS、相册等
+# App 级键由仓库根 Info.plist 合并进产物，别再只靠 pack.py 后处理。
+infoPath: Info.plist
+# 图标也从这里进包；pack.py 仍会补一遍松散图标，给旧版 xtool 产物兜底。
+iconPath: Assets/AppIcon1024.png

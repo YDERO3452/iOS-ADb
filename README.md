@@ -101,10 +101,10 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 
 ```sh
 script -qec "xtool dev build -c release --ipa"   # 产出 xtool/AdbToolkit.ipa
-python3 pack.py                                  # 补 Info.plist、图标、版本；输出 AdbToolkit-unsigned.ipa
+python3 pack.py                                  # 补版本号与图标；输出 AdbToolkit-unsigned.ipa
 ```
 
-`pack.py` 顶部的 `MARKETING_VERSION` 手改版本号，build 号由 `.build-number` 自增。
+App 级 Info.plist 键（本地网络、Bonjour、ATS、相册、文件共享、图标）在仓库根 `Info.plist`，由 `xtool.yml` 的 `infoPath` 合并进产物，CI 和本地构建走同一份。营销版本号也在这里改，build 号由 `pack.py` 按 `.build-number` 自增。
 
 ## 签名
 
@@ -134,6 +134,7 @@ Sources/AdbToolkit/
 ├── Discovery.swift / SSDP.swift / PortProbe.swift / BonjourHarvest.swift  投屏发现
 ├── MediaServer.swift / MediaPrep.swift / SOAP.swift / WebDAV.swift       投屏数据链路
 └── AboutView.swift        版本与开源许可
+Info.plist                  App 级 Info.plist 键（xtool.yml infoPath 合并）
 ADBKit/                     ADB 协议层独立 SwiftPM 包（iadb-ios，含本地补丁）与单元测试
 Sources/ScrcpyBridge/       scrcpy 接入层（视频层、触摸注入、剪贴板、启动参数）
 Vendor/scrcpy-mobile/       上游静态库与头文件
@@ -163,7 +164,7 @@ iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isVali
 
 ```sh
 xtool dev build -c release --ipa   # 产出 xtool/AdbToolkit.ipa
-python3 pack.py                    # 补 Info.plist 与图标，产出 AdbToolkit-unsigned.ipa
+python3 pack.py                    # 补版本号与图标，产出 AdbToolkit-unsigned.ipa
 ```
 
 协议层 `ADBKit/` 是一个独立 SwiftPM 包，不链接 `Vendor/` 下的预编译静态库，因此可以脱离真机直接验证：

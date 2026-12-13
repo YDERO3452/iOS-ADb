@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- xtool.yml 的 infoPath 会把这里合并进 xtool 生成的 Info.plist。
+	     macOS CI 直接 xtool build，不跑 pack.py，所以 App 级键必须写在这里。 -->
+	<key>CFBundleDisplayName</key>
+	<string>Adb Toolkit</string>
+	<key>CFBundleName</key>
+	<string>AdbToolkit</string>
+
+	<!-- pack.py 本地打包时读这里的营销版本并覆盖 build 号；CI 用下面这两个静态值。 -->
+	<key>CFBundleShortVersionString</key>
+	<string>5.2.8</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+
+	<!-- ADB 无线连接与投屏发现都走局域网，mDNS 服务类型漏一个就会
+	     在 browse 时拿到 -65555 (kDNSServiceErr_NoAuth)。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于无线连接同一 Wi-Fi 下的安卓设备（ADB），以及发现电视投屏。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_airplay._tcp</string>
+		<string>_raop._tcp</string>
+		<string>_googlecast._tcp</string>
+		<string>_dial._tcp</string>
+		<string>_amzn-wplay._tcp</string>
+		<string>_spotify-connect._tcp</string>
+		<string>_viziocast._tcp</string>
+		<string>_upnp._tcp</string>
+		<string>_dlna._tcp</string>
+		<string>_media._tcp</string>
+		<string>_http._tcp</string>
+		<string>_mediarenderer._tcp</string>
+		<string>_adb._tcp</string>
+		<string>_adb-tls-connect._tcp</string>
+		<string>_adb-tls-pairing._tcp</string>
+		<string>_avtransport._tcp</string>
+	</array>
+
+	<!-- 设备描述是裸 IP 的明文 HTTP；ATS 对 IP 字面量不生效，
+	     NSAllowsLocalNetworking 覆盖局域网，不要全局关 ATS。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把截图和录屏存进相册</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>把截图和录屏存进相册</string>
+
+	<!-- Documents 出现在「文件」App 里，截图/录屏不用只靠分享面板取。 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon60x60</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>AppIcon</string>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon60x60</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>AppIcon</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

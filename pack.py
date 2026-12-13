@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""把 xtool 产出的未签名 IPA 补上 Info.plist 配置与图标，输出 AdbToolkit-unsigned.ipa"""
+"""把 xtool 产出的未签名 IPA 补上版本号与图标，输出 AdbToolkit-unsigned.ipa。
+
+Info.plist 的 App 级键只有仓库根 Info.plist 一份，xtool.yml 的 infoPath 会把它
+合并进 CI 产物；这里额外合并一遍是给旧版 xtool 产物兜底，然后覆盖自增 build 号。
+"""
 
 import os
 import plistlib
@@ -9,13 +13,13 @@ import zipfile
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "xtool", "AdbToolkit.ipa")
 OUT = os.path.join(ROOT, "AdbToolkit-unsigned.ipa")
-TMP = "/tmp/pingtou_pack"
+TMP = "/tmp/adbtoolkit_pack"
+ROOT_INFO = os.path.join(ROOT, "Info.plist")
 
-# 营销版本号随功能大改手动升；构建号每次打包自动 +1
-MARKETING_VERSION = "5.2.8"
+# 营销版本号写在 Info.plist；构建号每次打包自动 +1
 BUILD_FILE = os.path.join(ROOT, ".build-number")
 
-def next_build() -> str:
+def next_build(marketing_version: str) -> str:
     n = 0
     if os.path.exists(BUILD_FILE):
         try:
@@ -25,7 +29,7 @@ def next_build() -> str:
     n += 1
     with open(BUILD_FILE, "w", encoding="utf-8") as f:
         f.write(str(n))
-    return f"{MARKETING_VERSION}.{n}"
+    return f"{marketing_version}.{n}"
 
 shutil.rmtree(TMP, ignore_errors=True)
 os.makedirs(TMP)
@@ -36,53 +40,15 @@ app = os.path.join(TMP, "Payload", "AdbToolkit.app")
 plist_path = os.path.join(app, "Info.plist")
 with open(plist_path, "rb") as f:
     info = plistlib.load(f)
+with open(ROOT_INFO, "rb") as f:
+    base = plistlib.load(f)
 
-info["CFBundleDisplayName"] = "Adb Toolkit"
-info["CFBundleName"] = "AdbToolkit"
-BUILD_VERSION = next_build()
+# 根 Info.plist 是唯一配置源；xtool 已经合并过一次，这里再覆盖一遍兼容旧产物
+info.update(base)
+MARKETING_VERSION = str(base.get("CFBundleShortVersionString", "5.2.8"))
+BUILD_VERSION = next_build(MARKETING_VERSION)
 info["CFBundleShortVersionString"] = MARKETING_VERSION
 info["CFBundleVersion"] = BUILD_VERSION
-info["NSLocalNetworkUsageDescription"] = "用于无线连接同一 Wi-Fi 下的安卓设备（ADB），以及发现电视投屏。"
-info["NSBonjourServices"] = [
-    "_airplay._tcp",
-    "_raop._tcp",
-    "_googlecast._tcp",
-    "_dial._tcp",
-    "_amzn-wplay._tcp",
-    "_spotify-connect._tcp",
-    "_viziocast._tcp",
-    "_upnp._tcp",
-    "_dlna._tcp",
-    "_media._tcp",
-    "_http._tcp",
-    "_mediarenderer._tcp",
-    "_adb._tcp",
-    "_adb-tls-connect._tcp",
-    "_adb-tls-pairing._tcp",
-    "_avtransport._tcp",
-]
-# 设备描述是 http://192.168.x.x:49152/ 这样的裸 IP。ATS 对 IP 字面量本来就不生效，
-# 局域网明文 HTTP 用 NSAllowsLocalNetworking 就够；不要再全局关掉 ATS。
-info["NSAppTransportSecurity"] = {
-    "NSAllowsLocalNetworking": True,
-}
-info["NSPhotoLibraryAddUsageDescription"] = "把截图和录屏存进相册"
-info["NSPhotoLibraryUsageDescription"] = "把截图和录屏存进相册"
-# 让 App 的 Documents 出现在「文件」App 里，截图/录屏不用再靠分享面板才能拿到
-info["UIFileSharingEnabled"] = True
-info["LSSupportsOpeningDocumentsInPlace"] = True
-info["UISupportedInterfaceOrientations"] = [
-    "UIInterfaceOrientationPortrait",
-    "UIInterfaceOrientationLandscapeLeft",
-    "UIInterfaceOrientationLandscapeRight",
-]
-info["CFBundleIcons"] = {
-    "CFBundlePrimaryIcon": {
-        "CFBundleIconFiles": ["AppIcon60x60"],
-        "CFBundleIconName": "AppIcon",
-    }
-}
-info["CFBundleIcons~ipad"] = info["CFBundleIcons"]
 
 with open(plist_path, "wb") as f:
     plistlib.dump(info, f)
