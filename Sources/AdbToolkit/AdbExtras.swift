@@ -768,11 +768,11 @@ extension AdbModel {
                 let availBytes = avail * blockBytes
                 let percent = Int((usedBytes / totalBytes * 100).rounded())
                 let available = FileFormat.size(UInt64(max(availBytes, 0)))
-                let used = FileFormat.size(UInt64(max(usedBytes, 0)))
+                let usedText = FileFormat.size(UInt64(max(usedBytes, 0)))
                 let totalText = FileFormat.size(UInt64(max(totalBytes, 0)))
                 return (
                     "\(percent)% · \(available)/\(totalText)",
-                    "可用 \(available) · 已用 \(used) · 共 \(totalText)"
+                    "可用 \(available) · 已用 \(usedText) · 共 \(totalText)"
                 )
             }
         }

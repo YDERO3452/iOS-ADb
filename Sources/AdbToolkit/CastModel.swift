@@ -19,7 +19,7 @@ final class CastModel: ObservableObject {
     @Published var castedExtraCount = 0
     /// 每台目标设备这一轮的投送状态，界面上直接标出来
     @Published var targetStatus: [String: TargetState] = [:]
-    private var castingExtraIDs: Set<String> = []
+    var castingExtraIDs: Set<String> = []
     private var oldPrimaryID: String?
     @Published var nowPlaying: MediaItem?
     @Published var transport: TransportState = .stopped
