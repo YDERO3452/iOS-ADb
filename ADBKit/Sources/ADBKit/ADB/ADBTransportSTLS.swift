@@ -109,7 +109,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
     private let writeSerializer = ADBTransportWriteSerializer()
     private var receiveBuffer = Data()
     private var connectionAlive = false
-    var skipChecksum = false
 
     var isConnected: Bool {
         stateLock.withLock { connectionAlive && task?.state == .running }
@@ -159,9 +158,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         try Task.checkCancellation()
         Self.log.info("STLS: starting TLS upgrade")
         task.startSecureConnection()
-        stateLock.withLock {
-            skipChecksum = true
-        }
 
         try await Task.sleep(nanoseconds: 50_000_000)
     }
@@ -173,7 +169,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
             session = nil
             receiveBuffer.removeAll(keepingCapacity: false)
             connectionAlive = false
-            skipChecksum = false
             return resources
         }
         resources.0?.cancel()
@@ -273,15 +268,8 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         )
 
         guard isCurrent(currentTask) else { throw ADBError.connectionClosed }
-        let shouldSkipChecksum = stateLock.withLock { skipChecksum }
-        guard message.isValid(skipChecksum: shouldSkipChecksum) else {
+        guard message.isValid else {
             throw ADBError.protocolError("Message validation failed")
-        }
-
-        if message.commandType == .connect && message.arg0 >= ADBMessage.version {
-            stateLock.withLock {
-                if task === currentTask { skipChecksum = true }
-            }
         }
         return message
     }

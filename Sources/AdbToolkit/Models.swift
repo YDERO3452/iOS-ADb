@@ -13,14 +13,6 @@ enum MediaKind: String {
         }
     }
 
-    var upnpClass: String {
-        switch self {
-        case .photo: return "object.item.imageItem.photo"
-        case .video: return "object.item.videoItem"
-        case .audio: return "object.item.audioItem.musicTrack"
-        }
-    }
-
     /// 按真实文件扩展名给 MIME，别把 mov/flac 之类硬标成 mp4/mp3
     static func mime(forPath path: String, fallback: MediaKind) -> String {
         switch path.lowercased().split(separator: ".").last.map(String.init) ?? "" {
@@ -48,26 +40,24 @@ enum MediaKind: String {
         }
     }
 
-    /// DIDL 的 protocolInfo 必须跟真实 MIME 一致，否则电视会当成未知格式直接黑屏
-    func protocolInfo(mime: String) -> String {
-        let flags = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        switch self {
-        case .photo:
-            let pn = mime == "image/png" ? "PNG_LRG" : "JPEG_LRG"
-            return "http-get:*:\(mime):DLNA.ORG_PN=\(pn);\(flags)"
-        case .video, .audio:
-            return "http-get:*:\(mime):\(flags)"
-        }
+    /// 投屏 URL 没有扩展名时按这个分类；未知类型维持原来的视频兜底。
+    /// 和 mime(forPath:) 共用一张扩展名表，别在两处各维护一份。
+    static func kind(forPath path: String) -> MediaKind {
+        let mime = mime(forPath: path, fallback: .video)
+        if mime.hasPrefix("image/") { return .photo }
+        if mime.hasPrefix("audio/") { return .audio }
+        return .video
     }
 
-    var protocolInfo: String {
+    /// DLNA 第四字段。图片必须带 DLNA.ORG_PN（JPEG_LRG），
+    /// 小米这类电视只认带 PN 的图片，否则出现「视频正常、图片黑屏」。
+    /// 音视频保持通配写法，避免乱猜 PN 被老机型拒收。
+    var dlnaFlags: String {
         switch self {
         case .photo:
-            return "http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_LRG;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        case .video:
-            return "http-get:*:video/mp4:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        case .audio:
-            return "http-get:*:audio/mpeg:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+            return "DLNA.ORG_PN=JPEG_LRG;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+        case .video, .audio:
+            return "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
         }
     }
 }

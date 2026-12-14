@@ -61,6 +61,9 @@ struct EdPoint {
         var yBytes = bytes
         yBytes[31] &= 0x7F
 
+        // RFC 8032：y 必须小于 p。否则同一坐标会有 y 和 y+p 两种编码。
+        guard isCanonicalY(yBytes) else { return nil }
+
         let y = FieldElement.decode(yBytes)
 
         let y2 = y.squared()
@@ -94,6 +97,21 @@ struct EdPoint {
         return EdPoint(X: x, Y: y, Z: .one, T: x * y)
     }
 
+    /// 小端 32 字节比较；等于 p 也不算规范编码。
+    private static func isCanonicalY(_ y: [UInt8]) -> Bool {
+        let p: [UInt8] = {
+            var bytes = [UInt8](repeating: 0xFF, count: 32)
+            bytes[0] = 0xED
+            bytes[31] = 0x7F
+            return bytes
+        }()
+        for i in stride(from: 31, through: 0, by: -1) {
+            if y[i] < p[i] { return true }
+            if y[i] > p[i] { return false }
+        }
+        return false
+    }
+
     func encode() -> [UInt8] {
         let zInv = Z.invert()
         let xAff = X * zInv
@@ -123,10 +141,11 @@ struct EdPoint {
 
         let aa = X.squared()
         let bb = Y.squared()
-        let cc = Z.squared() + Z.squared()
+        // - 的前提是两边 limbs 都在 2^51 以下；先 reduce，避免未进位和相减时下溢
+        let cc = (Z.squared() + Z.squared()).reduced()
         let dNeg = FieldElement.zero - aa
         let ePart = (X + Y).squared() - aa - bb
-        let gPart = dNeg + bb
+        let gPart = (dNeg + bb).reduced()
         let fPart = gPart - cc
         let hPart = dNeg - bb
         return EdPoint(X: ePart * fPart, Y: gPart * hPart, Z: fPart * gPart, T: ePart * hPart)

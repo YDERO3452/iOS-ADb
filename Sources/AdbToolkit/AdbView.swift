@@ -123,6 +123,8 @@ final class AdbModel: ObservableObject {
     @Published var rotationKnown: Bool = false
     /// 上次查旋转的时间，避免每次点击都跑 dumpsys
     var rotationCheckedAt: Date = .distantPast
+    /// 触摸命令串行链：保证连点/滑动的到达顺序和手势顺序一致
+    var touchChain: Task<Void, Never>?
     private var lastDownloadTick: Date = .distantPast
     private var lastUploadTick: Date = .distantPast
     private var lastPreviewTick: Date = .distantPast
@@ -193,6 +195,8 @@ final class AdbModel: ObservableObject {
     var client: ADBClient?
     private var discovery: ADBDeviceDiscovery?
     private var discoveryTask: Task<Void, Never>?
+    /// 发现失败后的延迟重建只留一个，连续失败时别排队堆一串
+    private var discoveryRetryTask: Task<Void, Never>?
     /// 监听 Wi-Fi 切换：旧网段的 mDNS 结果和 5555 扫描结果必须清掉
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "pingtou.adb.network")
@@ -250,10 +254,12 @@ final class AdbModel: ObservableObject {
         discoveryNotice = noPermission
             ? "本地网络权限未开启：设置 → 本地网络 → 允许"
             : "正在重连设备发现…"
+        discoveryRetryTask?.cancel()
+        discoveryRetryTask = nil
         guard !noPermission else { return }   // 没权限重连也没用，等用户去开
         discoveryRetries += 1
         let delay = min(8.0, 0.3 * pow(2, Double(discoveryRetries - 1)))
-        Task { [weak self] in
+        discoveryRetryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled, self.connectedHost == nil else { return }
             self.startDiscovery()
@@ -314,6 +320,8 @@ final class AdbModel: ObservableObject {
     }
 
     func stopDiscovery() {
+        discoveryRetryTask?.cancel()
+        discoveryRetryTask = nil
         discoveryTask?.cancel()
         discoveryTask = nil
         discovery?.stop()
@@ -389,6 +397,8 @@ final class AdbModel: ObservableObject {
             appDetail = nil
             statusRows = []
             processes = []
+            // 换设备后性能卡还挂着上一台的数据；清掉让 .task(id:) 重新拉
+            perf = [:]
             logcatExportURL = nil
             await loadInfo()
             await loadPackages()
@@ -702,8 +712,10 @@ final class AdbModel: ObservableObject {
         do {
             // 流式写盘，按字节回报进度；超过 64MB 的大文件也能下
             let model = self
+            let knownSize: Int64? = entry.size > 0 ? Int64(clamping: entry.size) : nil
             try await client.pullFile(remotePath: entry.fullPath, to: dest) { p in
-                guard let total = p.totalUnits, total > 0 else { return }
+                // pullFile 不知道远端大小，用列表里已经拿到的 size 补，进度条才不会永远停在 0
+                guard let total = p.totalUnits ?? knownSize, total > 0 else { return }
                 await model.applyDownloadProgress(Double(p.completedUnits) / Double(total))
             }
             downloadPercent = 1
@@ -739,8 +751,9 @@ final class AdbModel: ObservableObject {
         try? FileManager.default.removeItem(at: tmp)
         do {
             let model = self
+            let knownSize: Int64? = entry.size > 0 ? Int64(clamping: entry.size) : nil
             try await client.pullFile(remotePath: entry.fullPath, to: tmp) { p in
-                guard let total = p.totalUnits, total > 0 else { return }
+                guard let total = p.totalUnits ?? knownSize, total > 0 else { return }
                 await model.applyDownloadProgress(Double(p.completedUnits) / Double(total))
             }
             try await saveDownloadToAlbum(tmp)
@@ -1146,6 +1159,10 @@ final class AdbModel: ObservableObject {
         uploadTask = nil
         uploadingName = nil
         uploadPercent = 0
+        previewTask?.cancel()
+        previewTask = nil
+        previewBusyName = nil
+        previewPercent = 0
         busy = false
         // 先抓局部变量再置空：直接在 Task 里读 client 的话，执行时它已经是 nil，
         // 旧连接永远关不掉（adbd 那边会一直挂着这个会话）
@@ -1509,15 +1526,10 @@ struct AdbView: View {
                 adb.loadHistory()
                 adb.startDiscovery()
                 adb.startPortScan()
-                Task {
-                    // 扫描是异步的，2.5 秒时可能还没扫到上次那台；多等几轮再放弃
-                    for _ in 0..<4 {
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        if adb.connectedHost != nil { return }
-                        await adb.tryAutoConnect(extraHosts: [])
-                    }
-                }
             }
+            // 扫描是异步的，2 秒时可能还没扫到上次那台；多等几轮再放弃。
+            // 用 .task 自己的生命周期，页面关掉后不再继续重连。
+            .task { await adb.autoConnectAfterDiscovery(attempts: 4, delay: 2) }
             .sheet(isPresented: Binding(
                 get: { adb.pickerIntent != nil },
                 set: { if !$0 { adb.pickerIntent = nil } }
@@ -1803,17 +1815,11 @@ struct AdbView: View {
                         .padding(.vertical, 3)
                         .background { Capsule().fill(Color.md3ContainerHigh) }
                 }
-                Button {
+                MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     adb.startDiscovery()
                     adb.lastPortScanAt = nil
                     adb.startPortScan(force: true)
-                } label: {
-                    MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
-                        adb.startDiscovery()
-                        adb.lastPortScanAt = nil
-                        adb.startPortScan(force: true)
-                    }
                 }
                 .accessibilityLabel("重新搜索设备")
             }

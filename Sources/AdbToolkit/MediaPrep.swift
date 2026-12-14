@@ -105,20 +105,23 @@ enum MediaPrep {
 
         // 导出跑在子任务里，主任务只负责读进度；AVAssetExportSession 不是 Sendable，用 box 包一层
         let task = Task { try await box.session.export(to: destination, as: .mp4) }
-        poll: while true {
-            if Task.isCancelled {
-                task.cancel()
-                _ = try? await task.value
-                try? FileManager.default.removeItem(at: destination)
-                throw CancellationError()
+        do {
+            poll: while true {
+                if Task.isCancelled { throw CancellationError() }
+                switch box.session.status {
+                case .completed, .failed, .cancelled:
+                    break poll
+                default:
+                    progress(Double(box.session.progress))
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                }
             }
-            switch box.session.status {
-            case .completed, .failed, .cancelled:
-                break poll
-            default:
-                progress(Double(box.session.progress))
-                try await Task.sleep(nanoseconds: 200_000_000)
-            }
+        } catch is CancellationError {
+            // 取消可能落在 sleep 里；不在这里收尾的话导出会继续往临时目录写孤儿文件
+            task.cancel()
+            _ = try? await task.value
+            try? FileManager.default.removeItem(at: destination)
+            throw CancellationError()
         }
 
         do {

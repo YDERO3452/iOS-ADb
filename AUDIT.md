@@ -1,5 +1,8 @@
 # Audit (2026-12-13, muse/codex-review)
 
+> 2026-12-14 更新：时长/大小/MIME 去重与 WebDAV XML 解析已完成，另外修了一批状态竞争和取消
+> 问题；逐项清单见 `FOLLOW-UP.md` 顶部。下表的 5-10 行保留的是 12-13 时的状态。
+
 Verified against code, not just docs. FOLLOW-UP.md section 2 status:
 
 | # | Item | Status | Evidence |

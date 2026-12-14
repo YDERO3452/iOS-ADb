@@ -14,8 +14,9 @@ Each license text is kept in this repository next to this file.
 ## UPnPCast (DLNA / UPnP)
 - Source: https://github.com/CreatureSurvive/UPnPCast
 - License: MIT, Copyright (c) 2026 CreatureSurvive — see `LICENSE-UPnPCast.txt`
-- Used for: SSDP discovery, device description parsing, SOAP actions,
-  DIDL-Lite, AVTransport and RenderingControl.
+- Used for: device description parsing, SOAP actions, DIDL-Lite,
+  AVTransport and RenderingControl. SSDP discovery itself lives in
+  `Sources/AdbToolkit/SSDP.swift`.
 
 ## FlyingFox (local HTTP)
 - Source: https://github.com/swhitty/FlyingFox

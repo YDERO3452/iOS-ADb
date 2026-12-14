@@ -235,47 +235,6 @@ struct MDStateLayerStyle<S: Shape>: ButtonStyle {
     }
 }
 
-/// MD3 底部导航栏：图标 + 文字，选中项背后有 active indicator
-struct MDNavigationBar<Item: Hashable>: View {
-    let items: [Item]
-    let symbol: (Item) -> String
-    let title: (Item) -> String
-    @Binding var selection: Item
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(items, id: \.self) { item in
-                let active = selection == item
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.easeOut(duration: 0.18)) { selection = item }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: symbol(item))
-                            .font(.system(size: 24, weight: active ? .semibold : .regular))
-                            .frame(width: 64, height: 32)
-                            .background(
-                                Capsule().fill(active ? Color.md3SecondaryContainer : .clear)
-                            )
-                            .foregroundStyle(active ? Color.md3OnSecondaryContainer
-                                                    : Color.md3OnSurfaceVariant)
-                            .accessibilityHidden(true)
-                        Text(title(item))
-                            .font(MDType.label)
-                            .foregroundStyle(active ? Color.md3OnSurface : Color.md3OnSurfaceVariant)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 80)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScaleStyle())
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-        .background(Color.md3Container.ignoresSafeArea(edges: .bottom))
-    }
-}
-
 // MARK: - 页面头部与常用控件
 
 /// 每个分页自己的顶栏：标题 + 右侧动作
@@ -702,6 +661,28 @@ struct MDFilledField: View {
     }
 }
 
+/// 顶部 Toast 胶囊。列表页和控制页各挂一份，样式统一在这里。
+struct MDToast: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(MDType.body)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(Color.md3OnSurface)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.md3ContainerHigh)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.md3Outline.opacity(0.18), lineWidth: 1)
+                    }
+            }
+    }
+}
+
 /// dialog 里的一个动作
 struct MDDialogAction: Identifiable {
     let id = UUID()
@@ -830,10 +811,22 @@ private struct MDDialogModifier: ViewModifier {
                         .ignoresSafeArea()
                         .onTapGesture { isPresented = false }
                         .accessibilityHidden(true)
-                    MDDialogCard(title: title, message: message, field: field, actions: actions)
+                    MDDialogCard(title: title, message: message, field: field,
+                                 actions: dismissOnSelect(actions))
                         .accessibilityElement(children: .contain)
                         .accessibilityAddTraits(.isModal)
                 }
+            }
+        }
+    }
+
+    /// 点任一动作都先收起对话框。菜单一直是这样；对话框之前要靠每个调用方
+    /// 自己把 binding 置 false，漏一处就会停在屏幕上，还能重复触发破坏性操作。
+    private func dismissOnSelect(_ actions: [MDDialogAction]) -> [MDDialogAction] {
+        actions.map { action in
+            MDDialogAction(title: action.title, destructive: action.destructive) {
+                isPresented = false
+                action.action()
             }
         }
     }

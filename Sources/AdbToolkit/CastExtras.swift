@@ -34,14 +34,7 @@ extension CastModel {
     }
 
     static func kind(for url: URL) -> MediaKind {
-        let ext = url.pathExtension.lowercased()
-        let videoExt: Set<String> = ["mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "m3u8", "flv", "wmv"]
-        let audioExt: Set<String> = ["mp3", "flac", "aac", "m4a", "ogg", "wav", "opus", "ape"]
-        let photoExt: Set<String> = ["jpg", "jpeg", "png", "webp", "heic", "bmp", "gif"]
-        if videoExt.contains(ext) { return .video }
-        if audioExt.contains(ext) { return .audio }
-        if photoExt.contains(ext) { return .photo }
-        return .video
+        MediaKind.kind(forPath: url.path)
     }
 
     // MARK: - 队列
@@ -116,6 +109,13 @@ extension CastModel {
             transport = .stopped
             elapsed = 0
             duration = 0
+            // 电视已经放完，本机服务没有继续对外供文件的理由
+            currentMediaURL = nil
+            servedFilePath = nil
+            server.stop()
+            castingExtraIDs.removeAll()
+            castedExtraCount = 0
+            targetStatus.removeAll()
         }
     }
 

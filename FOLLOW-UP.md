@@ -5,6 +5,31 @@
 > 重要前提：本文最初是在**没有 Swift 工具链的 Linux 环境**下写的，当时所有 Swift 改动**未经编译验证**。
 > **更新（5.2.5）**：这些改动已并入本地 5.2.4/5.2.5 分支，并用 xtool 完整编译、打包通过；下文保留原始交接内容。
 > 其中第 11 项「APK URL 流式读取」也已在 5.2.4 实现，不再处于未完成状态。
+>
+> **2026-12-14 审计修复轮**：又修了一批状态竞争、取消/泄漏和重复实现（见下表），
+> 但**仍未在带 xtool 的机器上编译验证**，也没有真机回归。
+
+## 2026-12-14 本轮修复（未编译验证）
+
+| 位置 | 改动 |
+| --- | --- |
+| `WebDAV.swift` | PROPFIND 改用 `XMLParser`，不再用正则切 XML；href 保留百分号编码，修复空格/中文文件名无法下载；`browse` 加请求代号，防止旧目录结果覆盖新目录 |
+| `CastModel.swift` | 投屏动作加 `playbackGeneration`，停止/切歌后在途的 `play`、换主设备、补投不再把状态点亮；轮询在 await 后复查取消，停止后不会自动续播 |
+| `CastModel.swift` | 播完不循环时关掉本地媒体服务；音量滑杆拖动期间忽略轮询值，松手按起点值判断是否真的需要下发 |
+| `CastModel.swift` / `FileFormat.swift` | `Double.timecode`、`SOAP.timecode` 合并到 `FileFormat.clock`；`MediaKind` 合并扩展名/MIME/DLNA flags；删除重复 `humanSize` |
+| `FilePreview.swift` | 下载进度用列表里的文件大小补 total；拉图/拉文件完成后复查取消与连接代号；翻页任务可取消；`Int64` 转换改为 `clamping` |
+| `TerminalPane.swift` | 重连后补发上次的行列尺寸；写泵失败时转入断开状态，不再静默吞按键 |
+| `MediaPrep.swift` | 导出轮询在 sleep 期间被取消时也会 cancel 导出并删除目标文件 |
+| `AdbView.swift` / `AdbExtras.swift` | 发现失败重建只保留一个任务；触摸命令串行化，连点不会乱序；输入被拒绝时保留文本框；下载进度补 total；断开时取消预览任务；换设备清空性能卡 |
+| `MD3Kit.swift` | 对话框点任一动作后自动收起；删除未使用的 `MDNavigationBar`；Toast 抽成 `MDToast` |
+| `SSDP.swift` | `IP_MULTICAST_IF` 改传 `in_addr`，Wi-Fi 出接口绑定真正生效 |
+| `ADBKit` | 删除无用的 `skipChecksum` 状态与 `isValid(skipChecksum:)`；两个 mDNS 解析器共用 `NWEndpointHost`；DER 长度解析防溢出；GCM 失败不推进序号；Ed25519 拒绝非规范 y、`doubled()` 先归约；新增 `CryptoTests`（基点/群阶/GCM/配对码，本轮未跑 `swift test`） |
+
+**仍待处理（本轮未动）**：TLS 服务端证书 pinning、`upgradeToTLS` 的固定 50ms、`MediaPrep`
+并发去重、预览图片“存到相册”保存的是下采样副本而不是原图、`enqueueFile`/`writeTempFile`
+仍在主线程同步拷贝大文件、`deleteStoredIdentity` 的“删完再查”非原子、同一台设备上的 Stop
+与在途 `SetAVTransportURI` 没有按设备串行（极端时序下电视可能在新内容起播后又收到 Stop）。
+这些都需要真机/编译环境验证，别当成已完成。
 
 ---
 
@@ -72,10 +97,10 @@
 - 现状：55 处 `try? await client.shell(...) ?? ""` 静默吞错；成功判定靠 `text.contains("Success")`（`AdbExtras.swift:348`）、`contains("__RC__0")`（`:752,757`）、`contains("error"/"denied"/"unable")`（`:238`）。厂商 ROM 改文案或非英文系统就会误判。
 - 建议：封 `runShell(_:) -> (stdout, exitCode, error)`，`shellV2EventStream`（`ADBClient.swift:226`）已能拿 `ShellEvent.exit`，用它做主判据；字符串匹配只用于生成"人话提示"；整体删掉 `__RC__` 那套。
 
-#### 8. 时长格式化抽公共（低风险，可先做）
+#### 8. 时长格式化抽公共（已完成）
 
-- 重复 4 处：`AdbExtras.swift:618`（中文"X 小时 Y 分"）、`:708`（"Xh Ym"）、`SOAP.swift:145` 与 `CastModel.swift:1136`（mm:ss / h:mm:ss，两份逻辑完全一样）。
-- 建议新增 `Formatting.swift`：`clock(seconds:)`（供 SOAP 和 `Double.timecode`）、`hms(seconds:)`（中文）、`compactHMS(seconds:)`（Xh Ym）。**注意保持各自输出字符串不变**，只去重不改行为。
+- `SOAP.timecode` 与 `Double.timecode` 已合并到 `FileFormat.clock`。中文"X 小时 Y 分"和
+  "Xh Ym" 只服务各自一处状态行，没再抽公共入口，避免为两个不同文案造一层抽象。
 
 #### 9. `MirrorView` 裸数字状态 + 轮询
 

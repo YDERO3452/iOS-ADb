@@ -125,6 +125,27 @@ extension AdbModel {
     }
 
     func tap(normalized point: CGPoint) async {
+        await enqueueTouch { [weak self] in await self?.performTap(normalized: point) }
+    }
+
+    func swipe(normalized from: CGPoint, to: CGPoint) async {
+        await enqueueTouch { [weak self] in await self?.performSwipe(normalized: from, to: to) }
+    }
+
+    /// 连点时每次 tap 都会先 await 旋转查询；不串行的话第二个点按会抢在
+    /// 第一个前面到达设备。触摸命令按用户手势顺序排队执行。
+    private func enqueueTouch(_ operation: @escaping @MainActor () async -> Void) async {
+        let previous = touchChain
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        touchChain = task
+        await task.value
+    }
+
+    private func performTap(normalized point: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
         await ensureRotation()
         let size = displaySize
@@ -134,7 +155,7 @@ extension AdbModel {
         touchLog = "点按 (\(x), \(y))"
     }
 
-    func swipe(normalized from: CGPoint, to: CGPoint) async {
+    private func performSwipe(normalized from: CGPoint, to: CGPoint) async {
         guard let client, devicePixelSize.width > 0 else { return }
         await ensureRotation()
         let size = displaySize
@@ -146,9 +167,11 @@ extension AdbModel {
         touchLog = "滑动 (\(x1), \(y1)) → (\(x2), \(y2))"
     }
 
-    func sendText(_ text: String) async {
-        guard let client else { return }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    /// 返回是否真的发出去了；调用方据此决定要不要清空输入框
+    @discardableResult
+    func sendText(_ text: String) async -> Bool {
+        guard let client else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         // Android 的 `input text` 只能映射 ASCII：中文、emoji、换行会被设备端直接丢弃，
         // 发出去等于什么都没输入，日志却显示成功，必须提前说清楚
         guard text.unicodeScalars.allSatisfy({ $0.isASCII }),
@@ -156,19 +179,22 @@ extension AdbModel {
             let message = "这条通道只能输入英文、数字和符号；中文、emoji 和换行没法通过 ADB 注入，请在设备上用输入法打。"
             append(message)
             notice = AppNotice(title: "没发出去", message: message)
-            return
+            return false
         }
         // 空格转 %s 是 input text 的要求；引号和首尾空格都原样保留，不改用户内容
         let escaped = text.replacingOccurrences(of: " ", with: "%s")
         let result = (try? await client.shell("input text \(adbShellQuote(escaped))")) ?? ""
         append("$ input text \(escaped)")
         if !result.isEmpty { append(result) }
+        return true
     }
 
     // MARK: 录屏（参数可调）
 
     func startRecording() {
         guard client != nil else { append("先连接一台设备"); notice = AppNotice(title: "未连接", message: "先连接一台设备"); return }
+        // 连点两次会把旧任务覆盖掉，旧 screenrecord 还在跑却没人能停
+        guard !recording else { return }
         recording = true
         recordTask = Task { await recordScreenWithOptions() }
     }
@@ -196,7 +222,8 @@ extension AdbModel {
         // 中途被取消（断开、换任务）也要复位，否则界面会永远停在「停止录制」
         defer { recording = false }
 
-        let stamp = Int(Date().timeIntervalSince1970)
+        // 秒级时间戳同一秒内连录两次会撞名，远端文件互相覆盖
+        let stamp = "\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))"
         // 熄屏时 screenrecord 录的也是黑屏，先点亮再录
         if await screenIsOff(client) {
             _ = try? await client.shell("input keyevent KEYCODE_WAKEUP")
@@ -312,9 +339,9 @@ extension AdbModel {
             // 不往设备写临时文件，各家 ROM 的文件权限差异都绕开了
             var text = ""
             var streamed = false
-            // 先看文件大小再决定读不读进内存，超大包直接走推送，避免读包时内存爆掉
+            // apkURL 版本按 1MB 从磁盘分片读，不再有整包进内存的问题，大小上限可以放开
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path))?[.size] as? Int ?? 0
-            if fileSize > 1024, fileSize <= 200 * 1024 * 1024 {
+            if fileSize > 1024 {
                 do {
                     // 分片从磁盘读，不把整包读进内存，也不占主线程
                     text = try await client.installApkStreaming(apkURL: localURL, flags: flags)
@@ -485,6 +512,8 @@ extension AdbModel {
         if let output = try? await client.shell(
             "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
         ) {
+            // 读桌面包期间可能切了设备；旧设备的 launcher 不能写到新会话里
+            guard self.client === client else { return }
             homePackage = Self.packageNameFromResolve(output)
         }
         guard let output = try? await client.shell("pm list packages -d") else { return }
@@ -738,20 +767,16 @@ extension AdbModel {
                 let usedBytes = used * blockBytes
                 let availBytes = avail * blockBytes
                 let percent = Int((usedBytes / totalBytes * 100).rounded())
+                let available = FileFormat.size(UInt64(max(availBytes, 0)))
+                let used = FileFormat.size(UInt64(max(usedBytes, 0)))
+                let totalText = FileFormat.size(UInt64(max(totalBytes, 0)))
                 return (
-                    "\(percent)% · \(Self.humanSize(availBytes))/\(Self.humanSize(totalBytes))",
-                    "可用 \(Self.humanSize(availBytes)) · 已用 \(Self.humanSize(usedBytes)) · 共 \(Self.humanSize(totalBytes))"
+                    "\(percent)% · \(available)/\(totalText)",
+                    "可用 \(available) · 已用 \(used) · 共 \(totalText)"
                 )
             }
         }
         return nil
-    }
-
-    static func humanSize(_ bytes: Double) -> String {
-        let gb = bytes / 1_073_741_824
-        if gb >= 10 { return String(format: "%.0fG", gb) }
-        if gb >= 0.1 { return String(format: "%.1fG", gb) }
-        return String(format: "%.0fM", bytes / 1_048_576)
     }
 
     func refreshStatus() async {
@@ -1345,6 +1370,18 @@ extension AdbModel {
         append("已清除本机配对密钥、证书和历史")
     }
 
+    /// 设备发现是异步的，连上次那台要等广播/扫描有结果。
+    /// 首页和控制台共用同一套重试节奏，别各写一份 sleep 循环。
+    func autoConnectAfterDiscovery(attempts: Int = 1, delay: TimeInterval = 2.5) async {
+        guard connectedHost == nil else { return }
+        for _ in 0..<attempts {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            if connectedHost != nil { return }
+            await tryAutoConnect(extraHosts: [])
+        }
+    }
+
     func tryAutoConnect(extraHosts: [String]) async {
         guard autoReconnect, connectedHost == nil, !busy, !autoConnectSuppressed else { return }
         guard !history.isEmpty else { return }
@@ -1414,10 +1451,14 @@ extension AdbModel {
         let generation = portScanGeneration
         guard let iface = NetworkInfo.wifi() else {
             append("扫描跳过：没有拿到局域网地址")
+            portScanDone = true
             return
         }
         let hosts = NetworkInfo.hosts(for: iface)
-        guard !hosts.isEmpty else { return }
+        guard !hosts.isEmpty else {
+            portScanDone = true
+            return
+        }
 
         probedHosts = []
         portScanDone = false

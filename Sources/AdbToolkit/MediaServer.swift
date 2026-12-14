@@ -125,7 +125,7 @@ final class MediaHTTPServer: @unchecked Sendable {
         }
     }
 
-    /// 注册一个本地文件，返回可访问的 path（如 /m/1）
+    /// 注册一个本地文件，返回可访问的 path（/m/<UUID>）
     func publish(fileURL: URL, mime: String) -> String {
         withState { state in
             state.files = state.files.filter { FileManager.default.fileExists(atPath: $0.value.url.path) }

@@ -39,15 +39,18 @@ final class PairingAuthEncryptor {
     }
 
     func decrypt(_ data: Data) throws -> Data {
-        guard data.count > 16 else {
+        // 空明文的 GCM 盒只有 16 字节 tag
+        guard data.count >= 16 else {
             throw PairingAuthError.invalidData
         }
         let nonce = try Self.nonceFromCounter(decCounter)
-        decCounter += 1
         let ciphertext = data.dropLast(16)
         let tag = data.suffix(16)
         let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
-        return try AES.GCM.open(sealedBox, using: key)
+        let plaintext = try AES.GCM.open(sealedBox, using: key)
+        // 认证失败时不能消耗序号，否则同一帧重试永远解不开
+        decCounter += 1
+        return plaintext
     }
 
     enum PairingAuthError: LocalizedError {

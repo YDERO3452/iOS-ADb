@@ -59,7 +59,11 @@ final class TerminalSession: NSObject, ObservableObject {
                 self.stream = stream
                 self.isConnected = true
                 self.status = "shell@\(host)"
-                // 连上就把当前视口尺寸补发一次，别让远端停在默认 80x24
+                // 重连时视图尺寸没变，SwiftTerm 不会再发 sizeChanged；
+                // 用上次记下的行列补一次 stty，别让新 PTY 停在 80x24
+                if self.lastCols > 0, self.lastRows > 0, self.desiredSize == nil {
+                    self.desiredSize = (self.lastCols, self.lastRows)
+                }
                 self.applyDesiredSizeIfIdle()
 
                 while !Task.isCancelled {
@@ -171,7 +175,16 @@ final class TerminalSession: NSObject, ObservableObject {
         }
         while sessionID == id, isConnected, let activeStream = stream, !writeQueue.isEmpty {
             let data = writeQueue.removeFirst()
-            try? await activeStream.write(data)
+            do {
+                try await activeStream.write(data)
+            } catch {
+                // 半死连接上继续吞按键只会让用户以为输入没生效；直接转入断开状态
+                guard sessionID == id else { return }
+                terminal?.feed(text: "\r\n[写入失败] \(error.localizedDescription)\r\n")
+                disconnect()
+                status = "连接断开 · 点“重连”"
+                return
+            }
         }
     }
 

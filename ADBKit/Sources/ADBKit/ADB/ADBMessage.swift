@@ -91,22 +91,12 @@ public struct ADBMessage: Sendable {
         return data.reduce(UInt32(0)) { $0 &+ UInt32($1) }
     }
 
+    /// 只校验头部 magic。Android 7 之后的 adbd 在握手阶段（CNXN/AUTH）不再填 payload
+    /// 的 CRC（很多版本直接写 0），拿它跟本地算的值比对会把正常消息判成坏包，
+    /// 表现为 "Message validation failed" 连不上。所以 dataCRC32 只保留在帧里，
+    /// 不参与判定。
     var isValid: Bool {
-        return isValid(skipChecksum: false)
-    }
-
-    func isValid(skipChecksum: Bool) -> Bool {
-        // 只校验头部 magic。Android 7 之后的 adbd 在握手阶段（CNXN/AUTH）不再填 payload
-        // 的 CRC（很多版本直接写 0），拿它跟本地算的值比对会把正常消息判成坏包，
-        // 表现为 "Message validation failed" 连不上。
-        guard command ^ magic == 0xFFFFFFFF else { return false }
-        _ = skipChecksum
-        _ = dataCRC32
-        return true
-    }
-
-    private var isModernConnectWithZeroChecksum: Bool {
-        commandType == .connect && arg0 >= ADBMessage.version && dataCRC32 == 0
+        command ^ magic == 0xFFFFFFFF
     }
 
     public var commandType: ADBCommand? {

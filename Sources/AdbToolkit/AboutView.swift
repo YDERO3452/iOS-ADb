@@ -32,7 +32,7 @@ struct AboutView: View {
                                   note: "本地补丁：版本位修正、CRC 校验")
                         MDDivider()
                         component("UPnPCast", source: "CreatureSurvive/UPnPCast",
-                                  use: "SSDP 发现、SOAP、DIDL、AVTransport",
+                                  use: "设备描述、SOAP、DIDL、AVTransport",
                                   note: nil)
                         MDDivider()
                         component("FlyingFox", source: "swhitty/FlyingFox",

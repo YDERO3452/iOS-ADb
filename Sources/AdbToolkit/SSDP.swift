@@ -321,13 +321,12 @@ enum SSDP {
         let wifiIP = NetworkInfo.wifi()?.ip
         let interfaceAddr: UInt32 = wifiIP.map { inet_addr($0) } ?? INADDR_ANY
 
-        // 出接口绑到 Wi-Fi，防止包从蜂窝/别的接口出去
+        // 出接口绑到 Wi-Fi，防止包从蜂窝/别的接口出去。
+        // Darwin 的 IP_MULTICAST_IF 要的是 struct in_addr；以前传 ip_mreq 时
+        // 地址落在第二个字段，内核读到的接口地址是 0，绑定实际没生效。
         var ifAddr = in_addr()
         ifAddr.s_addr = interfaceAddr
-        var multicastIf = ip_mreq()
-        memset(&multicastIf, 0, MemoryLayout<ip_mreq>.size)
-        multicastIf.imr_interface = ifAddr
-        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &multicastIf, socklen_t(MemoryLayout<ip_mreq>.size))
+        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &ifAddr, socklen_t(MemoryLayout<in_addr>.size))
 
         var ttl: Int32 = 2
         setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))

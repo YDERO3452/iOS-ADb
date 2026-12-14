@@ -3,6 +3,10 @@
 范围：`Sources/AdbToolkit`、`ADBKit/Sources`、`Sources/ScrcpyBridge`，对照 `Package.swift`、
 `Package.resolved` 与现有三方许可。结论只按当前依赖集和 Apple 框架给，**本任务不新增依赖**。
 
+> 2026-12-14 审计修复轮：P0 的三处重复与 P1 的 WebDAV 解析已落地；两个 mDNS 解析器只合并了
+> host 字符串化，连接/超时生命周期仍按各自场景保留（配对是单次请求，发现是多代缓存）。
+> 下表行号是修复前的位置，结论列已更新。
+
 现有依赖（均为 MIT）：
 
 | 依赖 | 版本 | 用途 |
@@ -17,13 +21,13 @@
 
 | 优先级 | 位置 | 手写内容 | 可复用对象 | 结论 |
 | --- | --- | --- | --- | --- |
-| P0 | `AdbExtras.swift:543` | `humanSize` 自己算 G/M | `FileFormat.size` 已有 `ByteCountFormatter` | 替换 |
-| P0 | `Models.swift:25-49`、`CastExtras.swift:36-45` | 扩展名 → MIME / 媒体类型，两套表 | `UniformTypeIdentifiers` + 保留一份表 | 替换并合并 |
-| P0 | `SOAP.swift:143-151`、`CastModel.swift:1222-1234` | 秒数 → `m:ss` / `h:mm:ss` | `DateComponentsFormatter` 或 `Duration.formatted` | 替换并合并 |
+| P0 | `AdbExtras.swift:543` | `humanSize` 自己算 G/M | `FileFormat.size` 已有 `ByteCountFormatter` | 已删除，统一用 `FileFormat.size` |
+| P0 | `Models.swift:25-49`、`CastExtras.swift:36-45` | 扩展名 → MIME / 媒体类型，两套表 | `UniformTypeIdentifiers` + 保留一份表 | 已合并到 `MediaKind`，扩展名表只剩一份 |
+| P0 | `SOAP.swift:143-151`、`CastModel.swift:1222-1234` | 秒数 → `m:ss` / `h:mm:ss` | `DateComponentsFormatter` 或 `Duration.formatted` | 已合并为 `FileFormat.clock` |
 | P1 | `SSDP.swift` 整个文件 | M-SEARCH 拼包、UDP 组播/广播/单播、SSDP 头解析 | UPnPCast（README 与 `THIRD_PARTY_NOTICES.md` 均称其覆盖 SSDP） | 先核对 API，再替换可覆盖部分 |
 | P1 | `BonjourHarvest.swift:11-133` | `NetServiceBrowser` + 手动 run loop 生命周期 | `NWBrowser`（`ADBKit` 已在用） | 替换 |
-| P1 | `WebDAV.swift:79-126` | 正则切 XML 解析 PROPFIND | Foundation `XMLParser` | 替换解析器 |
-| P1 | `ADBServiceBrowser.swift:150-195`、`ADBDeviceDiscovery.swift:243-343` | 两处 Bonjour 结果 → `NWConnection` 解析 host/port | 抽一份共享解析器 | 合并 |
+| P1 | `WebDAV.swift:79-126` | 正则切 XML 解析 PROPFIND | Foundation `XMLParser` | 已换成 `XMLParser`，href 保留百分号编码 |
+| P1 | `ADBServiceBrowser.swift:150-195`、`ADBDeviceDiscovery.swift:243-343` | 两处 Bonjour 结果 → `NWConnection` 解析 host/port | 抽一份共享解析器 | host 字符串化已抽到 `NWEndpointHost`；连接/超时策略按场景保留 |
 | P2 | `PortProbe.swift` | BSD socket 非阻塞 connect + poll | `Network.framework` | 保留 |
 | P2 | `Discovery.swift:13-121` / `NetworkInfo` | `getifaddrs`、网段枚举 | `Network.framework` / `SystemConfiguration` | 保留 |
 | P2 | `MD3Kit.swift` 整个文件 | Material 3 组件与对话框 | SwiftUI 原生 / 三方 M3 库 | 保留 |
@@ -34,25 +38,22 @@
 
 ## P0：同依赖集内可以立刻收敛
 
-### 1. `humanSize` 与 `FileFormat.size` 重复
+### 1. `humanSize` 与 `FileFormat.size` 重复（已完成）
 
-`AdbExtras.swift:543` 输出 `3.1G`，`FileFormat.swift:13` 用 `ByteCountFormatter` 输出 `3.1 GB`。
-同一个文件在文件页和状态卡里大小写法不同。保留 `FileFormat.size`，删掉 `humanSize`；如果
-状态卡嫌单位太长，给 `ByteCountFormatter` 调 `allowedUnits`，不要另写一套除法。
+`AdbExtras.swift` 的 `humanSize` 已删除，存储状态卡改用 `FileFormat.size`。输出从 `3.1G`
+变成 `3.1 GB`，全 App 只有一套大小格式。
 
-### 2. 扩展名映射写了两份
+### 2. 扩展名映射写了两份（已完成）
 
-`Models.swift:25` 的 `MediaKind.mime(forPath:fallback:)` 和 `CastExtras.swift:36` 的
-`CastModel.kind(for:)` 各自维护视频/音频/图片扩展名集合，已经出现漏项风险（比如 `.ts` 只在
-一边出现）。优先用 `UTType(filenameExtension:)` 判断 `conforms(to: .movie/.image/.audio)`，
-MIME 用 `preferredMIMEType`；DLNA 的 `protocolInfo` 仍保留显式覆盖，因为电视只认固定的
-`JPEG_LRG` / `video/mp4` 写法，这一层不能交给 UTType 猜。
+`CastModel.kind(for:)` 现在委托给 `MediaKind.kind(forPath:)`，媒体类型和 MIME 共用
+`MediaKind` 里同一张扩展名表。DLNA 的 `dlnaFlags` 也收进 `MediaKind`，`SOAP` 不再自己维护
+`JPEG_LRG` 字符串。
 
-### 3. 时间码两套
+### 3. 时间码两套（已完成）
 
-`SOAP.timecode` 和 `Double.timecode` 都是手写整除取余。合并成一个 `Duration` 格式化入口，
-用 `DateComponentsFormatter` 的 `.positional` 或 iOS 16+ 的 `Duration.formatted(.time(...))`。
-先对齐“0 秒显示 `00:00`、超过 1 小时才带小时”的现有行为再替换。
+`SOAP.timecode` 和 `Double.timecode` 都改为 `FileFormat.clock`。保留“0 秒显示 `00:00`、
+超过 1 小时才带小时”的行为；顺手夹住了非有限值和超出 `Int32` 的秒数，避免 `Int(Double)` 越界。
+显示从四舍五入改为截断，进度显示最多差 1 秒。
 
 ## P1：需要先核对库能力
 
@@ -68,6 +69,10 @@ MIME 用 `preferredMIMEType`；DLNA 的 `protocolInfo` 仍保留显式覆盖，�
 无论哪种，单播网段扫描、ARP 预热、errno 诊断是本项目为 iOS 组播授权限制加的，不在通用库里，
 应保留。替换时以 `DiscoveryReport` 的字段为准，不要丢诊断信息。
 
+本轮还修了组播发送的一个实际 bug：`IP_MULTICAST_IF` 在 Darwin 上要的是 `struct in_addr`，
+原代码传 `ip_mreq`，内核读到的接口地址是 0，绑 Wi-Fi 出接口一直没有生效。现在按
+`in_addr` 传，`IP_ADD_MEMBERSHIP` 仍用 `ip_mreq`。
+
 ### 5. BonjourHarvest 与 ADBKit 的两种 mDNS
 
 `BonjourHarvest` 用老 `NetServiceBrowser`，必须回主线程跑 run loop，还靠静态数组保活；
@@ -77,19 +82,17 @@ MIME 用 `preferredMIMEType`；DLNA 的 `protocolInfo` 仍保留显式覆盖，�
 注意：每浏览一个服务类型，都必须同时出现在根 `Info.plist` 的 `NSBonjourServices` 里，否则
 iOS 直接返回 -65555（`kDNSServiceErr_NoAuth`）。新增发现类型时两处一起改。
 
-### 6. WebDAV 的 XML
+### 6. WebDAV 的 XML（已完成）
 
-`WebDAV.swift` 用三条正则切 `<response>` / `<href>` / `<collection>`，命名空间靠宽松匹配，
-遇到转义实体或属性就会漏。WebDAV 客户端本身没有合适的现有依赖（FlyingFox 是服务端），
-但解析器不需要手写：用 `XMLParser` 建最小委托，按 localName 取 `response/href/collection`。
-请求、Basic Auth、落盘下载保留现有 URLSession 实现。
+`WebDAV.swift` 已改用 `XMLParser` + 最小委托，按 localName 取 `response/href/collection`，
+命名空间前缀和转义实体交给系统解析器。`href` 保留百分号编码（交给 URL 解析），只在生成
+文件名时解码；顺手修了含空格/中文的文件名下载 URL 构造失败的问题。
 
-### 7. ADB 两个 Bonjour 解析器
+### 7. ADB 两个 Bonjour 解析器（部分完成）
 
-`ADBServiceBrowser` 和 `ADBDeviceDiscovery` 都在做同一件事：`NWBrowser` 找到 service，
-建 `NWConnection`，从 `currentPath.remoteEndpoint` 拿 host/port，再按超时收尾。差异只是在
-配对服务和连接服务的缓存/generation 策略。抽一个 `resolve(service:timeout:)` 共享，
-避免两处分别修 IPv4 字符串化这类问题。
+IPv4 host 字符串化已抽到 `ADBKit/.../NWEndpointHost.swift`，两处共用。完整的
+`resolve(service:timeout:)` 没合并：配对浏览是“找到第一个就结束”的单次请求，设备发现是
+持续多代合并的缓存，硬套一个解析器会把两种生命周期搅在一起。两边各自的超时/取消逻辑保持不变。
 
 ## P2：保留，理由明确
 

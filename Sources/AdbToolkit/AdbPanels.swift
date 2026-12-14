@@ -137,7 +137,11 @@ struct AdbTouchPad: View {
             HStack(spacing: 8) {
                 MDSearchField(text: $text, placeholder: "输入文字（英文 / 数字）")
                 MDButton(title: "发送", style: .filled) {
-                    Task { await adb.sendText(text); text = "" }
+                    let draft = text
+                    Task {
+                        // 被拒绝（中文/连接断开）时保留输入，别让用户重打一遍
+                        if await adb.sendText(draft) { text = "" }
+                    }
                 }
                 .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
             }

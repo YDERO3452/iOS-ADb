@@ -11,7 +11,21 @@ enum FileFormat {
     }()
 
     static func size(_ bytes: UInt64) -> String {
-        sizeFormatter.string(fromByteCount: Int64(bytes))
+        // 远端文件大小是设备上报的，超出 Int64 时不能直接转换
+        sizeFormatter.string(fromByteCount: Int64(clamping: bytes))
+    }
+
+    /// 播放进度/诊断里的 `m:ss`、`h:mm:ss`。负数、NaN、无穷大都按 0 处理，
+    /// 超大值先夹到 Int32 能表示的范围，避免 `Int(Double)` 越界直接崩。
+    static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let total = Int(min(seconds, Double(Int32.max)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%02d:%02d", minutes, secs)
     }
 
     private static let dateFormatter: DateFormatter = {

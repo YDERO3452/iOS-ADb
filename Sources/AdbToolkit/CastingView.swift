@@ -17,7 +17,6 @@ struct CastingView: View {
     @State private var pickedItems: [PhotosPickerItem] = []
     @State private var showSubtitle = false
     @State private var artwork: UIImage?
-    @Namespace private var ns
     @State private var volumeStart = 0
 
     var body: some View {
@@ -49,20 +48,7 @@ struct CastingView: View {
             // 控制页盖住了列表页的 toast，这里得自己再挂一份，不然拖进度/调音量失败用户看不到
             VStack {
                 if let toast = model.toast {
-                    Text(toast)
-                        .font(MDType.body)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3ContainerHigh)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(Color.md3Outline.opacity(0.18), lineWidth: 1)
-                                }
-                        }
-                        .foregroundStyle(Color.md3OnSurface)
+                    MDToast(text: toast)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 Spacer()
@@ -106,7 +92,7 @@ struct CastingView: View {
             }
         }
         .task(id: model.nowPlaying?.id) {
-            loadArtwork()
+            await loadArtwork()
         }
         .photosPicker(isPresented: $showPicker,
                       selection: $pickedItems,
@@ -116,17 +102,9 @@ struct CastingView: View {
             guard !pickedItems.isEmpty else { return }
             let items = pickedItems
             Task {
-                let loaded = await model.importPicked(items)
+                let count = await model.enqueuePicked(items)
                 pickedItems = []
-                guard !loaded.isEmpty else {
-                    model.show("读取文件失败，换一个试试")
-                    return
-                }
-                model.enqueue(loaded)
-                if let first = loaded.first {
-                    await model.playQueueItem(first)
-                    if loaded.count > 1 { model.show("另外 \(loaded.count - 1) 个已排进队列") }
-                }
+                if count == 0 { model.show("读取文件失败，换一个试试") }
             }
         }
         .onChange(of: model.isCasting) { _, casting in
@@ -459,11 +437,9 @@ struct CastingView: View {
             ), onEditingChanged: { editing in
                 if editing {
                     volumeStart = model.volume
+                    model.beginVolumeAdjustment()
                 } else {
-                    let target = model.volume
-                    // 先把本地值还原成拖动前的值，让 setVolume 能判断出真实差值并下发
-                    model.volume = volumeStart
-                    Task { await model.setVolume(to: target) }
+                    Task { await model.endVolumeAdjustment(from: volumeStart) }
                 }
             })
 
@@ -564,18 +540,18 @@ struct CastingView: View {
 
     // MARK: 封面图
 
-    private func loadArtwork() {
+    /// 按 .task(id:) 的生命周期加载：切歌/关页时任务自动取消，
+    /// 解码也走 ImageDownsample，别把原图整张解进内存。
+    private func loadArtwork() async {
         guard let item = model.nowPlaying, item.kind == .photo else {
             artwork = nil
             return
         }
-        let path = item.fileURL.path
-        // 大图解码别压在主线程上，否则一进控制页就掉帧
-        Task {
-            let image = await Task.detached(priority: .userInitiated) {
-                UIImage(contentsOfFile: path)
-            }.value
-            if model.nowPlaying?.id == item.id { artwork = image }
-        }
+        let url = item.fileURL
+        let image = await Task.detached(priority: .userInitiated) {
+            ImageDownsample.image(url: url, maxPixel: 1200)
+        }.value
+        guard !Task.isCancelled, model.nowPlaying?.id == item.id else { return }
+        artwork = image
     }
 }

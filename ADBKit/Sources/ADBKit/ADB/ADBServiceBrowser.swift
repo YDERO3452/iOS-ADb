@@ -172,16 +172,10 @@ public final class ADBServiceBrowser: @unchecked Sendable {
                                     return
                                 }
 
-                                let hostString: String
-                                switch host {
-                                case .ipv4(let address):
-                                    hostString = "\(address)"
-                                case .ipv6(let address):
-                                    hostString = "\(address)"
-                                default:
-                                    hostString = "\(host)"
-                                }
-                                session.finish(.success((host: hostString, port: port.rawValue)))
+                                session.finish(.success((
+                                    host: NWEndpointHost.string(host),
+                                    port: port.rawValue
+                                )))
                                 self.clearActive(session)
 
                             case .failed:

@@ -151,7 +151,7 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [scrcpy](https://github.com/Genymobile/scrcpy) | 镜像内核 | Apache-2.0 |
 | [SDL3](https://github.com/libsdl-org/SDL) | 窗口与事件 | zlib |
 | FFmpeg | 解码 | LGPL-2.1+（静态链接，`scripts/` 下有重建脚本） |
-| [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | SSDP、SOAP、DIDL、AVTransport | MIT |
+| [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | 设备描述、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 
 iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isValid` 增加 magic 校验（上游未发布含修复的版本）。

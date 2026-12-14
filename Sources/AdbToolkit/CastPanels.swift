@@ -190,6 +190,8 @@ struct WebDAVSheet: View {
     @State private var entries: [WebDAVEntry] = []
     @State private var loading = false
     @State private var errorText: String?
+    /// 目录请求代号：快速点两次「上级」时，后返回的旧请求不能盖掉新目录
+    @State private var browseGeneration = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -221,6 +223,7 @@ struct WebDAVSheet: View {
                                     path = parent(path)
                                     Task { await browse() }
                                 }
+                                .disabled(loading)
                             }
                             Spacer(minLength: 0)
                         }
@@ -268,6 +271,7 @@ struct WebDAVSheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(loading)
                             }
                         }
                     }
@@ -288,17 +292,22 @@ struct WebDAVSheet: View {
             errorText = "地址格式不对"
             return
         }
+        browseGeneration += 1
+        let generation = browseGeneration
         loading = true
         errorText = nil
+        defer { if generation == browseGeneration { loading = false } }
         do {
-            entries = try await WebDAVClient.list(base: base, path: path, user: user, pass: pass)
+            let list = try await WebDAVClient.list(base: base, path: path, user: user, pass: pass)
+            guard generation == browseGeneration else { return }
+            entries = list
             UserDefaults.standard.set(host, forKey: "webdav.host")
             UserDefaults.standard.set(user, forKey: "webdav.user")
         } catch {
+            guard generation == browseGeneration else { return }
             errorText = error.localizedDescription
             entries = []
         }
-        loading = false
     }
 
     private func download(_ entry: WebDAVEntry) async {

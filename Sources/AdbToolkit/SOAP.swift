@@ -49,21 +49,9 @@ enum SOAP {
             kind: kind(for: item.kind),
             size: item.byteSize > 0 ? item.byteSize : nil,
             subtitles: subtitles(for: item),
-            dlnaFlags: dlnaFlags(for: item)
+            dlnaFlags: item.kind.dlnaFlags
         )
         try await run(device) { try await $0.play(upnpItem) }
-    }
-
-    /// DLNA 第四字段。图片必须带 DLNA.ORG_PN（JPEG_LRG），
-    /// 小米这类电视只认带 PN 的图片，否则出现「视频正常、图片黑屏」。
-    /// 音视频保持通配写法，避免乱猜 PN 被老机型拒收。
-    private static func dlnaFlags(for item: MediaItem) -> String {
-        switch item.kind {
-        case .photo:
-            return "DLNA.ORG_PN=JPEG_LRG;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        case .video, .audio:
-            return "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        }
     }
 
     private static func kind(for kind: MediaKind) -> UPnPCast.MediaItem.Kind {
@@ -398,12 +386,6 @@ enum SOAP {
     // MARK: - 格式化
 
     static func timecode(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
-            : String(format: "%02d:%02d", minutes, secs)
+        FileFormat.clock(seconds)
     }
 }

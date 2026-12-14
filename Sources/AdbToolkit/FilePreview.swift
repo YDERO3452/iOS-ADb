@@ -96,16 +96,24 @@ extension AdbModel {
                 append("图片太大（\(FileFormat.size(entry.size))），用右侧下载再打开")
                 return
             }
+            // 先快照同目录图片：读图期间用户可能已经切到别的目录，
+            // 完成后不能再拿新的 files 去配旧的 entry
+            let images = files.filter {
+                FilePreviewKind.of($0.name) == .image && $0.size <= Self.imagePreviewLimit
+            }
+            let index = images.firstIndex(of: entry) ?? 0
             previewBusyName = entry.name
             defer { previewBusyName = nil }
-            if let image = await loadPreviewImage(entry: entry, client: client) {
-                let images = files.filter {
-                    FilePreviewKind.of($0.name) == .image && $0.size <= Self.imagePreviewLimit
-                }
-                let index = images.firstIndex(of: entry) ?? 0
+            let image = await loadPreviewImage(entry: entry, client: client)
+            guard !Task.isCancelled else { return }
+            guard self.client === client else {
+                append("连接已切换，重新打开文件")
+                return
+            }
+            if let image {
                 previewTarget = FilePreviewTarget(entry: entry, kind: .image, image: image,
                                                   localURL: nil, siblings: images, index: index)
-            } else if !Task.isCancelled {
+            } else {
                 append("这张图读不出来，可能已经损坏")
             }
 
@@ -116,9 +124,19 @@ extension AdbModel {
         case .document:
             previewBusyName = entry.name
             defer { previewBusyName = nil }
-            if let url = await downloadToTemp(entry: entry, client: client) {
+            let url = await downloadToTemp(entry: entry, client: client)
+            guard !Task.isCancelled else {
+                if let url { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            guard self.client === client else {
+                if let url { try? FileManager.default.removeItem(at: url) }
+                append("连接已切换，重新打开文件")
+                return
+            }
+            if let url {
                 previewTarget = FilePreviewTarget(entry: entry, kind: .document, image: nil, localURL: url)
-            } else if !Task.isCancelled {
+            } else {
                 append("打开失败，文件可能读不下来")
             }
 
@@ -158,8 +176,10 @@ extension AdbModel {
         try? FileManager.default.removeItem(at: url)
         do {
             let model = self
+            // pullFile 不知道远端大小，用列表里的 size 补齐，否则进度永远停在 0
+            let knownSize: Int64? = entry.size > 0 ? Int64(clamping: entry.size) : nil
             try await client.pullFile(remotePath: entry.fullPath, to: url) { p in
-                guard let total = p.totalUnits, total > 0 else { return }
+                guard let total = p.totalUnits ?? knownSize, total > 0 else { return }
                 await model.applyPreviewProgress(Double(p.completedUnits) / Double(total))
             }
             return url
@@ -188,6 +208,8 @@ struct FilePreviewScreen: View {
     @State private var imageLoading = false
     /// 翻页请求序号：快速连滑时只认最后一次，旧请求回来不能把图换回去
     @State private var imageSeq = 0
+    /// 翻页拉图任务：关页/再翻时要能取消，不能让它自己跑完再写已销毁的状态
+    @State private var imageTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -262,6 +284,8 @@ struct FilePreviewScreen: View {
             // 写完也没人删，下一次进同一个视频还可能读到半截文件
             downloadTask?.cancel()
             downloadTask = nil
+            imageTask?.cancel()
+            imageTask = nil
             player?.pause()
             player = nil
             if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
@@ -427,10 +451,11 @@ struct FilePreviewScreen: View {
         imageIndex = next
         imageSeq += 1
         let seq = imageSeq
+        imageTask?.cancel()
         imageLoading = true
-        Task {
+        imageTask = Task {
             let image = await adb.loadPreviewImage(target.siblings[next])
-            guard seq == imageSeq else { return }
+            guard seq == imageSeq, !Task.isCancelled else { return }
             shownImage = image
             imageLoading = false
             if image == nil { notice = "这一张读不出来" }
@@ -443,7 +468,8 @@ struct FilePreviewScreen: View {
             notice = "连接已经断了"
             return
         }
-        let needBytes = Int64(target.entry.size)
+        // 设备上报的 size 是外部输入，超出 Int64 时不能直接转换
+        let needBytes = Int64(clamping: target.entry.size)
         if needBytes > 0,
            let values = try? FileManager.default.temporaryDirectory
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
@@ -457,6 +483,10 @@ struct FilePreviewScreen: View {
         percent = 0
         notice = nil
         adb.previewTempURL = nil
+        defer {
+            preparing = false
+            downloadTask = nil
+        }
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -467,9 +497,15 @@ struct FilePreviewScreen: View {
 
         do {
             try await client.pullFile(remotePath: target.entry.fullPath, to: url) { p in
-                guard let total = p.totalUnits, total > 0 else { return }
+                guard let total = p.totalUnits ?? (needBytes > 0 ? needBytes : nil),
+                      total > 0 else { return }
                 let ratio = Double(p.completedUnits) / Double(total)
                 await MainActor.run { self.percent = min(max(ratio, 0), 1) }
+            }
+            // 关页会取消任务并删临时文件；传输刚好在同一时刻完成时不能再把 player 挂上去
+            guard !Task.isCancelled else {
+                try? FileManager.default.removeItem(at: url)
+                return
             }
             player = AVPlayer(url: url)
             adb.previewTempURL = url
@@ -479,8 +515,6 @@ struct FilePreviewScreen: View {
             try? FileManager.default.removeItem(at: url)
             notice = "下载失败：\(error.localizedDescription)"
         }
-        preparing = false
-        downloadTask = nil
     }
 
     private func saveCurrentToAlbum() {
@@ -529,6 +563,8 @@ struct FilePreviewScreen: View {
     private func close() {
         downloadTask?.cancel()
         downloadTask = nil
+        imageTask?.cancel()
+        imageTask = nil
         player?.pause()
         player = nil
         if screenOff { UIApplication.shared.isIdleTimerDisabled = false }

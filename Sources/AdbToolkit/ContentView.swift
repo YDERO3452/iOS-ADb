@@ -111,10 +111,8 @@ struct ContentView: View {
             adb.loadHistory()
             adb.startDiscovery()
             adb.startPortScan()
-            Task {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                await adb.tryAutoConnect(extraHosts: [])
-            }
+            // 用 .task 自己的生命周期：关掉投屏页后这条等待要能取消
+            await adb.autoConnectAfterDiscovery()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             model.refreshForeground()
@@ -442,9 +440,6 @@ struct ContentView: View {
     }
 
     private var ready: Bool { model.selectedDevice?.isReady == true }
-    private var readyTint: Color {
-        ready ? Color.md3Primary : Color.md3OnSurfaceVariant
-    }
 
     private var targetSummary: String {
         let count = model.targetDevices.count
@@ -462,7 +457,7 @@ struct ContentView: View {
         let image = await Task.detached(priority: .userInitiated) {
             ImageDownsample.image(url: url, maxPixel: 320)
         }.value
-        guard model.nowPlaying?.id == item.id else { return }
+        guard !Task.isCancelled, model.nowPlaying?.id == item.id else { return }
         miniThumbnail = image
     }
 
@@ -558,20 +553,7 @@ struct ContentView: View {
     private var toastView: some View {
         VStack {
             if let toast = model.toast {
-                Text(toast)
-                    .font(MDType.body)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Color.md3OnSurface)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.md3ContainerHigh)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(Color.md3Outline.opacity(0.18), lineWidth: 1)
-                            }
-                    }
+                MDToast(text: toast)
                     .padding(.horizontal, 24)
                     .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -591,18 +573,11 @@ struct ContentView: View {
 
     private func handlePicker(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
-        let loaded = await model.importPicked(items)
-        guard !loaded.isEmpty else {
+        guard await model.enqueuePicked(items) > 0 else {
             model.show("读取文件失败，换一个试试")
             return
         }
-        let others = loaded.count - 1
-        model.enqueue(loaded)
-        if let first = loaded.first {
-            await model.playQueueItem(first)
-            if others > 0 { model.show("另外 \(others) 个已排进队列") }
-            if model.isCasting { showControl = true }
-        }
+        if model.isCasting { showControl = true }
     }
 
     private func handleLocalFile(_ url: URL) async {
@@ -613,87 +588,6 @@ struct ContentView: View {
         } catch {
             model.show("读取文件失败，换一个试试")
         }
-    }
-}
-
-struct DeviceRow: View {
-    let device: CastDevice
-    let isSelected: Bool
-    let isCasting: Bool
-    var status: TargetState?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.md3Primary : Color.md3Outline)
-                    .frame(width: 42, height: 42)
-                    .background {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isSelected
-                                  ? Color.md3PrimaryContainer
-                                  : Color.md3ContainerHigh)
-                    }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name)
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
-                        .lineLimit(1)
-
-                    if isCasting {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color.md3Primary)
-                                .frame(width: 5, height: 5)
-                            Text("正在投屏")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.md3Primary)
-                        }
-                    } else if !device.subtitle.isEmpty {
-                        Text(device.subtitle)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                if let status {
-                    Circle()
-                        .fill(statusColor(status))
-                        .frame(width: 7, height: 7)
-                        .padding(.trailing, 2)
-                }
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(isSelected ? Color.md3Primary : Color.md3Outline)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(isSelected ? Color.md3Primary.opacity(0.05) : Color.clear)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func statusColor(_ state: TargetState) -> Color {
-        switch state {
-        case .casting: return Color.md3Primary
-        case .failed: return Color.md3Error
-        case .idle: return Color.md3Outline
-        }
-    }
-
-    private var icon: String {
-        let text = (device.model + device.name).lowercased()
-        if text.contains("speaker") || text.contains("音响") { return "hifispeaker" }
-        if text.contains("projector") || text.contains("投影") { return "videoprojector" }
-        return "tv"
     }
 }
 

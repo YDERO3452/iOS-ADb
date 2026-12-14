@@ -244,7 +244,8 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         if bytes[offset] & 0x80 != 0 {
             let lenBytes = Int(bytes[offset] & 0x7F)
             offset += 1
-            guard offset + lenBytes <= bytes.count else { return [] }
+            // DER 长度最多用 4 字节就够这个 RSA key；不限长会让位移溢出成负数
+            guard lenBytes > 0, lenBytes <= 4, offset + lenBytes <= bytes.count else { return [] }
             for i in 0..<lenBytes {
                 length = (length << 8) | Int(bytes[offset + i])
             }
@@ -254,7 +255,7 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
             offset += 1
         }
 
-        guard offset + length <= bytes.count else { return [] }
+        guard length >= 0, offset <= bytes.count - length else { return [] }
         var data = Array(bytes[offset..<(offset + length)])
         offset += length
 
@@ -451,14 +452,22 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         let spkiAlgo = Self.derTag(0x30, Data(oidRSA + derNull))
         let spki = Self.derTag(0x30, spkiAlgo + Self.derBitString(pkcs1DER))
 
-        let serial = Self.derTag(0x02, Data([0x01]))
+        // 每次都会生成新证书，序列号也得变；固定 1 会让同一 issuer 下的证书撞号
+        var serialBytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, serialBytes.count, &serialBytes) == errSecSuccess else {
+            throw ADBError.cryptoError("Failed to generate certificate serial")
+        }
+        if serialBytes[0] == 0 { serialBytes[0] = 1 }
+        if serialBytes[0] & 0x80 != 0 { serialBytes.insert(0, at: 0) }
+        let serial = Self.derTag(0x02, Data(serialBytes))
 
         let version = Self.derTag(0xA0, Self.derTag(0x02, Data([0x02])))
 
         let bcValue = Self.derTag(0x30, Data())
         let bcExt = Self.derTag(0x30, Data(oidBasicConstraints) + Data(derTrue) + Self.derTag(0x04, bcValue))
 
-        let kuValue = Self.derTag(0x03, Data([0x02, 0xA0]))
+        // digitalSignature + keyEncipherment；0xA0 末尾有 5 个未用位，DER 必须如实标 5
+        let kuValue = Self.derTag(0x03, Data([0x05, 0xA0]))
         let kuExt = Self.derTag(0x30, Data(oidKeyUsage) + Data(derTrue) + Self.derTag(0x04, kuValue))
 
         let ekuValue = Self.derTag(0x30, Data(oidClientAuth) + Data(oidServerAuth))

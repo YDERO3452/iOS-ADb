@@ -29,6 +29,8 @@ final class CastModel: ObservableObject {
     @Published var volume: Int = 0
     /// 用户刚调完音量时给轮询留一段静默期，否则 1.2 秒后的旧值会把滑块弹回去
     private var volumeHoldUntil = Date.distantPast
+    /// 音量滑杆按下期间暂停接受轮询值，松手后再统一下发
+    private var isAdjustingVolume = false
     @Published var isSeeking = false
     @Published var toast: String?
     @Published var didScanOnce = false
@@ -60,6 +62,8 @@ final class CastModel: ObservableObject {
     var servedFilePath: String?
     /// 真正在播的那台设备的 id，用于停止/打断时避开它
     var nowPlayingDeviceID: String?
+    /// 投屏动作代号：stopCasting 会 +1，在途的 play / 换主设备回来时不再写状态
+    private var playbackGeneration = 0
 
     // MARK: - 队列 / 循环 / 定时
     @Published var queue: [MediaItem] = []
@@ -614,8 +618,10 @@ final class CastModel: ObservableObject {
     /// 投屏途中新勾选的设备，立刻补推当前这一条（从现有进度接着放）
     func pushCurrentItem(to device: CastDevice) async {
         guard isCasting, let item = nowPlaying, let mediaURL = currentMediaURL else { return }
+        let generation = playbackGeneration
         do {
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            guard generation == playbackGeneration, isCasting else { return }
             targetStatus[device.id] = .casting
             castingExtraIDs.insert(device.id)
             castedExtraCount = castingExtraIDs.count
@@ -655,9 +661,11 @@ final class CastModel: ObservableObject {
     /// 投屏中把主设备换到一台原本没在投的设备上
     func switchPrimaryTo(_ device: CastDevice) async {
         guard let item = nowPlaying, let mediaURL = currentMediaURL else { return }
+        let generation = playbackGeneration
         oldPrimaryID = nowPlayingDeviceID
         do {
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            guard generation == playbackGeneration, isCasting else { return }
             targetStatus[device.id] = .casting
             nowPlayingDeviceID = device.id
             castingExtraIDs.remove(device.id)
@@ -728,6 +736,9 @@ final class CastModel: ObservableObject {
         castedExtraCount = 0
         isBusy = true
         mediaNote = nil
+        isAdjustingVolume = false
+        playbackGeneration += 1
+        let generation = playbackGeneration
         defer { isBusy = false }
         do {
             let mediaURL: URL
@@ -746,6 +757,8 @@ final class CastModel: ObservableObject {
                 }
                 if item.kind == .video, MediaPrep.needsContainerFix(item.fileURL.pathExtension) {
                     item = await prepareForCast(item)
+                    // 换容器可能跑几十秒，期间用户可能已经停止/投了别的内容
+                    guard generation == playbackGeneration else { return }
                 } else if MediaPrep.isHLS(item.fileURL) {
                     mediaNote = "这是 HLS 播放列表文件，没有分片和地址信息，单独投过去电视播不了"
                 }
@@ -756,8 +769,15 @@ final class CastModel: ObservableObject {
                 servedFilePath = item.fileURL.path
                 let path = server.publish(fileURL: item.fileURL, mime: item.mimeType)
                 let port = try await server.start()
+                guard generation == playbackGeneration else {
+                    // 启动/停止期间又能重开了本地服务；没人投就关掉，别留在后台供文件
+                    if !isCasting { server.stop() }
+                    return
+                }
                 guard let ip = NetworkInfo.wifi()?.ip, port != 0,
                       let url = URL(string: "http://\(ip):\(port)\(path)") else {
+                    // 没有旧会话在用时才收监听；切歌失败时旧内容还靠它继续播
+                    if !isCasting { server.stop() }
                     show("本机网络地址获取失败，检查 Wi-Fi 是否连上")
                     return
                 }
@@ -765,6 +785,8 @@ final class CastModel: ObservableObject {
             }
 
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
+            // 起播期间用户可能已经按了停止或投了另一条，旧结果不能把新状态盖回去
+            guard generation == playbackGeneration else { return }
             targetStatus[device.id] = .casting
 
             nowPlaying = item
@@ -784,6 +806,7 @@ final class CastModel: ObservableObject {
                 for target in extras {
                     do {
                         try await SOAP.cast(item: item, mediaURL: mediaURL, to: target)
+                        guard generation == playbackGeneration else { return }
                         okIDs.insert(target.id)
                         targetStatus[target.id] = .casting
                     } catch {
@@ -868,6 +891,13 @@ final class CastModel: ObservableObject {
             castedExtraCount = 0
             targetStatus.removeAll()
             transport = .stopped
+            elapsed = 0
+            duration = 0
+            // 播完不循环时和 stopCasting 一样收掉本地媒体服务，
+            // 否则这次投过的文件会一直在局域网可访问
+            currentMediaURL = nil
+            servedFilePath = nil
+            server.stop()
         case .one:
             guard let index = queueIndex else { return }
             Task { await play(index: index) }
@@ -926,6 +956,25 @@ final class CastModel: ObservableObject {
         await setVolume(to: volume + delta)
     }
 
+    func beginVolumeAdjustment() {
+        isAdjustingVolume = true
+    }
+
+    /// 松手才发一条 SetVolume。按拖动起点判断有没有真的改过，
+    /// 不能用 setVolume 的“和当前值不同”判据——绑定时已经把 volume 写成目标值了。
+    func endVolumeAdjustment(from start: Int) async {
+        isAdjustingVolume = false
+        let target = max(0, min(100, volume))
+        guard target != start, isCasting, let device = playingDevice else { return }
+        volumeHoldUntil = Date().addingTimeInterval(2.5)
+        do {
+            try await SOAP.setVolume(device: device, volume: target)
+        } catch {
+            volume = start
+            show(error.localizedDescription)
+        }
+    }
+
     /// 滑杆用的绝对音量设置：先乐观改本地值，失败回滚
     func setVolume(to target: Int) async {
         guard isCasting, let device = playingDevice else { return }
@@ -943,6 +992,10 @@ final class CastModel: ObservableObject {
     }
 
     func stopCasting() async {
+        // 先作废在途的起播/换设备请求，别让它们回来后又把投屏状态点亮
+        playbackGeneration += 1
+        let generation = playbackGeneration
+        isAdjustingVolume = false
         // 停止要发给"正在播的那台"，用户中途在列表里换了选中设备也不能发错
         let playing = nowPlayingDeviceID.flatMap { id in devices.first(where: { $0.id == id }) }
             ?? selectedDevice
@@ -973,6 +1026,8 @@ final class CastModel: ObservableObject {
                 try? await SOAP.stop(device: target)
             }
         }
+        // 收尾期间用户可能已经开始投新内容；别把新会话一起清掉
+        guard generation == playbackGeneration else { return }
         castingExtraIDs.removeAll()
         castedExtraCount = 0
         targetStatus.removeAll()
@@ -1387,6 +1442,9 @@ final class CastModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard let self, !Task.isCancelled else { return }
                 if let state = await SOAP.transportState(device: device) {
+                    // stopCasting 可能在这次请求在途时取消了轮询；回来再写状态，
+                    // 会把已经收起的投屏页重新标成播放中，甚至触发自动续播
+                    guard !Task.isCancelled else { return }
                     if state == .stopped || state == .noMedia {
                         // 起播 3 秒内电视还没切状态是常态；之后也要连续两次才认，避免误判播完。
                         // 只跳过「判停」，不能 continue：否则这 3 秒里位置/音量整个不更新。
@@ -1406,12 +1464,15 @@ final class CastModel: ObservableObject {
                     }
                 }
                 if let position = await SOAP.position(device: device) {
+                    guard !Task.isCancelled else { return }
                     if !self.isSeeking {
                         self.elapsed = position.elapsed
                     }
                     self.duration = position.duration
                 }
-                if let current = await SOAP.volume(device: device), Date() >= self.volumeHoldUntil {
+                if let current = await SOAP.volume(device: device),
+                   !Task.isCancelled, !self.isAdjustingVolume,
+                   Date() >= self.volumeHoldUntil {
                     self.volume = current
                 }
             }
@@ -1496,17 +1557,7 @@ final class CastModel: ObservableObject {
 }
 
 extension Double {
-    var timecode: String {
-        guard self.isFinite, self > 0 else { return "00:00" }
-        let total = Int(self)
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let seconds = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
+    var timecode: String { FileFormat.clock(self) }
 }
 
 // MARK: - 相册选片（列表页和控制页共用一份，别两处各写一套）
@@ -1518,6 +1569,20 @@ extension CastModel {
             if let media = await loadPickerItem(item) { loaded.append(media) }
         }
         return loaded
+    }
+
+    /// 选片后的统一收尾：排队、播第一条、提示剩余数量。返回加载成功的条数。
+    /// 列表页和控制页共用，别各写一份顺序不同的副本。
+    @discardableResult
+    func enqueuePicked(_ items: [PhotosPickerItem]) async -> Int {
+        let loaded = await importPicked(items)
+        guard !loaded.isEmpty else { return 0 }
+        enqueue(loaded)
+        if let first = loaded.first {
+            await playQueueItem(first)
+            if loaded.count > 1 { show("另外 \(loaded.count - 1) 个已排进队列") }
+        }
+        return loaded.count
     }
 
     func loadPickerItem(_ item: PhotosPickerItem) async -> MediaItem? {

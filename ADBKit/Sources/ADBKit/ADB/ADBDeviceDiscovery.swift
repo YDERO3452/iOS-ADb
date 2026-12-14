@@ -305,22 +305,9 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
                 case .ready, .waiting:
                     if let remoteEndpoint = connection.currentPath?.remoteEndpoint,
                        case .hostPort(let hostEndpoint, let portEndpoint) = remoteEndpoint {
-                        let hostString: String
-                        switch hostEndpoint {
-                        case .ipv4(let ipv4Address):
-
-                            let bytes = [UInt8](ipv4Address.rawValue)
-                            hostString = bytes.count == 4
-                                ? "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
-                                : "\(ipv4Address)"
-                        case .ipv6(let ipv6Address):
-                            hostString = "\(ipv6Address)"
-                        default:
-                            hostString = "\(hostEndpoint)"
-                        }
                         finish(
                             connection: connection,
-                            host: hostString,
+                            host: NWEndpointHost.string(hostEndpoint),
                             port: portEndpoint.rawValue
                         )
                     }
