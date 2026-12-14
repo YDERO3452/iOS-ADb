@@ -59,4 +59,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest "${{ steps.ipa.outputs.path }}" --title "Adb Toolkit latest" --notes "Unsigned IPA built from main (${{ github.sha }}). Sign it yourself." --latest
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+          gh release create latest "${{ steps.ipa.outputs.path }}" --title "Adb Toolkit $VERSION (build ${{ github.run_number }})" --notes "Unsigned IPA built from main (${GITHUB_SHA::7}). Sign it yourself." --latest
