@@ -47,6 +47,11 @@ jobs:
           test -n "$IPA_PATH"
           echo "path=$IPA_PATH" >> "$GITHUB_OUTPUT"
 
+      # xtool iconPath 只拷 1024 图，Info.plist 声明的 AppIcon60x60 不在包里，
+        # 桌面/LiveContainer 会显示空白图标；注入松散图标并校验，缺失则构建失败。
+    - name: Inject app icon
+      run: python3 scripts/inject-app-icon.py "${{ steps.ipa.outputs.path }}"
+      
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
