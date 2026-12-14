@@ -31,6 +31,11 @@ jobs:
           fi
           xtool --version
 
+      - name: Stamp build number and commit
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ github.run_number }}" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :GitCommit string ${GITHUB_SHA::7}" Info.plist || /usr/libexec/PlistBuddy -c "Set :GitCommit ${GITHUB_SHA::7}" Info.plist
+
       - name: Build unsigned IPA
         run: xtool dev build --ipa -c release
 
