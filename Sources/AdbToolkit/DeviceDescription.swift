@@ -185,6 +185,7 @@ enum DeviceCatalog {
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
 
+        // 设备描述探测是发现阶段的批量尝试，单台超时/拒绝直接跳过，不弹错
         guard let (data, response) = try? await session.data(for: request),
               !data.isEmpty, data.count < 2_000_000 else { return nil }
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 { return nil }
@@ -280,6 +281,7 @@ enum DeviceCatalog {
     }
 
     private static func libraryFallback(_ data: Data, url: URL, host: String, usn: String) -> CastDevice? {
+        // 自写解析没结果时才试库解析，库也解析失败就视为该地址不是投屏设备
         guard let device = try? UPnPDevice.parse(data, descriptionURL: url),
               let avTransport = device.service(ofType: UPnPServiceType.avTransport) else { return nil }
         let rendering = device.service(ofType: UPnPServiceType.renderingControl)

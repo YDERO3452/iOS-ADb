@@ -106,6 +106,7 @@ final class MirrorSession: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let attached = await MainActor.run { self?.raiseMirrorWindow() ?? false }
                 if attached { return }
+                // 取消即停止轮询，由镜像停止路径收尾
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
@@ -157,6 +158,7 @@ final class MirrorSession: ObservableObject {
                 failed = false
                 message = "镜像通道未就绪，正在重试（\(attempt)/2）…"
                 retryTask = Task { [weak self] in
+                    // 取消即放弃重试
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
                     guard !Task.isCancelled else { return }
                     await MainActor.run { self?.launch() }
@@ -216,17 +218,37 @@ final class MirrorSession: ObservableObject {
     private func muteDeviceAudio() {
         guard let client = adb?.client else { return }
         muteTask = Task { [weak self] in
-            let raw = (try? await client.shell("settings get system volume_music"))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let value = Int(raw), value > 0, !Task.isCancelled else { return }
+            let raw: String
+            do {
+                raw = try await client.shell("settings get system volume_music")
+            } catch {
+                await MainActor.run { self?.adb?.append("读取设备音量失败：\(error.localizedDescription)") }
+                return
+            }
+            guard let value = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  value > 0, !Task.isCancelled else { return }
             await MainActor.run { self?.savedDeviceVolume = String(value) }
-            _ = try? await client.shell("settings put system volume_music 0")
-            let now = (try? await client.shell("settings get system volume_music"))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            do {
+                _ = try await client.shell("settings put system volume_music 0")
+            } catch {
+                await MainActor.run { self?.adb?.append("镜像静音失败：\(error.localizedDescription)") }
+            }
+            let now: String
+            do {
+                now = try await client.shell("settings get system volume_music")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                await MainActor.run { self?.adb?.append("确认设备音量失败：\(error.localizedDescription)") }
+                now = ""
+            }
             if Int(now) != 0 {
                 // 少数 ROM 的 settings 不会落到 AudioService，用静音键兜底
-                _ = try? await client.shell("input keyevent 164")
-                await MainActor.run { self?.mutedByKeyEvent = true }
+                do {
+                    _ = try await client.shell("input keyevent 164")
+                    await MainActor.run { self?.mutedByKeyEvent = true }
+                } catch {
+                    await MainActor.run { self?.adb?.append("镜像静音键失败：\(error.localizedDescription)") }
+                }
             }
         }
     }
@@ -244,11 +266,23 @@ final class MirrorSession: ObservableObject {
             self?.savedDeviceVolume = nil
             self?.mutedByKeyEvent = false
             if let saved {
-                _ = try? await client.shell("settings put system volume_music \(saved)")
+                do {
+                    _ = try await client.shell("settings put system volume_music \(saved)")
+                } catch {
+                    await MainActor.run {
+                        self?.adb?.append("恢复设备音量失败：\(error.localizedDescription)")
+                    }
+                }
             }
             if byKey {
                 // 用静音键静下去的，再按一次解除
-                _ = try? await client.shell("input keyevent 164")
+                do {
+                    _ = try await client.shell("input keyevent 164")
+                } catch {
+                    await MainActor.run {
+                        self?.adb?.append("解除静音键失败：\(error.localizedDescription)")
+                    }
+                }
             }
         }
     }
@@ -334,14 +368,25 @@ final class MirrorSession: ObservableObject {
             guard let self, let adb = self.adb else { return }
             if ScrcpyControlReady() {
                 ScrcpySetDeviceScreenOff(wantsOff)
+                await MainActor.run { self.overlay?.setScreenOff(wantsOff) }
             } else {
-                _ = try? await adb.client?.shell("input keyevent \(wantsOff ? "223" : "224")")
-                if !wantsOff {
-                    // 睡下去可能带着锁屏回来，顺手解掉，否则唤醒后仍然点不动
-                    _ = try? await adb.client?.shell("wm dismiss-keyguard")
+                do {
+                    _ = try await adb.client?.shell("input keyevent \(wantsOff ? "223" : "224")")
+                    if !wantsOff {
+                        // 睡下去可能带着锁屏回来，顺手解掉，否则唤醒后仍然点不动
+                        _ = try await adb.client?.shell("wm dismiss-keyguard")
+                    }
+                    await MainActor.run { self.overlay?.setScreenOff(wantsOff) }
+                } catch {
+                    let message = wantsOff ? "熄屏失败：\(error.localizedDescription)" : "唤醒失败：\(error.localizedDescription)"
+                    await MainActor.run {
+                        self.screenOff = !wantsOff
+                        self.overlay?.setScreenOff(!wantsOff)
+                        self.adb?.append(message)
+                        self.adb?.notice = AppNotice(title: "屏幕", message: message)
+                    }
                 }
             }
-            await MainActor.run { self.overlay?.setScreenOff(wantsOff) }
         }
     }
 

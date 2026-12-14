@@ -1,12 +1,12 @@
 import Foundation
 
-/// Состояние передачи файла в байтах.
+/// 文件传输进度（字节）。
 public struct TransferProgress: Equatable, Sendable {
     public let completedUnits: Int64
     public let totalUnits: Int64?
 }
 
-/// Пакет вывода или код завершения команды shell v2.
+/// shell v2 的输出包或退出码。
 public enum ShellEvent: Equatable, Sendable {
     case stdout(Data)
     case stderr(Data)
@@ -21,7 +21,9 @@ public func adbShellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-/// Управляет соединением ADB и предоставляет операции над устройством.
+/// 管理 ADB 连接并提供设备操作。
+/// @unchecked Sendable：nextLocalId 由 idLock 保护，banner/maxData 由 metadataLock 保护；
+/// router/transport/identity 自身线程安全；connect 与 disconnect 由调用方串行化。
 public final class ADBClient: @unchecked Sendable {
     private struct ConnectionMetadata: Sendable {
         var banner = ""
@@ -43,9 +45,25 @@ public final class ADBClient: @unchecked Sendable {
     public var deviceBanner: String { metadataLock.withLock { metadata.banner } }
     public var maxData: UInt32 { metadataLock.withLock { metadata.maxData } }
 
+    /// 设备 CNXN banner 里的 `features=...` 是否包含 shell_v2。
+    /// 老 adbd 会忽略未知的 shell 服务参数并继续跑普通 PTY，直接发 v2 包会把输入弄坏。
+    public var supportsShellV2: Bool {
+        Self.bannerFeatures(deviceBanner).contains("shell_v2")
+    }
+
+    static func bannerFeatures(_ banner: String) -> Set<String> {
+        guard let range = banner.range(of: "features=") else { return [] }
+        let rest = banner[range.upperBound...]
+        let list = rest.split(whereSeparator: { $0 == ";" || $0 == "\0" || $0.isWhitespace }).first ?? ""
+        return Set(list.split(separator: ",").map(String.init))
+    }
+
     public var isConnected: Bool { transport.isConnected }
 
-    /// Создаёт клиент с сохранённым ключом ADB и TLS-транспортом.
+    /// 本次连接首次记录 TOFU 证书指纹时非空；界面据此提示用户确认设备身份。
+    public private(set) var firstUseServerCertificateFingerprint: String?
+
+    /// 用已保存的 ADB 密钥和 TLS 传输创建客户端。
     public convenience init() throws {
         let crypto = try ADBCrypto()
         let transport = ADBTransportSTLS(identity: try crypto.tlsIdentity())
@@ -62,16 +80,17 @@ public final class ADBClient: @unchecked Sendable {
         transport.disconnect()
     }
 
-    /// Экранирует один аргумент для команды Android shell.
+    /// 转义单个 Android shell 命令参数。
     public static func shellQuote(_ value: String) -> String {
         adbShellQuote(value)
     }
 
-    /// Подключается к устройству и завершает согласование протокола.
-    /// Самоподписанный сертификат сервера не сверяется с идентификатором устройства.
+    /// 连接设备并完成协议握手。
+    /// 服务端 TLS 证书指纹由 ADBServerIdentityStore 校验（TOFU）。
     public func connect(host: String, port: UInt16 = 5555) async throws {
         await router.reset()
         metadataLock.withLock { metadata = ConnectionMetadata() }
+        firstUseServerCertificateFingerprint = nil
         let keyOrigin = identity.keyOrigin
         let fingerprint = identity.publicKeyFingerprint()
         ADBCrypto.log.info("CONNECT start host=\(host, privacy: .private(mask: .hash)): highly private endpoint")
@@ -96,6 +115,9 @@ public final class ADBClient: @unchecked Sendable {
                     "Expected STLS/CNXN/AUTH, got \(String(format: "0x%08X", response.command))"
                 )
             }
+            // 整条握手成功后再落盘首次指纹，避免把失败连接里的中间人写进信任表
+            try transport.commitServerCertificatePin()
+            firstUseServerCertificateFingerprint = transport.consumedFirstUseCertificateFingerprint()
         } catch {
             transport.disconnect()
             metadataLock.withLock { metadata = ConnectionMetadata() }
@@ -121,7 +143,7 @@ public final class ADBClient: @unchecked Sendable {
         }
     }
 
-    /// Закрывает транспорт и дожидается остановки маршрутизатора потоков.
+    /// 关闭传输并等待流路由器停止。
     public func disconnect() async {
         transport.disconnect()
         metadataLock.withLock { metadata = ConnectionMetadata() }
@@ -169,7 +191,7 @@ public final class ADBClient: @unchecked Sendable {
         }
     }
 
-    /// Открывает логический поток для службы ADB.
+    /// 为 ADB 服务打开一条逻辑流。
     public func openStream(destination: String, timeout: TimeInterval = 15) async throws -> ADBStream {
         try Task.checkCancellation()
         let localId = allocateLocalId()
@@ -195,6 +217,7 @@ public final class ADBClient: @unchecked Sendable {
                 case .close:
 
                     if response.arg0 != 0 {
+                        // 流已被拒绝，回一条 CLSE 只是协议收尾，发送失败不影响把拒绝错误抛给上层
                         try? await transport.sendMessage(
                             .closeMessage(localId: localId, remoteId: response.arg0)
                         )
@@ -216,12 +239,12 @@ public final class ADBClient: @unchecked Sendable {
 
 extension ADBClient {
 
-    /// Выполняет команду shell v2 и возвращает её текстовый вывод.
+    /// 执行 shell v2 命令并返回文本输出。
     public func shell(_ command: String, timeout: TimeInterval? = nil) async throws -> String {
         try await shellV2(command, timeout: timeout)
     }
 
-    /// Выполняет команду shell v2 с потоковой выдачей stdout, stderr и кода выхода.
+    /// 执行 shell v2 命令，流式返回 stdout、stderr 和退出码。
     public func openShellCommand(
         _ command: String
     ) async throws -> AsyncThrowingStream<ShellEvent, Error> {
@@ -273,6 +296,7 @@ extension ADBClient {
                         }
                     }
                 } catch is CancellationError {
+                    // 取消/出错时关闭流做清理，关闭失败由流自身的断开状态兜底
                     try? await stream.close()
                     continuation.finish()
                 } catch {
@@ -331,6 +355,7 @@ extension ADBClient {
             }
             return text
         } catch {
+            // 失败路径关闭流做清理，原始错误继续向上抛
             try? await stream.close()
             throw error
         }
@@ -404,7 +429,7 @@ extension ADBClient {
 
 extension ADBClient {
 
-    /// Читает каталог через бинарный протокол SYNC LIST_V2.
+    /// 通过 SYNC LIST_V2 二进制协议读取目录。
     public func listDirectoryEntries(_ path: String) async throws -> [FileEntry] {
         let stream = try await openStream(destination: "sync:")
         do {
@@ -470,7 +495,7 @@ extension ADBClient {
         }
     }
 
-    /// Передаёт локальный файл на устройство без загрузки целиком в память.
+    /// 把本地文件传到设备，不整包载入内存。
     public func pushFile(from localURL: URL, to remotePath: String, mode: UInt32 = 0o644) async throws {
         try await pushFile(from: localURL, to: remotePath, mode: mode) { _ in }
     }
@@ -625,6 +650,222 @@ extension ADBClient {
         }
     }
 
+    /// 多 APK（base + split）流式安装。设备端没有 `pm install-multiple`，
+    /// 按主机端 `adb install-multiple` 的做法走 install-create / install-write / install-commit：
+    /// 每个 split 用 `install-write -S <size> <session> <name> -` 从本流分段喂入，不落设备临时文件。
+    public func installApkMultipleStreaming(
+        apkURLs: [URL],
+        flags: String = "-r"
+    ) async throws -> String {
+        try await installApkMultipleStreaming(apkURLs: apkURLs, flags: flags) { _ in }
+    }
+
+    public func installApkMultipleStreaming(
+        apkURLs: [URL],
+        flags: String = "-r",
+        progress: @Sendable (TransferProgress) async -> Void
+    ) async throws -> String {
+        guard !apkURLs.isEmpty else {
+            throw ADBError.fileTransferFailed("没有选择 APK")
+        }
+        var sizes: [Int64] = []
+        var total: Int64 = 0
+        for url in apkURLs {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 0 else {
+                throw ADBError.fileTransferFailed("\(url.lastPathComponent) 是空文件")
+            }
+            let (sum, overflow) = total.addingReportingOverflow(size)
+            guard !overflow else {
+                throw ADBError.fileTransferFailed("APK 总大小超出范围")
+            }
+            total = sum
+            sizes.append(size)
+        }
+
+        let sessionID = try await createInstallSession(flags: flags, totalBytes: total)
+        var completed: Int64 = 0
+        var lastProgressAt = Date.distantPast
+        do {
+            for (index, url) in apkURLs.enumerated() {
+                try Task.checkCancellation()
+                let size = sizes[index]
+                let splitName = Self.installSplitName(index: index, fileName: url.lastPathComponent)
+                let destination =
+                    "exec:pm install-write -S \(size) \(sessionID) \(adbShellQuote(splitName)) -"
+                let stream = try await openStream(destination: destination)
+                do {
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    var remaining = size
+                    while remaining > 0 {
+                        try Task.checkCancellation()
+                        let want = Int(min(remaining, 1_048_576))
+                        let chunk = try handle.read(upToCount: want) ?? Data()
+                        guard !chunk.isEmpty else { break }
+                        try await sendServiceBytes(chunk, over: stream)
+                        remaining -= Int64(chunk.count)
+                        completed += Int64(chunk.count)
+                        if Date().timeIntervalSince(lastProgressAt) >= 0.1 {
+                            lastProgressAt = Date()
+                            await progress(TransferProgress(
+                                completedUnits: completed,
+                                totalUnits: total
+                            ))
+                        }
+                    }
+                    guard remaining == 0 else {
+                        try? await stream.close()
+                        throw ADBError.fileTransferFailed(
+                            "\(url.lastPathComponent) 读取提前结束，还差 \(remaining) 字节"
+                        )
+                    }
+                    let output = try await readInstallOutput(stream)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = output.lowercased()
+                    guard lower.contains("success"),
+                          !lower.contains("failure"),
+                          !lower.contains("error") else {
+                        throw ADBError.commandFailed(
+                            "写入 \(url.lastPathComponent) 失败：\(output.isEmpty ? "设备没有返回结果" : output)"
+                        )
+                    }
+                } catch {
+                    try? await stream.close()
+                    throw error
+                }
+            }
+            let output = try await runInstallCommand("pm install-commit \(sessionID)")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = output.lowercased()
+            guard lower.contains("success"),
+                  !lower.contains("failure"),
+                  !lower.contains("error") else {
+                throw ADBError.commandFailed(output.isEmpty ? "安装失败：设备没有返回结果" : output)
+            }
+            await progress(TransferProgress(completedUnits: total, totalUnits: total))
+            return output
+        } catch {
+            await abandonAfterFailure(sessionID)
+            throw error
+        }
+    }
+
+    /// 流式失败后的回退：APK 已推到设备上，用设备端路径驱动同一个安装会话。
+    public func installApkMultipleFromDevicePaths(
+        _ remotePaths: [String],
+        flags: String = "-r"
+    ) async throws -> String {
+        guard !remotePaths.isEmpty else {
+            throw ADBError.fileTransferFailed("没有可安装的 APK 路径")
+        }
+        let sessionID = try await createInstallSession(flags: flags, totalBytes: nil)
+        do {
+            for (index, path) in remotePaths.enumerated() {
+                try Task.checkCancellation()
+                let fileName = (path as NSString).lastPathComponent
+                let splitName = Self.installSplitName(index: index, fileName: fileName)
+                let command =
+                    "pm install-write \(sessionID) \(adbShellQuote(splitName)) \(adbShellQuote(path))"
+                let output = try await runInstallCommand(command)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = output.lowercased()
+                guard lower.contains("success"),
+                      !lower.contains("failure"),
+                      !lower.contains("error") else {
+                    throw ADBError.commandFailed(
+                        "写入 \(fileName) 失败：\(output.isEmpty ? "设备没有返回结果" : output)"
+                    )
+                }
+            }
+            let output = try await runInstallCommand("pm install-commit \(sessionID)")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = output.lowercased()
+            guard lower.contains("success"),
+                  !lower.contains("failure"),
+                  !lower.contains("error") else {
+                throw ADBError.commandFailed(output.isEmpty ? "安装失败：设备没有返回结果" : output)
+            }
+            return output
+        } catch {
+            await abandonAfterFailure(sessionID)
+            throw error
+        }
+    }
+
+    private func createInstallSession(flags: String, totalBytes: Int64?) async throws -> Int {
+        var command = "pm install-create"
+        let trimmedFlags = flags.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedFlags.isEmpty { command += " \(trimmedFlags)" }
+        if let totalBytes { command += " -S \(totalBytes)" }
+        let output = try await runInstallCommand(command)
+        guard let sessionID = Self.parseInstallSessionID(output) else {
+            let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ADBError.commandFailed(text.isEmpty ? "创建安装会话失败：设备没有返回结果" : text)
+        }
+        return sessionID
+    }
+
+    private func runInstallCommand(_ command: String) async throws -> String {
+        let stream = try await openStream(destination: "exec:\(command)")
+        do {
+            return try await readInstallOutput(stream)
+        } catch {
+            try? await stream.close()
+            throw error
+        }
+    }
+
+    private func abandonAfterFailure(_ sessionID: Int) async {
+        // 取消时当前 Task 已经不能再发命令，交给独立任务收尾，避免设备端留下半截会话
+        if Task.isCancelled {
+            let client = self
+            let id = sessionID
+            Task { try? await client.abandonInstallSession(id) }
+        } else {
+            try? await abandonInstallSession(sessionID)
+        }
+    }
+
+    private func abandonInstallSession(_ sessionID: Int) async throws {
+        let stream = try await openStream(destination: "exec:pm install-abandon \(sessionID)", timeout: 5)
+        do {
+            _ = try await stream.readMessage(timeout: 5)
+        } catch {
+            // 清理失败不覆盖原始安装错误
+        }
+        await stream.acknowledgeRemoteClose()
+    }
+
+    /// `pm install-create` 的固定回显：`Success: created install session [1234]`
+    static func parseInstallSessionID(_ output: String) -> Int? {
+        guard let marker = output.range(of: "created install session ["),
+              let close = output[marker.upperBound...].firstIndex(of: "]") else {
+            return nil
+        }
+        let digits = output[marker.upperBound..<close].trimmingCharacters(in: .whitespaces)
+        guard !digits.isEmpty, digits.allSatisfy(\.isNumber), let value = Int(digits) else {
+            return nil
+        }
+        return value
+    }
+
+    /// 会话内文件名只用于 PackageInstaller Session，避免路径分隔符和中文/空格带来兼容问题
+    static func installSplitName(index: Int, fileName: String) -> String {
+        let stem = fileName.map { character -> Character in
+            let ascii = character.unicodeScalars.allSatisfy(\.isASCII)
+            let allowed = character.isLetter || character.isNumber || "._-".contains(character)
+            return ascii && allowed ? character : "_"
+        }
+        var base = String(stem)
+        while base.hasPrefix(".") { base.removeFirst() }
+        if base.isEmpty { base = "apk-\(index)" }
+        if base.count > 72 { base = String(base.prefix(72)) }
+        if !base.lowercased().hasSuffix(".apk") { base += ".apk" }
+        return "\(index)_\(base)"
+    }
+
     private func readInstallOutput(_ stream: ADBStream) async throws -> String {
         var output = Data()
         // 装包可能停在设备端的「是否安装」确认弹窗上，期间没有输出。
@@ -653,7 +894,7 @@ extension ADBClient {
         }
     }
 
-    /// Сохраняет удалённый файл через временный файл с заменой после успешной передачи.
+    /// 先写临时文件，传输成功后再替换，避免留下半截远端文件。
     public func pullFile(remotePath: String, to localURL: URL) async throws {
         try await pullFile(remotePath: remotePath, to: localURL) { _ in }
     }
@@ -862,7 +1103,7 @@ extension ADBClient {
 
 extension ADBClient {
 
-    /// Возвращает снимок экрана устройства в формате PNG.
+    /// 返回设备截图（PNG 格式）。
     public func takeScreenshot() async throws -> Data {
         var notes: [String] = []
 
@@ -984,7 +1225,7 @@ extension ADBClient {
         }
     }
 
-    /// Открывает поток системного журнала Android.
+    /// 打开 Android 系统日志流。
     public func openLogcatStream() async throws -> ADBStream {
         try await openStream(destination: "shell:logcat -v threadtime")
     }
@@ -1003,7 +1244,7 @@ extension ADBClient {
     }
 }
 
-private enum ShellV2PacketID: UInt8 {
+enum ShellV2PacketID: UInt8 {
     case stdin = 0
     case stdout = 1
     case stderr = 2
@@ -1012,7 +1253,7 @@ private enum ShellV2PacketID: UInt8 {
     case windowSizeChange = 5
 }
 
-private struct ShellV2Packet {
+struct ShellV2Packet {
     let id: ShellV2PacketID
     let data: Data
 
@@ -1027,7 +1268,7 @@ private struct ShellV2Packet {
     }
 }
 
-private final class ShellV2Decoder {
+final class ShellV2Decoder {
     private var buffer = Data()
 
     func append(_ data: Data) {

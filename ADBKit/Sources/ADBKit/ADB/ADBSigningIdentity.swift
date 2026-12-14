@@ -1,6 +1,6 @@
 import Foundation
 
-/// Подписывает запросы аутентификации ADB и предоставляет открытый ключ хоста.
+/// 为 ADB 认证请求签名并提供宿主机公钥。
 protocol ADBSigningIdentity: Sendable {
     var keyOrigin: String { get }
     func publicKeyFingerprint() -> String

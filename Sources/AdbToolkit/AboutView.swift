@@ -59,7 +59,7 @@ struct AboutView: View {
                                 Text("清除本机配对数据")
                                     .font(MDType.bodyStrong)
                                     .foregroundStyle(Color.md3OnSurface)
-                                Text("删除 ADB 私钥、TLS 证书、镜像通道密钥和全部历史设备。设备端的配对记录需在安卓机上手动取消。")
+                                Text("删除 ADB 私钥、TLS 证书、镜像通道密钥、设备证书指纹和全部历史设备。设备端的配对记录需在安卓机上手动取消。")
                                     .font(MDType.labelSmall)
                                     .foregroundStyle(Color.md3OnSurfaceVariant)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -90,7 +90,7 @@ struct AboutView: View {
             .background(AppBackground())
             .md3Dialog(
                 title: "清除配对数据",
-                message: "将断开当前连接，并删除本机 ADB 私钥、TLS 证书、镜像通道密钥和全部历史设备。设备端已配对记录不受影响，需在安卓机上取消。此操作不能撤销。",
+                message: "将断开当前连接，并删除本机 ADB 私钥、TLS 证书、镜像通道密钥、设备证书指纹和全部历史设备。设备端已配对记录不受影响，需在安卓机上取消。此操作不能撤销。",
                 isPresented: $confirmClear,
                 actions: [
                     MDDialogAction(title: "取消") { confirmClear = false },

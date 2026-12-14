@@ -454,9 +454,7 @@ struct ContentView: View {
             return
         }
         let url = item.fileURL
-        let image = await Task.detached(priority: .userInitiated) {
-            ImageDownsample.image(url: url, maxPixel: 320)
-        }.value
+        let image = await ImageDownsample.imageAsync(url: url, maxPixel: 320)
         guard !Task.isCancelled, model.nowPlaying?.id == item.id else { return }
         miniThumbnail = image
     }
@@ -566,6 +564,7 @@ struct ContentView: View {
 
     private func openAfterMenu(_ action: @escaping () -> Void) {
         Task {
+            // 固定延时用于等菜单收起动画；取消时同样执行 action 以免吞掉点击
             try? await Task.sleep(nanoseconds: 350_000_000)
             action()
         }
@@ -746,6 +745,7 @@ struct PickedMovie: Transferable {
             let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
             let dest = FileManager.default.temporaryDirectory
                 .appendingPathComponent("Picked-\(UUID().uuidString).\(ext)")
+            // 新建的 UUID 路径正常不存在；删除失败不影响随后 copy
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.copyItem(at: received.file, to: dest)
             return PickedMovie(url: dest)

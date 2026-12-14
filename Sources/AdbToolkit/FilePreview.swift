@@ -51,145 +51,6 @@ struct FilePreviewTarget: Identifiable {
     var deletesOnClose: Bool = true
 }
 
-// MARK: - AdbModel 预览入口
-
-extension AdbModel {
-    /// 上限：超过这个体积的图片不整文件载入内存，避免解码时被打爆
-    private static var imagePreviewLimit: UInt64 { 60_000_000 }
-
-    func startPreview(_ entry: FileEntry) {
-        guard previewTask == nil else { return }
-        previewTask = Task {
-            await preview(entry)
-            previewTask = nil
-        }
-    }
-
-    func cancelPreview() {
-        previewTask?.cancel()
-    }
-
-    /// 点文件行调这个：图片直接看，视频给信息卡，其余交给 QuickLook
-    func preview(_ entry: FileEntry) async {
-        guard entry.isDirectory == false else { return }
-        guard previewBusyName == nil else {
-            append("正在打开上一个文件，稍等")
-            return
-        }
-        guard let client else {
-            append("先连接一台设备")
-            return
-        }
-        previewPercent = 0
-        let ext = (entry.name as NSString).pathExtension.lowercased()
-        if ["apk", "apks", "xapk", "aab"].contains(ext) {
-            notice = AppNotice(title: "安装包",
-                               message: "\(entry.name) 是安装包，去「应用」页用它安装")
-            return
-        }
-        let kind = FilePreviewKind.of(entry.name)
-
-        switch kind {
-        case .image:
-            guard entry.size <= Self.imagePreviewLimit else {
-                previewBusyName = nil
-                append("图片太大（\(FileFormat.size(entry.size))），用右侧下载再打开")
-                return
-            }
-            // 先快照同目录图片：读图期间用户可能已经切到别的目录，
-            // 完成后不能再拿新的 files 去配旧的 entry
-            let images = files.filter {
-                FilePreviewKind.of($0.name) == .image && $0.size <= Self.imagePreviewLimit
-            }
-            let index = images.firstIndex(of: entry) ?? 0
-            previewBusyName = entry.name
-            defer { previewBusyName = nil }
-            let image = await loadPreviewImage(entry: entry, client: client)
-            guard !Task.isCancelled else { return }
-            guard self.client === client else {
-                append("连接已切换，重新打开文件")
-                return
-            }
-            if let image {
-                previewTarget = FilePreviewTarget(entry: entry, kind: .image, image: image,
-                                                  localURL: nil, siblings: images, index: index)
-            } else {
-                append("这张图读不出来，可能已经损坏")
-            }
-
-        case .video:
-            // 视频不预下载：ADB 只能顺序全量传，等文件落地再交给 AVPlayer
-            previewTarget = FilePreviewTarget(entry: entry, kind: .video, image: nil, localURL: nil)
-
-        case .document:
-            previewBusyName = entry.name
-            defer { previewBusyName = nil }
-            let url = await downloadToTemp(entry: entry, client: client)
-            guard !Task.isCancelled else {
-                if let url { try? FileManager.default.removeItem(at: url) }
-                return
-            }
-            guard self.client === client else {
-                if let url { try? FileManager.default.removeItem(at: url) }
-                append("连接已切换，重新打开文件")
-                return
-            }
-            if let url {
-                previewTarget = FilePreviewTarget(entry: entry, kind: .document, image: nil, localURL: url)
-            } else {
-                append("打开失败，文件可能读不下来")
-            }
-
-        case .unsupported:
-            append("这个格式没法预览，用右侧按钮下载到「文件」")
-        }
-    }
-
-    /// 翻页时按需拉下一张
-    func loadPreviewImage(_ entry: FileEntry) async -> UIImage? {
-        guard let client else { return nil }
-        return await loadPreviewImage(entry: entry, client: client)
-    }
-
-    /// 图片走内存通道；失败再退回流式写盘，避免超大 JPEG 解码前的 Data 膨胀
-    private func loadPreviewImage(entry: FileEntry, client: ADBClient) async -> UIImage? {
-        if entry.size > 0, entry.size <= 12_000_000,
-           let data = try? await client.pullFile(remotePath: entry.fullPath, maximumBytes: Int(entry.size) + 1024) {
-            // 解码放后台，并按最长边 4096 下采样；几十 MB 的图不再把内存翻倍
-            return await Task.detached(priority: .userInitiated) {
-                ImageDownsample.image(data: data, maxPixel: 4096)
-            }.value
-        }
-        guard let url = await downloadToTemp(entry: entry, client: client) else { return nil }
-        defer { try? FileManager.default.removeItem(at: url) }
-        return await Task.detached(priority: .userInitiated) {
-            ImageDownsample.image(url: url, maxPixel: 4096)
-        }.value
-    }
-
-    private func downloadToTemp(entry: FileEntry, client: ADBClient) async -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // 和 prepareVideo 同理：/DCIM/x.png 与 /Download/x.png 同名，
-        // 直接用文件名会互相覆盖、甚至删掉对方正在读的那份
-        let url = dir.appendingPathComponent("\(UUID().uuidString)-\(entry.name)")
-        try? FileManager.default.removeItem(at: url)
-        do {
-            let model = self
-            // pullFile 不知道远端大小，用列表里的 size 补齐，否则进度永远停在 0
-            let knownSize: Int64? = entry.size > 0 ? Int64(clamping: entry.size) : nil
-            try await client.pullFile(remotePath: entry.fullPath, to: url) { p in
-                guard let total = p.totalUnits ?? knownSize, total > 0 else { return }
-                await model.applyPreviewProgress(Double(p.completedUnits) / Double(total))
-            }
-            return url
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-    }
-}
-
 // MARK: - 全屏预览
 
 struct FilePreviewScreen: View {
@@ -290,6 +151,7 @@ struct FilePreviewScreen: View {
             player = nil
             if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
             if let temp = adb.previewTempURL {
+                // 关闭预览后的临时文件清理，失败无需提示
                 try? FileManager.default.removeItem(at: temp)
                 adb.previewTempURL = nil
             }
@@ -470,6 +332,7 @@ struct FilePreviewScreen: View {
         }
         // 设备上报的 size 是外部输入，超出 Int64 时不能直接转换
         let needBytes = Int64(clamping: target.entry.size)
+        // 磁盘空间探测失败不阻止下载，真正写盘失败会在下面的 catch 里报出原因
         if needBytes > 0,
            let values = try? FileManager.default.temporaryDirectory
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
@@ -489,10 +352,16 @@ struct FilePreviewScreen: View {
         }
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            notice = "创建预览临时目录失败：\(error.localizedDescription)"
+            return
+        }
         // 不能直接用文件名：/DCIM 和 /Download 下的 video.mp4 同名，
         // 后一个的 removeItem 会把正在播的那个删掉
         let url = dir.appendingPathComponent("\(UUID().uuidString)-\(target.entry.name)")
+        // 新建的 UUID 临时路径正常不存在，删除失败不影响后续写入
         try? FileManager.default.removeItem(at: url)
 
         do {
@@ -504,6 +373,7 @@ struct FilePreviewScreen: View {
             }
             // 关页会取消任务并删临时文件；传输刚好在同一时刻完成时不能再把 player 挂上去
             guard !Task.isCancelled else {
+                // 取消后清理半截临时文件，失败无需提示
                 try? FileManager.default.removeItem(at: url)
                 return
             }
@@ -541,9 +411,7 @@ struct FilePreviewScreen: View {
                 // 本地图片之前也走 saveVideo，写进相册直接失败；按类型分开
                 if target.kind == .image {
                     let path = url.path
-                    let decoded = await Task.detached(priority: .userInitiated) {
-                        UIImage(contentsOfFile: path)
-                    }.value
+                    let decoded = await ImageDownsample.uiImageAsync(contentsOfFile: path)
                     guard let image = decoded else {
                         throw NSError(domain: "Album", code: 1,
                                       userInfo: [NSLocalizedDescriptionKey: "读不出这张图"])
@@ -569,6 +437,7 @@ struct FilePreviewScreen: View {
         player = nil
         if screenOff { UIApplication.shared.isIdleTimerDisabled = false }
         if let temp = adb.previewTempURL {
+            // 关闭预览后的临时文件清理，失败无需提示
             try? FileManager.default.removeItem(at: temp)
             adb.previewTempURL = nil
         }
@@ -698,6 +567,19 @@ enum ImageDownsample {
     static func image(url: URL, maxPixel: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return thumbnail(source, maxPixel: maxPixel)
+    }
+
+    /// 非隔离 async 包装：从主线程调用时在通用执行器上解码，避免阻塞 UI。
+    static func imageAsync(data: Data, maxPixel: CGFloat) async -> UIImage? {
+        image(data: data, maxPixel: maxPixel)
+    }
+
+    static func imageAsync(url: URL, maxPixel: CGFloat) async -> UIImage? {
+        image(url: url, maxPixel: maxPixel)
+    }
+
+    static func uiImageAsync(contentsOfFile path: String) async -> UIImage? {
+        UIImage(contentsOfFile: path)
     }
 
     private static func thumbnail(_ source: CGImageSource, maxPixel: CGFloat) -> UIImage? {

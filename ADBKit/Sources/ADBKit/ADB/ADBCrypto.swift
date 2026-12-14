@@ -3,7 +3,9 @@ import Security
 import CryptoKit
 import os
 
-/// Управляет ключом идентификации ADB в Keychain и TLS-сертификатом.
+/// 管理 Keychain 中的 ADB 身份密钥和 TLS 证书。
+/// @unchecked Sendable：privateKey/publicKey/keyOrigin 初始化后只读，
+/// SecKey/Secure Enclave 引用本身是线程安全的。
 public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
     private static let keyTag = "com.iadb.adbkey"
     private static let keySizeInBits = 2048
@@ -32,7 +34,7 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         ADBCrypto.log.info("ADBCrypto init: origin=\(self.keyOrigin, privacy: .public) pubFingerprint=\(self.publicKeyFingerprint(), privacy: .private(mask: .hash))")
     }
 
-    /// Возвращает SHA-256 отпечаток открытого ключа.
+    /// 返回公钥的 SHA-256 指纹。
     public func publicKeyFingerprint() -> String {
         Self.fingerprint(for: publicKey) ?? "<no-pubkey>"
     }
@@ -65,7 +67,8 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
             kSecAttrKeySizeInBits as String: keySizeInBits,
             kSecPrivateKeyAttrs as String: [
                 kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: Data(keyTag.utf8)
+                kSecAttrApplicationTag as String: Data(keyTag.utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ] as [String: Any]
         ]
 
@@ -178,7 +181,7 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         return SecItemDelete(query as CFDictionary)
     }
 
-    /// Удаляет сохранённый ключ и связанный сертификат ADB.
+    /// 删除保存的密钥及相关 ADB 证书。
     public static func deleteStoredIdentity() throws {
         let keyStatus = deleteKeys()
         let acceptedStatuses: Set<OSStatus> = [errSecSuccess, errSecItemNotFound]
@@ -395,7 +398,8 @@ public final class ADBCrypto: ADBSigningIdentity, @unchecked Sendable {
         let addQuery: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
             kSecValueRef as String: certificate,
-            kSecAttrLabel as String: Self.certLabel
+            kSecAttrLabel as String: Self.certLabel,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
         let status = SecItemAdd(addQuery as CFDictionary, nil)
         guard status == errSecSuccess || status == errSecDuplicateItem else {

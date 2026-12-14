@@ -23,13 +23,13 @@
 | --- | --- |
 | 连接与配对 | mDNS `_adb._tcp` / `_adb-tls-connect` / `_adb-tls-pairing`，5555 网段扫描，历史设备，自动重连，配对码，生成二维码给安卓扫（`ADBKit/ADB/*Discovery.swift`、`QRCodePairingView.swift`） |
 | 设备信息 | 型号、序列号、系统、CPU、存储、内存、温度、电量、分辨率、局域网 IP、运行时长、实时性能、进程列表与强杀（`AdbExtras.swift`、`AdbPanels.swift`） |
-| 应用 | 列表/搜索、系统应用开关、详情、声明权限展示、强停、清除数据、卸载、单包导出 APK（含 split）、批量卸载/导出（`AdbView.swift` `packageSection`、`AdbAppDetailSheet`） |
+| 应用 | 列表/搜索、系统应用开关、详情（版本/SDK/安装更新时间/APK 路径/数据目录大小）、运行时权限授予与撤销（回读确认）、冻结/恢复、暂停/恢复（suspend）、清缓存、强停、清除数据、卸载、导出 APK（含 split，可多选回装）、批量卸载/导出（`AdbView.swift` `packageSection`、`AdbAppDetailSheet`） |
 | 文件 | 浏览、上传文件/文件夹、单文件下载、图片/视频/文本/PDF/Office/压缩包预览、本机文件、重命名、删除、新建目录、缩略图、分享、存相册（`AdbView.swift`、`FilePreview.swift`、`LocalFiles.swift`） |
 | 日志 | logcat 实时流、等级过滤、关键字过滤、清空、导出过滤/全部（`AdbView.swift` `logcatSection`） |
-| 遥控 | 方向键/确认/返回/主页/菜单/音量/电源/通知栏/最近任务/息屏、触摸板、ASCII 文字输入、Shell 执行与历史（`AdbView.swift` `keypad`、`console`、`AdbTouchPad`） |
+| 遥控 | 方向键/确认/返回/主页/菜单/音量/电源/通知栏/最近任务/息屏、触摸板、ASCII 文字输入、交互式 PTY shell（SwiftTerm，shell v2/WINCH）与命令模式并存（`AdbView.swift` `keypad`、`console`、`TerminalPane.swift`、`AdbTouchPad`） |
 | 镜像 | scrcpy 内核、硬解、满屏、SDL 触摸直通、手势/三键导航、边缘侧滑返回、兼容触摸（单指）、画质（码率/长边/帧率/编码器）、音频转发、息屏、剪贴板双向同步、屏幕键盘（`MirrorView.swift`、`MirrorQuality.swift`、`ScrcpyBridge`） |
 | 截图录屏 | `screencap` 多 display 降级、`screenrecord` 抽帧兜底、录屏时长/码率/分辨率、存相册（`AdbExtras.swift`） |
-| 安装 | 本地 APK 流式安装、`-r -d -t -g`、装完启动、取消、失败原因翻译、推送回退（`ADBClient.installApkStreaming`、`AdbExtras.swift`） |
+| 安装 | 本地单包/split APK 多选流式安装（`install-create/write/commit`）、`-r -d -t -g`、装完启动、取消、失败原因翻译、推送回退（`ADBClient.installApkStreaming`/`installApkMultipleStreaming`、`AdbExtras.swift`） |
 | 投屏 | DLNA 发现（SSDP 单播/组播/广播、Bonjour 种子、TCP 探活、诊断报告）、本地照片/视频/音乐、网址直投、WebDAV 浏览下载、外挂字幕、队列/循环/睡眠定时、音量、多目标同投、停止其他设备、封面、容器换封装（`CastModel.swift`、`Discovery.swift`、`MediaPrep.swift`、`MediaServer.swift`、`SOAP.swift`） |
 | 首页与 UI | ADB 与投屏设备按 IP 合并、历史设备、MD3Kit 组件与色板（`ContentView.swift`、`HomeModels.swift`、`MD3Kit.swift`、`Theme.swift`） |
 
@@ -127,7 +127,7 @@
 
 **风险**：iOS 对 APK 没有系统 UTI，声明后也不保证所有来源都显示；App 未连接设备时要有落点；重复打开/同名文件要唯一化；不要把未知来源 APK 静默安装。
 
-## 5. 运行时权限授予/撤销 · ADB · 4/S
+## 5. 运行时权限授予/撤销 · ADB · 4/S（已实现）
 
 **做什么**：应用详情里把「声明权限」拆成「已授予 / 未授予 / 危险权限」，支持单个或批量 `pm grant` / `pm revoke`。改完可选手动强停应用，让权限状态立即生效。
 
@@ -183,7 +183,7 @@
 
 **风险**：符号链接可能造成递归环；大目录耗时长；同名文件要用 `uniqueDestination` 避让；本地存储可能被占满；部分目录 shell 无读权限。默认限制递归深度和文件数，超过时提示用户缩小范围。
 
-## 9. 设备端 APK / split APK 安装 · ADB · 4/M
+## 9. 设备端 APK / split APK 安装 · ADB · 4/M（本地多选 split 已实现，设备端文件安装未做）
 
 **做什么**：在设备文件页点 APK 直接安装，不必先下载到 iPhone。多选同一目录下的 base APK + split APK 时，走设备端 `install-create` / `install-write` / `install-commit` 会话一次装完。沿用现有 `-r -d -t -g` 选项和失败原因翻译。
 

@@ -10,9 +10,19 @@ protocol ADBClientTransport: ADBMessageTransport {
     func connect(host: String, port: UInt16, timeout: TimeInterval) async throws
     func upgradeToTLS() async throws
     func disconnect()
+    /// 整条连接握手成功后提交 TOFU 指纹；没有首次信任记录时为空操作。
+    func commitServerCertificatePin() throws
+    /// 本次连接是否首次记录了设备证书指纹，用于界面提示用户确认。
+    func consumedFirstUseCertificateFingerprint() -> String?
+}
+
+extension ADBClientTransport {
+    func commitServerCertificatePin() throws {}
+    func consumedFirstUseCertificateFingerprint() -> String? { nil }
 }
 
 actor ADBStreamInbox {
+    /// @unchecked Sendable：state 由 NSLock 保护，回调与取消路径竞争只允许一个赢家。
     private final class WaiterGate: @unchecked Sendable {
         enum State {
             case pending
@@ -115,6 +125,7 @@ actor ADBStreamInbox {
                 } else {
                     let timeoutTask: Task<Void, Never>? = timeout.map { duration in
                         Task { [weak self] in
+                            // 延迟发送超时/重试用：任务取消时直接放弃本次延迟
                             try? await Task.sleep(for: .seconds(duration))
                             await self?.timeoutWaiter(id)
                         }
@@ -238,7 +249,9 @@ actor ADBMessageRouter {
     }
 }
 
-/// Логический двунаправленный поток поверх одного соединения ADB.
+/// ADB 单条连接上的逻辑双向流。
+/// @unchecked Sendable：closed/deferredServiceMessages 由 stateLock 保护，
+/// 收包状态交给 actor ADBStreamInbox，写路径通过 transport 自身串行化。
 public final class ADBStream: @unchecked Sendable {
     let localId: UInt32
     let remoteId: UInt32
@@ -295,8 +308,8 @@ public final class ADBStream: @unchecked Sendable {
             throw ADBError.protocolError("Invalid negotiated maxData: \(maxData)")
         }
 
-        // OKAY shares the inbox with concurrent readers, and sendServiceBytes consumes
-        // its own ACKs. Waiting here requires separate ACK routing and serialized writers.
+        // OKAY 与并发读取共用 inbox，而 sendServiceBytes 自己消费 ACK；
+    // 在这里等待需要独立的 ACK 路由和串行写者。
         var offset = data.startIndex
         repeat {
             guard !isClosed else { throw ADBError.connectionClosed }
@@ -309,7 +322,7 @@ public final class ADBStream: @unchecked Sendable {
         } while offset < data.endIndex
     }
 
-    /// Читает следующее сообщение, адресованное этому потоку.
+    /// 读取发往本流的下一批消息。
     public func readMessage(timeout: TimeInterval? = nil) async throws -> ADBMessage {
         guard !isClosed else { throw ADBError.connectionClosed }
         let message = try await inbox.next(timeout: timeout)
@@ -345,7 +358,7 @@ public final class ADBStream: @unchecked Sendable {
         return (try await readMessage(timeout: 30), true)
     }
 
-    /// Отправляет закрытие потока и освобождает его маршрут.
+    /// 发送关闭流并释放路由。
     public func close() async throws {
         guard markClosed() else { return }
         do {

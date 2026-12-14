@@ -148,6 +148,15 @@ struct QRCodePairingView: View {
             let peer = try await ADBPairing.pair(host: endpoint.host,
                                                  port: endpoint.port,
                                                  qrPassword: password)
+            do {
+                try AdbModel.pinPairedDevice(host: endpoint.host, peer: peer)
+            } catch {
+                await MainActor.run {
+                    status = "设备已配对，但保存设备证书指纹失败：\(error.localizedDescription)"
+                    busy = false
+                }
+                return
+            }
             await MainActor.run { status = "配对成功：\(peer.name)" }
 
             let connect = try await browser.discoverConnectService(timeout: 20)

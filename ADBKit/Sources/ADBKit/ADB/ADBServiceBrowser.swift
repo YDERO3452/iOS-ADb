@@ -1,11 +1,15 @@
 import Foundation
 import Network
 
-/// Находит Bonjour-сервис сопряжения по имени или выбирает доступный сервис.
+/// 按名称查找 Bonjour 配对服务，或选择一个可用服务。
+/// @unchecked Sendable：activeSession 由 activeSessionLock 保护，
+/// 每次查询创建独立 DiscoverySession，其全部可变状态由内部 lock 保护。
 public final class ADBServiceBrowser: @unchecked Sendable {
     public init() {}
     private typealias Endpoint = (host: String, port: UInt16)
 
+    /// @unchecked Sendable：continuation/browser/resolvers 全部在 lock 内读写，
+    /// 回调在私有串行队列上触发。
     private final class DiscoverySession: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Endpoint, Error>?
@@ -109,7 +113,7 @@ public final class ADBServiceBrowser: @unchecked Sendable {
         return name == target
     }
 
-    /// Возвращает адрес найденного сервиса сопряжения до истечения срока поиска.
+    /// 在搜索超时前返回找到的配对服务地址。
     public func discoverPairingService(
         serviceName: String? = nil,
         timeout: TimeInterval = 10
@@ -213,7 +217,7 @@ public final class ADBServiceBrowser: @unchecked Sendable {
         }
     }
 
-    /// Отменяет текущую попытку поиска.
+    /// 取消当前这次搜索尝试。
     public func cancel() {
         let session = takeActiveSession()
         session?.finish(.failure(CancellationError()))

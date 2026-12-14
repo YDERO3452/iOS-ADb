@@ -98,7 +98,7 @@ struct SPAKE2Client {
         }
     }
 
-    /// Добавляет кратные порядку подгруппы, чтобы скаляр маски делился на кофактор восемь.
+    /// 加上子群阶的倍数，让掩码标量能被余因子 8 整除。
     private static func cofactorSafePasswordScalar(_ reduced: [UInt8]) -> [UInt8] {
         var scalar = reduced
         var order: [UInt8] = [

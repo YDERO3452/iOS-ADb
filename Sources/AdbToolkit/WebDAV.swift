@@ -50,6 +50,7 @@ enum WebDAVClient {
         let (location, response) = try await URLSession.shared.download(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status < 300 else {
+            // 服务端返回错误时清掉可能残留的临时下载文件，清理失败不覆盖 HTTP 错误
             try? FileManager.default.removeItem(at: location)
             throw WebDAVError.badStatus(status)
         }
@@ -60,6 +61,7 @@ enum WebDAVClient {
         do {
             try FileManager.default.moveItem(at: location, to: target)
         } catch {
+            // 搬移失败时尽力清掉系统临时文件，原始错误由下面抛出
             try? FileManager.default.removeItem(at: location)
             throw error
         }

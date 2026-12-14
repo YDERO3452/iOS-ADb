@@ -6,8 +6,127 @@
 > **更新（5.2.5）**：这些改动已并入本地 5.2.4/5.2.5 分支，并用 xtool 完整编译、打包通过；下文保留原始交接内容。
 > 其中第 11 项「APK URL 流式读取」也已在 5.2.4 实现，不再处于未完成状态。
 >
-> **2026-12-14 审计修复轮**：又修了一批状态竞争、取消/泄漏和重复实现（见下表），
-> 但**仍未在带 xtool 的机器上编译验证**，也没有真机回归。
+> **2026-12-14 审计修复轮**：又修了一批状态竞争、取消/泄漏和重复实现（见下表）。
+> **更新（5.3.0）**：该批改动已随 5.3.0 在本地用 xtool release IPA 构建通过（零错误零警告）；
+> 真机回归仍需按文末步骤验证。
+
+## 2026-12-14 5.3.0 清偿轮
+
+本轮分三批偿还结构债与安全债，均已通过本地
+`CFFIXED_USER_HOME=$PWD/.buildhome TMPDIR=$PWD/.buildtmp PATH=$HOME/workspace/tools/bin:$PATH ~/workspace/tools/xtool-net dev build --ipa -c release`
+构建（零错误零警告）。本机是 Linux，`ADBKit` 依赖 Apple `Security`/`CryptoKit`，`cd ADBKit && swift test`
+仍无法在本机运行；新增的 `PinningTests`、`GenerationCounterTests` 需在 macOS 或 CI 上跑。
+
+### 本轮已完成
+
+1. **TLS 服务端证书 pinning（TOFU）**
+   - `ADBPairing.connectTLS` 的 verify block 从 `sec_trust_t` 取对端 leaf 证书，算
+     DER SHA-256 小写十六进制指纹，随 `PeerInfo.serverCertificateFingerprint` 返回。
+   - 手动配对与二维码配对成功后都写入 Keychain（`ADBServerIdentityStore`，service
+     `com.iadb.adb.server-identity`，account 为归一化 host，`WhenUnlockedThisDeviceOnly`）。
+   - `ADBTransportSTLS` 握手时比对；不一致取消认证并抛出
+     `ADBError.serverCertificateMismatch`（提示「设备身份变化，请重新配对」）。
+   - 首次无指纹连接走 TOFU：整条连接握手成功后才落盘并弹窗提示用户确认，避免把失败连接中的
+     中间人写进信任表。
+   - 「关于 › 清除配对数据」同时删除 pin；新增空值/错误校验，删除失败汇总上报。
+   - **局限**：只覆盖 Swift `ADBTransportSTLS` 通道；scrcpy-mobile 的 adb-mobile C 通道自己做
+     TLS，本次管不到，镜像通道仍没有服务端 pinning。pin 以 host 为 key（IP 变化或换网后会按
+     首次连接 TOFU 重新记录），不按序列号跨 IP 绑定。
+   - **真机验证**：① 配对新设备后连接正常；② 用同网段另一台机器伪造同名 `_adb-tls-connect._tcp`
+     或换掉设备证书，连接应失败并提示「设备身份变化，请重新配对」；③ 关于页清除配对数据后，
+     旧 pin/私钥/历史都被清掉，需重新配对；④ 首次连接（清空 pin 后）应弹首次连接确认。
+
+2. **`upgradeToTLS()` 固定 50ms sleep**
+   - 改为 `ADBTLSHandshakeWaiter`：由 URLSession serverTrust challenge 回调在证书校验完成后
+     唤醒，取消/15s 超时也会唤醒并抛错；固定延时已删除。
+
+3. **私钥存储（scrcpy 固定路径约束下的最强保护）**
+   - 主身份仍是 Keychain 里的 `SecKey`（新生成时 `WhenUnlockedThisDeviceOnly`），证书同样
+     仅本机可用。
+   - 镜像启动时 `prepareMirrorIdentity` 才导出临时 PEM/公钥到 `Documents/.android/`：
+     每项都回读确认 `isExcludedFromBackup == true`、目录 0700、私钥/公钥 0600、
+     `.completeFileProtection`；任一保护落实失败就删除残留并拒绝启动镜像。
+   - 镜像停止/启动时删除磁盘副本；崩溃残留下次启动清理。
+   - **做不到的部分**：scrcpy-mobile 的 adb-mobile 只认 `Documents/.android/adbkey`，且随
+     `Vendor/` 预编译，不修改 ScrcpyBridge/adb-mobile 无法改成内存传密钥。因此镜像运行期间
+     私钥仍会短暂落盘；`UIFileSharingEnabled` 下 Documents 暴露给「文件」App，虽然 `.android`
+     是隐藏目录且有 0600 + 数据保护，仍属于残余风险。彻底方案是改 ScrcpyBridge 让 adb-mobile
+     从内存接收密钥，待后续做。
+
+4. **`try?` 吞错误显性化**
+   - 用户可见路径（连接信息/应用列表、目录创建/检查、上传清理、触摸/文字输入、录屏、安装、
+     冻结/恢复、应用详情、清缓存、屏幕常亮、进程结束、截图/抽帧、本机文件删除/读取、预览下载、
+     镜像音量/息屏、投屏停止/续播/选片、WebDAV/进程扫描之外的批量探测等）改为 `do/catch`，
+     复用控制台日志 + `AppNotice`/状态文本显示原因。
+   - 纯内部清理（临时文件删除、FileHandle 关闭、流关闭、取消后的 sleep、缓存写回失败）
+     保留 `try?` 并补注释说明为何可忽略。
+
+5. **手写 SPAKE2 / Ed25519 的成熟库评估**
+   - 查过现有依赖与 Apple 生态：CryptoKit / swift-crypto 提供 Ed25519 签名验签和 X25519
+     密钥交换，但不暴露任意群点的标量乘/点加，无法直接实现 ADB 配对所需 SPAKE2；SwiftPM
+     生态没有成熟维护的 SPAKE2 包；仓库已链接的 OpenSSL（Vendor 里为 adb-mobile 预编译）
+     也没有公开 SPAKE2 API。结论：本轮不换库，保留手写实现。
+   - **风险如实记录**：`EdPoint.scalarMult` 是按位分支的 double-and-add（秘密标量位控制是否
+     执行 `add`），不是常数时间；`reduceModL`/域运算也存在与输入相关的执行路径。配对时
+     同网段攻击者若能精确测量握手耗时，理论上可做计时侧信道分析。实际暴露面：配对只在用户
+     打开安卓「无线调试 › 使用二维码/配对码」期间进行，端口短期开放，需要攻击者在同一局域网
+     且主动参与握手，配对码 6 位/二维码密码一次性消耗，成功/失败后配对服务关闭；与「配对后
+     冒充服务端」相比利用条件苛刻，但仍不是常数时间实现。后续若要彻底解决，应移植
+     BoringSSL 的 constants-time SPAKE2 或手写常数时间 Montgomery ladder，并重新跑配对。
+   - 局限仍需记住：Ed25519 只用于 SPAKE2 群运算；ADB 设备认证签名是 RSA-SHA1
+     （`ADBCrypto.sign`），不是 Ed25519。
+
+6. **拆分 `AdbModel`**
+   - 新增 `ConnectionStore`（发现/连接/配对/历史/镜像身份/清配对/网段扫描）、
+     `FileStore`（远端目录/路径/缩略图/本机文件）、`AppStore`（应用列表/安装/冻结/详情/权限/
+     清缓存/导出）、`LogcatStore`（日志流/筛选/导出）、`TransferStore`（下载/上传/预览）。
+   - `AdbModel` 保留共享终端/设备/录屏状态和转发入口（`objectWillChange` 由各 Store 转发），
+     设备操作在 `DeviceModel.swift` 扩展；`AdbView.swift` 拆成 `AdbModel.swift` +
+     `AdbView.swift` + `AdbSections.swift`（配对面板独立为 `AdbPairingSheet`）。
+   - 行为保持不变，仅搬移代码；`AdbView.swift` 从 3160 行降到约 1620 行，模型代码
+     不再堆在视图文件里。
+
+7. **并发收敛**
+   - 全仓 `Task.detached` 清零：`Discovery` 改为 `async let` 结构化并发；图片解码/字幕读盘/
+     抽帧写盘改为非隔离 async 辅助函数或 `ImageDownsample.*Async`。
+   - `generation` 防竞态统一为 `GenerationCounter`（ADBKit 公开，App 与
+     `ADBDeviceDiscovery`、Cast 扫描/播放、连接/目录/端口扫描/应用详情/日志会话共用）。
+   - 所有 `@unchecked Sendable` 均补了不变量注释；`ADBPtySession` 改 `actor` 消除了标注，
+     `ADBPairing` 无状态，直接去掉 `Sendable`。
+
+8. **其他**：`Info.plist` 营销版本升 `5.3.0`；ADBKit 俄语注释统一译为中文，业务代码中残留的
+   英文注释同步中文；测试代码路径里的 `pingtou` 标签改为正式 bundle 前缀。
+
+### 本轮未修（保留原因与风险）
+
+- **sheet 枚举化（P1-5）**：仍未把 10+ 个 sheet 改成 `enum ActiveSheet`；现有
+  `closeOtherSheets(except:)` 字符串互斥和模型反向闭包仍在。风险：新增 sheet 容易漏写互斥，
+  dismiss/present 同帧问题靠延时规避。
+- **裸 `Task {}` 收敛（P1-6）**：本轮只清掉 `Task.detached`，大量 UI 操作 `Task {}` 仍未
+  绑定到生命周期属性；页面关闭后短任务仍可能继续跑。长任务（下载/上传/安装/预览/日志/
+  重连）已有保存和取消。
+- **shell exit code 判定（P1-7）**：仍靠 `Success`、`__RC__0`、`error/denied/unable`
+  文本判断；厂商 ROM 改文案或非英文系统会误判。ADBKit 已有 shell v2 exit 事件，后续再统一。
+- **MirrorView 状态枚举 + 固定轮询（P1-9）**：scrcpy 状态仍用裸数字和短轮询；网络慢/快时
+  只是延迟或多余轮询，不影响正确性。
+- **Swift 6 严格并发（P1-10）**：仍是 Swift 5 语言模式 + 锁/`@unchecked Sendable` 组合；
+  已标注不变量并收敛 `ADBPtySession`，但尚未整体迁 actor，数据竞争仍靠人工审查。
+- **MediaPrep 并发去重**：相同文件并发准备仍可能导出两份；风险是重复耗时/临时文件占用。
+- **预览“存到相册”保存下采样副本**：图片预览存相册仍是 4096 长边图，不是原图；画质有损。
+- **`enqueueFile`/`writeTempFile` 主线程拷贝大文件**：投屏入队大视频时仍可能卡主线程；
+  后续需改流式复制或后台队列。
+- **`deleteStoredIdentity` 非原子**：仍是先删除再检查 Keychain；失败时可能留下部分状态。
+- **同一设备 Stop 与在途 `SetAVTransportURI` 串行**：极端时序下电视可能被旧请求重新起播；
+  需要按设备串行投屏请求队列。
+- **录屏健壮性（P2-12）**：`shell()` 已有局部超时选择，但录屏仍无进度流；远端临时文件用
+  UUID 前缀降低撞名，失败清理已加强，超时/断线收尾仍可继续完善。
+- **`@Observable` 迁移（P2-13）**：拆分 Store 已就位，但 SwiftUI 观察仍是 `ObservableObject`
+  + 全量转发，尚未按属性追踪，性能优化留待后续。
+- **Vendor LFS（P3-14）**：仓库体积仍大，未迁 LFS。
+- **App 层单测（P3-15）**：仍无 App 层测试；仅补了 ADBKit 的 `PinningTests`/
+  `GenerationCounterTests`。
+- **死代码脚本非阻断（P3-16）**：`scripts/dead-code.py` 仍 `exit(1)` 当疑似数 >3；
+  如需非阻断需单独改 CI/脚本。
 
 ## 2026-12-14 本轮修复（未编译验证）
 
@@ -25,11 +144,10 @@
 | `SSDP.swift` | `IP_MULTICAST_IF` 改传 `in_addr`，Wi-Fi 出接口绑定真正生效 |
 | `ADBKit` | 删除无用的 `skipChecksum` 状态与 `isValid(skipChecksum:)`；两个 mDNS 解析器共用 `NWEndpointHost`；DER 长度解析防溢出；GCM 失败不推进序号；Ed25519 拒绝非规范 y、`doubled()` 先归约；新增 `CryptoTests`（基点/群阶/GCM/配对码，本轮未跑 `swift test`） |
 
-**仍待处理（本轮未动）**：TLS 服务端证书 pinning、`upgradeToTLS` 的固定 50ms、`MediaPrep`
-并发去重、预览图片“存到相册”保存的是下采样副本而不是原图、`enqueueFile`/`writeTempFile`
-仍在主线程同步拷贝大文件、`deleteStoredIdentity` 的“删完再查”非原子、同一台设备上的 Stop
-与在途 `SetAVTransportURI` 没有按设备串行（极端时序下电视可能在新内容起播后又收到 Stop）。
-这些都需要真机/编译环境验证，别当成已完成。
+**仍待处理**：TLS pinning 与 `upgradeToTLS` 已在 5.3.0 完成；其余
+`MediaPrep` 并发去重、预览图片“存到相册”保存的是下采样副本而不是原图、
+`enqueueFile`/`writeTempFile` 仍在主线程同步拷贝大文件、`deleteStoredIdentity` 的“删完再查”
+非原子、同一台设备上的 Stop 与在途 `SetAVTransportURI` 没有按设备串行仍未修（见 5.3.0 节）。
 
 ---
 
@@ -52,7 +170,7 @@
 
 ### P0 · 安全（需编译验证，建议优先）
 
-#### 1. TLS 服务端证书 pinning（TOFU）
+#### ~~1. TLS 服务端证书 pinning（TOFU）~~（5.3.0 已完成，见上）
 
 - **现状**：`ADBTransportSTLS.swift:405-411` 对 serverTrust 无条件 `URLCredential(trust:)`；`ADBClient.swift:71` 注释自认不校验设备身份；`ADBPairing.swift:232-239` verify block 直接 `completionHandler(true)`。
 - **风险**：配对后的普通连接没有服务端身份校验，同网段设备注册同名 mDNS 即可冒充已配对设备（README 自己也写了"广播名谁都能注册"）。
@@ -63,20 +181,20 @@
 - **注意**：提取指纹用 `SecTrustCopyCertificateChain` → `SecCertificateCopyData` → SHA256；NWConnection 侧配对走的是 `sec_protocol_metadata`，verify block 的第二个参数就是 `sec_trust_t`（当前代码用 `_` 忽略了），可从那里取。
 - **局限**：只能管 Swift 的 ADB 通道，scrcpy-mobile 的 adb-mobile C 通道自己做的 TLS 管不到，文档里要如实说明。
 
-#### 2. `upgradeToTLS()` 用固定 50ms sleep 赌握手
+#### ~~2. `upgradeToTLS()` 用固定 50ms sleep 赌握手~~（5.3.0 已完成，见上）
 
 - **现状**：`ADBTransportSTLS.swift:152-164` 调 `task.startSecureConnection()` 后 `sleep(50ms)` 就认为 TLS 好了。
 - **风险**：慢设备 / 高延迟 / 冷启动下 50ms 不够，随机性故障。
 - **建议**：改用 `ADBURLSessionDelegateProxy` 等 streamTask 的安全连接完成事件（或握手后的首个读操作自然阻塞），用 continuation 精确唤醒，去掉固定延时。需在有 xtool 的机器上验证时序。
 
-#### 3. 私钥落盘位置（本次只做了"排除备份"）
+#### ~~3. 私钥落盘位置（本次只做了"排除备份"）~~（5.3.0 已加强并写明约束，见上）
 
 - **现状**：`Documents/.android/adbkey` 路径受 scrcpy-mobile 限制改不了，本次已加 `isExcludedFromBackup`。
 - **彻底方案**：改 `ScrcpyBridge`，让 adb-mobile 通道从内存接收密钥，不落盘。工作量大，放长期。
 
 ### P1 · 架构与可维护性（工作量大，需编译验证）
 
-#### 4. 拆分 `AdbModel`（God Object）
+#### ~~4. 拆分 `AdbModel`（God Object）~~（5.3.0 已完成，见上）
 
 - `AdbView.swift:8-1108` 约 1100 行、全项目 115 个 `@Published`，一个类管发现/连接/配对/文件/应用/日志/截图/录屏/安装/遥控/终端；另有 5 个 `extension AdbModel` 散在 `AdbExtras.swift` / `LocalFiles.swift` / `FilePreview.swift`。
 - 建议按领域拆 `ConnectionStore` / `FileStore` / `AppStore` / `LogcatStore` / `TransferStore`，`AdbView.swift` 拆成 `AdbModel.swift` + `AdbView.swift` + `AdbSections.swift`。
@@ -107,14 +225,14 @@
 - `MirrorView.swift:145-185` `switch status` 用 `case 0/3/5/7` 表示 scrcpy 状态；`:101-111` `startRaisingWindow()` 80×250ms 短轮询；`MediaServer.swift:81-87` 150×20ms 轮询等端口。
 - 建议桥接层暴露 `enum ScrcpyStatus: Int` 和窗口就绪回调；HTTPServer 用启动完成闭包/异步序列；去掉固定延时。
 
-#### 10. Swift 6 严格并发（长期）
+#### 10. Swift 6 严格并发（长期，部分进展见上）
 
 - 工具链声明 6.0 但 `Package.swift:70`、`ADBKit/Package.swift:19` 都设 `.swiftLanguageMode(.v5)`，19 处 `@unchecked Sendable`，靠 `NSLock` 手工保护可变状态（如 `ADBTransportSTLS.swift:109` 的 `public var skipChecksum` 实际靠锁读写，接口在撒谎）。
 - 逐步把 transport / router 改 `actor`，每处 `@unchecked Sendable` 补不变量注释。放最后。
 
 ### P2 · 性能与内存
 
-#### 11. APK 安装改 URL 流式读取（**已在 5.2.4/5.2.5 完成，以下为历史方案**）
+#### ~~11. APK 安装改 URL 流式读取（**已在 5.2.4/5.2.5 完成，以下为历史方案**）~~
 
 - **现状**：`AdbExtras.swift:316-320` `Data(contentsOf:)` 整包读进内存、上限 200MB；`ADBClient.swift:572` 签名是 `installApkStreaming(_ apk: Data)`。iOS 上 200MB 极易被 jetsam 杀掉。
 - **方案**（未经编译验证，按此实现）：

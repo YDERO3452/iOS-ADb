@@ -45,7 +45,7 @@ with open(ROOT_INFO, "rb") as f:
 
 # 根 Info.plist 是唯一配置源；xtool 已经合并过一次，这里再覆盖一遍兼容旧产物
 info.update(base)
-MARKETING_VERSION = str(base.get("CFBundleShortVersionString", "5.2.8"))
+MARKETING_VERSION = str(base.get("CFBundleShortVersionString", "5.3.0"))
 BUILD_VERSION = next_build(MARKETING_VERSION)
 info["CFBundleShortVersionString"] = MARKETING_VERSION
 info["CFBundleVersion"] = BUILD_VERSION

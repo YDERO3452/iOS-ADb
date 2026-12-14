@@ -3,9 +3,10 @@ import Network
 import Security
 import CryptoKit
 
-/// Выполняет сопряжение беспроводного ADB через TLS и SPAKE2.
-public final class ADBPairing: @unchecked Sendable {
+/// 通过 TLS 和 SPAKE2 完成 ADB 无线配对。
+public final class ADBPairing {
 
+    /// @unchecked Sendable：resumed 由 NSLock 保护，保证 continuation 只恢复一次。
     private final class ResumeGate: @unchecked Sendable {
         private let lock = NSLock()
         private var resumed = false
@@ -19,6 +20,7 @@ public final class ADBPairing: @unchecked Sendable {
         }
     }
 
+    /// @unchecked Sendable：value 只在 NSLock 临界区读写，用于跨回调传递采集结果。
     private final class LockedValue<Value>: @unchecked Sendable {
         private let lock = NSLock()
         private var value: Value
@@ -40,7 +42,7 @@ public final class ADBPairing: @unchecked Sendable {
         }
     }
 
-    /// Ошибки согласования и проверки секрета сопряжения.
+    /// 配对协商与配对密钥校验错误。
     public enum PairingError: LocalizedError {
         case invalidCode
         case invalidQRPassword
@@ -74,19 +76,22 @@ public final class ADBPairing: @unchecked Sendable {
         case peerInfo  = 1
     }
 
-    /// Идентификатор устройства, полученный после успешного сопряжения.
+    /// 配对成功后得到的设备标识。
     public struct PeerInfo: Sendable {
         public let name: String
         public let guid: String
+        /// 对端 TLS leaf 证书 DER 的 SHA-256 指纹，小写十六进制。
+        /// 调用方应以此作为配对后的设备身份 pin。
+        public let serverCertificateFingerprint: String?
     }
 
-    /// Сопрягает устройство по шестизначному коду, показанному на Android.
+    /// 用 Android 显示的六位配对码配对设备。
     public static func pair(host: String, port: UInt16, code: String) async throws -> PeerInfo {
         let normalizedCode = try normalizedPairingCode(code)
         return try await pairValidated(host: host, port: port, secret: normalizedCode)
     }
 
-    /// Сопрягает устройство по произвольному секрету из QR-кода.
+    /// 用二维码里的密钥配对设备。
     public static func pair(host: String, port: UInt16, qrPassword: String) async throws -> PeerInfo {
         let password = try validatedQRPassword(qrPassword)
         return try await pairValidated(host: host, port: port, secret: password)
@@ -102,8 +107,12 @@ public final class ADBPairing: @unchecked Sendable {
 
         let identity = try crypto.tlsIdentity()
 
-        let (connection, queue, exportedKey) = try await connectTLS(host: host, port: port, identity: identity)
+        let (connection, queue, exportedKey, serverCertificateFingerprint) =
+            try await connectTLS(host: host, port: port, identity: identity)
         defer { connection.cancel() }
+        guard let serverCertificateFingerprint, !serverCertificateFingerprint.isEmpty else {
+            throw PairingError.tlsFailed("无法提取对端证书指纹")
+        }
 
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -149,7 +158,9 @@ public final class ADBPairing: @unchecked Sendable {
             throw PairingError.pairingRejected
         }
 
-        let peer = try parsePeerInfo(decryptedPeerInfo)
+        var peer = try parsePeerInfo(decryptedPeerInfo)
+        peer = PeerInfo(name: peer.name, guid: peer.guid,
+                        serverCertificateFingerprint: serverCertificateFingerprint)
         ADBCrypto.log.info("PAIRING success endpoint=\(host, privacy: .private(mask: .hash)) deviceName=\(peer.name, privacy: .private(mask: .hash))")
             return peer
         } onCancel: {
@@ -157,7 +168,7 @@ public final class ADBPairing: @unchecked Sendable {
         }
     }
 
-    /// Преобразует локализованные цифры кода в ASCII и проверяет длину.
+    /// 把本地化数字配对码转换成 ASCII 并校验长度。
     static func normalizedPairingCode(_ code: String) throws -> String {
         guard let normalized = DecimalDigits.asciiDigits(code),
               normalized.count == 6 else { throw PairingError.invalidCode }
@@ -169,7 +180,7 @@ public final class ADBPairing: @unchecked Sendable {
         return password
     }
 
-    /// Извлекает имя Bonjour-сервиса и секрет из QR-строки Android.
+    /// 从 Android 二维码字符串中解析 Bonjour 服务名和密钥。
     public static func parseQRCode(_ qrString: String) -> (serviceName: String, password: String)? {
         guard qrString.hasPrefix("WIFI:") else { return nil }
 
@@ -222,17 +233,19 @@ public final class ADBPairing: @unchecked Sendable {
     private static let exportedKeyLabel = "adb-label"
     private static let exportedKeyLabelSize = 10
 
-    private static func connectTLS(host: String, port: UInt16, identity: SecIdentity) async throws -> (NWConnection, DispatchQueue, Data) {
+    private static func connectTLS(host: String, port: UInt16, identity: SecIdentity) async throws -> (NWConnection, DispatchQueue, Data, String?) {
         let queue = DispatchQueue(label: "com.iadb.pairing")
 
         let tlsOptions = NWProtocolTLS.Options()
 
         let capturedMetadata = LockedValue<sec_protocol_metadata_t?>(nil)
+        let capturedFingerprint = LockedValue<String?>(nil)
 
         sec_protocol_options_set_verify_block(
             tlsOptions.securityProtocolOptions,
-            { metadata, _, completionHandler in
+            { metadata, trust, completionHandler in
                 capturedMetadata.write(metadata)
+                capturedFingerprint.write(ADBCertificatePin.sha256Fingerprint(of: trust))
                 completionHandler(true)
             },
             queue
@@ -329,7 +342,7 @@ public final class ADBPairing: @unchecked Sendable {
             connection.cancel()
             throw PairingError.tlsFailed("Unexpected TLS keying material length: \(ekm.count)")
         }
-        return (connection, queue, ekm)
+        return (connection, queue, ekm, capturedFingerprint.read())
     }
 
     private static func buildPeerInfo(publicKey: Data) -> Data {
@@ -357,7 +370,7 @@ public final class ADBPairing: @unchecked Sendable {
               !guid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw PairingError.protocolError("Device GUID is not valid UTF-8")
         }
-        return PeerInfo(name: "Android Device", guid: guid)
+        return PeerInfo(name: "Android Device", guid: guid, serverCertificateFingerprint: nil)
     }
 
     private static func sendPairingMessage(connection: NWConnection, type: PairingMsgType, data: Data) async throws {

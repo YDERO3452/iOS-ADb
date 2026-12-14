@@ -1,10 +1,13 @@
 import Foundation
 import Network
 
-/// Обнаруживает службы подключения и сопряжения ADB в локальной сети.
+/// 在局域网中发现 ADB 连接和配对服务。
+/// @unchecked Sendable：浏览/解析状态由 stateLock 保护，生命周期由 lifecycleLock 串行化，
+/// NWBrowser/NWConnection 回调统一跑在私有串行 queue 上。
 public final class ADBDeviceDiscovery: @unchecked Sendable {
     public init() {}
 
+    /// @unchecked Sendable：completed 由 NSLock 保护，只允许一个回调抢占。
     private final class CompletionGate: @unchecked Sendable {
         private let lock = NSLock()
         private var completed = false
@@ -18,6 +21,7 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
         }
     }
 
+    /// @unchecked Sendable：values 由 NSLock 保护，DispatchGroup 回调并发写入。
     private final class ResolvedServices: @unchecked Sendable {
         private let lock = NSLock()
         private var values: [(String, UInt16, String)] = []
@@ -55,11 +59,11 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
     private var activeContinuation: AsyncStream<DeviceDiscoveryEvent>.Continuation?
     private var activeRunID: UUID?
     private var readyBrowsers: Set<BrowserKind> = []
-    private var connectResolutionGeneration = 0
-    private var pairingResolutionGeneration = 0
-    private var legacyResolutionGeneration = 0
+    private var connectResolutionGeneration = GenerationCounter()
+    private var pairingResolutionGeneration = GenerationCounter()
+    private var legacyResolutionGeneration = GenerationCounter()
 
-    /// Запускает поиск и возвращает поток событий текущего запуска.
+    /// 启动搜索并返回本次运行的事件流。
     public func start() -> AsyncStream<DeviceDiscoveryEvent> {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
@@ -74,9 +78,9 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
             self.connectDevices.removeAll()
             self.pairingPorts.removeAll()
             self.readyBrowsers.removeAll()
-            self.connectResolutionGeneration = 0
-            self.pairingResolutionGeneration = 0
-            self.legacyResolutionGeneration = 0
+            self.connectResolutionGeneration = GenerationCounter()
+            self.pairingResolutionGeneration = GenerationCounter()
+            self.legacyResolutionGeneration = GenerationCounter()
             self.hostSeenAt.removeAll()
             self.resolvedCache.removeAll()
             self.stateLock.unlock()
@@ -148,7 +152,7 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
         }
     }
 
-    /// Останавливает поиск и завершает поток событий.
+    /// 停止搜索并结束事件流。
     public func stop() {
         stop(runID: nil)
     }
@@ -249,14 +253,11 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
         let generation: Int
         switch kind {
         case .connect:
-            connectResolutionGeneration += 1
-            generation = connectResolutionGeneration
+            generation = connectResolutionGeneration.next()
         case .pairing:
-            pairingResolutionGeneration += 1
-            generation = pairingResolutionGeneration
+            generation = pairingResolutionGeneration.next()
         case .legacy:
-            legacyResolutionGeneration += 1
-            generation = legacyResolutionGeneration
+            generation = legacyResolutionGeneration.next()
         }
         stateLock.unlock()
 
@@ -343,11 +344,11 @@ public final class ADBDeviceDiscovery: @unchecked Sendable {
         let isLatestGeneration: Bool
         switch kind {
         case .connect:
-            isLatestGeneration = generation == connectResolutionGeneration
+            isLatestGeneration = connectResolutionGeneration.isCurrent(generation)
         case .pairing:
-            isLatestGeneration = generation == pairingResolutionGeneration
+            isLatestGeneration = pairingResolutionGeneration.isCurrent(generation)
         case .legacy:
-            isLatestGeneration = generation == legacyResolutionGeneration
+            isLatestGeneration = legacyResolutionGeneration.isCurrent(generation)
         }
         guard isLatestGeneration else {
             stateLock.unlock()

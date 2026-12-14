@@ -1,3 +1,4 @@
+import ADBKit
 import Foundation
 import Combine
 import Network
@@ -52,7 +53,7 @@ final class CastModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     /// 扫描代号：stopScan 后旧任务收尾时不能把新任务的指针/状态一起清掉
-    private var scanGeneration = 0
+    private var scanGeneration = GenerationCounter()
     private var pendingScan = false
     private var cancelFlag: CancelFlag?
     var slideshowTask: Task<Void, Never>?
@@ -63,7 +64,7 @@ final class CastModel: ObservableObject {
     /// 真正在播的那台设备的 id，用于停止/打断时避开它
     var nowPlayingDeviceID: String?
     /// 投屏动作代号：stopCasting 会 +1，在途的 play / 换主设备回来时不再写状态
-    private var playbackGeneration = 0
+    private var playbackGeneration = GenerationCounter()
 
     // MARK: - 队列 / 循环 / 定时
     @Published var queue: [MediaItem] = []
@@ -83,8 +84,9 @@ final class CastModel: ObservableObject {
     /// 当前网络指纹（接口 + /24 网段），换 Wi-Fi 就变
     private var lastNetworkKey: String?
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "com.example.pingtou.path")
+    private let pathQueue = DispatchQueue(label: "com.ydero3452.adbtoolkit.path")
 
+    /// @unchecked Sendable：_cancelled 只在 NSLock 内读写，供后台发现/扫描任务轮询取消。
     private final class CancelFlag: @unchecked Sendable {
         private var _cancelled = false
         private let lock = NSLock()
@@ -102,6 +104,7 @@ final class CastModel: ObservableObject {
     }
 
     /// 后台发现线程 → 主线程之间的命中缓冲，线程安全，不加锁直接 push/drain
+    /// @unchecked Sendable：items/closed 由 NSLock 保护，后台发现线程与主线程交换命中。
     final class HitBox: @unchecked Sendable {
         private let lock = NSLock()
         private var items: [SSDPHit] = []
@@ -277,8 +280,7 @@ final class CastModel: ObservableObject {
         barrenHits = 0
         emptyHint = nil
         scanCancelled = false
-        scanGeneration += 1
-        let generation = scanGeneration
+        let generation = scanGeneration.next()
         let flag = CancelFlag()
         cancelFlag = flag
         scanTask = Task { [weak self] in
@@ -290,7 +292,7 @@ final class CastModel: ObservableObject {
     func stopScan() {
         scanCancelled = true
         pendingScan = false
-        scanGeneration += 1
+        scanGeneration.invalidate()
         cancelFlag?.cancel()
         scanTask?.cancel()
         scanTask = nil
@@ -333,6 +335,7 @@ final class CastModel: ObservableObject {
                     if !rest.isEmpty { await self.ingest(rest) }
                     return
                 }
+                // 取消时退出消费循环；轮询间隔无错误语义
                 try? await Task.sleep(nanoseconds: 80_000_000)
             }
         }
@@ -472,7 +475,7 @@ final class CastModel: ObservableObject {
     /// 一轮扫描收尾：清理状态，若有排队中的刷新就立刻续跑。
     private func finishScan(generation: Int) {
         // 旧代号的收尾不能动新扫描的 scanTask / isScanning / cancelFlag
-        guard scanGeneration == generation else { return }
+        guard scanGeneration.isCurrent(generation) else { return }
         // 这一轮一台都没命中：说明同网段真的没人应答。
         // 正常跑完 → 整表清空（正在投的那台除外）；被用户取消 → 只按 30 秒剪枝，不动列表
         if scanCancelled {
@@ -585,7 +588,13 @@ final class CastModel: ObservableObject {
                         targetStatus[device.id] = .idle
                         targetStatus[next.id] = .casting
                         startPolling(device: next)
-                        Task { try? await SOAP.stop(device: device) }
+                        Task {
+                            do {
+                                try await SOAP.stop(device: device)
+                            } catch {
+                                show("主设备换成 \(next.name)，但旧设备停止失败：\(error.localizedDescription)")
+                            }
+                        }
                         show("主设备换成 \(next.name)")
                     } else {
                         // 接手的这台根本没在播，留着旧设备播只会让界面和声音对不上
@@ -605,7 +614,13 @@ final class CastModel: ObservableObject {
                 castingExtraIDs.remove(device.id)
                 castedExtraCount = castingExtraIDs.count
                 targetStatus[device.id] = .idle
-                Task { try? await SOAP.stop(device: device) }
+                Task {
+                    do {
+                        try await SOAP.stop(device: device)
+                    } catch {
+                        show("取消选择 \(device.name)，但停止投屏失败：\(error.localizedDescription)")
+                    }
+                }
             }
         } else if selectedDevice == nil {
             selectedDevice = device
@@ -618,14 +633,20 @@ final class CastModel: ObservableObject {
     /// 投屏途中新勾选的设备，立刻补推当前这一条（从现有进度接着放）
     func pushCurrentItem(to device: CastDevice) async {
         guard isCasting, let item = nowPlaying, let mediaURL = currentMediaURL else { return }
-        let generation = playbackGeneration
+        let generation = playbackGeneration.current
         do {
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
-            guard generation == playbackGeneration, isCasting else { return }
+            guard playbackGeneration.isCurrent(generation), isCasting else { return }
             targetStatus[device.id] = .casting
             castingExtraIDs.insert(device.id)
             castedExtraCount = castingExtraIDs.count
-            if elapsed > 2 { try? await SOAP.seek(device: device, to: elapsed) }
+            if elapsed > 2 {
+                do {
+                    try await SOAP.seek(device: device, to: elapsed)
+                } catch {
+                    show("\(device.name) 已接上播放，但从 \(FileFormat.clock(elapsed)) 续播失败：\(error.localizedDescription)")
+                }
+            }
         } catch {
             targetStatus[device.id] = .failed(error.localizedDescription)
             show("\(device.name) 没投上：\(error.localizedDescription)")
@@ -661,11 +682,11 @@ final class CastModel: ObservableObject {
     /// 投屏中把主设备换到一台原本没在投的设备上
     func switchPrimaryTo(_ device: CastDevice) async {
         guard let item = nowPlaying, let mediaURL = currentMediaURL else { return }
-        let generation = playbackGeneration
+        let generation = playbackGeneration.current
         oldPrimaryID = nowPlayingDeviceID
         do {
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
-            guard generation == playbackGeneration, isCasting else { return }
+            guard playbackGeneration.isCurrent(generation), isCasting else { return }
             targetStatus[device.id] = .casting
             nowPlayingDeviceID = device.id
             castingExtraIDs.remove(device.id)
@@ -676,7 +697,13 @@ final class CastModel: ObservableObject {
                 targetStatus[old] = .casting
             }
             castedExtraCount = castingExtraIDs.count
-            if elapsed > 2 { try? await SOAP.seek(device: device, to: elapsed) }
+            if elapsed > 2 {
+                do {
+                    try await SOAP.seek(device: device, to: elapsed)
+                } catch {
+                    show("\(device.name) 已接上播放，但从 \(FileFormat.clock(elapsed)) 续播失败：\(error.localizedDescription)")
+                }
+            }
             startPolling(device: device)
             show("主设备换成 \(device.name)")
         } catch {
@@ -696,7 +723,12 @@ final class CastModel: ObservableObject {
             return
         }
         guard let device = devices.first(where: { $0.id == deviceID }) else { return }
-        try? await SOAP.stop(device: device)
+        do {
+            try await SOAP.stop(device: device)
+        } catch {
+            show("停止 \(device.name) 失败：\(error.localizedDescription)")
+            return
+        }
         castingExtraIDs.remove(deviceID)
         extraTargetIDs.remove(deviceID)
         targetStatus[deviceID] = .idle
@@ -737,8 +769,7 @@ final class CastModel: ObservableObject {
         isBusy = true
         mediaNote = nil
         isAdjustingVolume = false
-        playbackGeneration += 1
-        let generation = playbackGeneration
+        let generation = playbackGeneration.next()
         defer { isBusy = false }
         do {
             let mediaURL: URL
@@ -758,7 +789,7 @@ final class CastModel: ObservableObject {
                 if item.kind == .video, MediaPrep.needsContainerFix(item.fileURL.pathExtension) {
                     item = await prepareForCast(item)
                     // 换容器可能跑几十秒，期间用户可能已经停止/投了别的内容
-                    guard generation == playbackGeneration else { return }
+                    guard playbackGeneration.isCurrent(generation) else { return }
                 } else if MediaPrep.isHLS(item.fileURL) {
                     mediaNote = "这是 HLS 播放列表文件，没有分片和地址信息，单独投过去电视播不了"
                 }
@@ -769,7 +800,7 @@ final class CastModel: ObservableObject {
                 servedFilePath = item.fileURL.path
                 let path = server.publish(fileURL: item.fileURL, mime: item.mimeType)
                 let port = try await server.start()
-                guard generation == playbackGeneration else {
+                guard playbackGeneration.isCurrent(generation) else {
                     // 启动/停止期间又能重开了本地服务；没人投就关掉，别留在后台供文件
                     if !isCasting { server.stop() }
                     return
@@ -786,7 +817,7 @@ final class CastModel: ObservableObject {
 
             try await SOAP.cast(item: item, mediaURL: mediaURL, to: device)
             // 起播期间用户可能已经按了停止或投了另一条，旧结果不能把新状态盖回去
-            guard generation == playbackGeneration else { return }
+            guard playbackGeneration.isCurrent(generation) else { return }
             targetStatus[device.id] = .casting
 
             nowPlaying = item
@@ -806,7 +837,7 @@ final class CastModel: ObservableObject {
                 for target in extras {
                     do {
                         try await SOAP.cast(item: item, mediaURL: mediaURL, to: target)
-                        guard generation == playbackGeneration else { return }
+                        guard playbackGeneration.isCurrent(generation) else { return }
                         okIDs.insert(target.id)
                         targetStatus[target.id] = .casting
                     } catch {
@@ -862,6 +893,7 @@ final class CastModel: ObservableObject {
         slideshowTask = nil
         guard let item = nowPlaying, item.kind == .photo, queue.count > 1 else { return }
         slideshowTask = Task { [weak self] in
+            // 取消即停止自动轮播
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard let self, !Task.isCancelled else { return }
             await self.playNext(auto: true)
@@ -993,8 +1025,7 @@ final class CastModel: ObservableObject {
 
     func stopCasting() async {
         // 先作废在途的起播/换设备请求，别让它们回来后又把投屏状态点亮
-        playbackGeneration += 1
-        let generation = playbackGeneration
+        let generation = playbackGeneration.next()
         isAdjustingVolume = false
         // 停止要发给"正在播的那台"，用户中途在列表里换了选中设备也不能发错
         let playing = nowPlayingDeviceID.flatMap { id in devices.first(where: { $0.id == id }) }
@@ -1023,11 +1054,12 @@ final class CastModel: ObservableObject {
             alsoStop.remove(device.id)
             for id in alsoStop {
                 guard let target = devices.first(where: { $0.id == id }) else { continue }
+                // 同投设备收尾逐个尽力尝试，失败不阻止停止主设备和其他设备
                 try? await SOAP.stop(device: target)
             }
         }
         // 收尾期间用户可能已经开始投新内容；别把新会话一起清掉
-        guard generation == playbackGeneration else { return }
+        guard playbackGeneration.isCurrent(generation) else { return }
         castingExtraIDs.removeAll()
         castedExtraCount = 0
         targetStatus.removeAll()
@@ -1201,11 +1233,13 @@ final class CastModel: ObservableObject {
                     let stop = await SOAP.stop(endpoint: endpoint, instanceID: instance.id)
                     if stop.isOK { roundAccepted = true } else { roundRejected = true }
                     logs.append("    Stop(\(instance.id)) \(Self.responseLine(stop))")
+                    // 诊断流程里的等待间隔，结果只看后续复查
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     let clear = await SOAP.clearURI(endpoint: endpoint, instanceID: instance.id)
                     if !clear.isOK { roundRejected = true }
                     logs.append("    清URI(\(instance.id)) \(Self.responseLine(clear))")
                 }
+                // 给设备状态机切换留时间，随后复查
                 try? await Task.sleep(nanoseconds: 700_000_000)
 
                 let after = await SOAP.probe(endpoint: endpoint)
@@ -1266,6 +1300,7 @@ final class CastModel: ObservableObject {
     ) async -> (advancing: [SOAP.TransportInstance], logs: [String]) {
         let candidates = probe.instances.filter { $0.position != nil }
         guard !candidates.isEmpty else { return ([], []) }
+        // 诊断采样等待，读不到位置时后续会跳过结论
         try? await Task.sleep(nanoseconds: sleepNanoseconds)
         var advancing: [SOAP.TransportInstance] = []
         var logs: [String] = []
@@ -1308,6 +1343,7 @@ final class CastModel: ObservableObject {
                 clearOK = clear.isOK
                 logs.append("  库控制：清URI \(Self.responseLine(clear))")
             }
+            // 等待设备处理完 Stop 再复查
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard let after = await SOAP.transportState(device: device) else {
                 // 停完不回状态查询的固件不少；Stop 和清 URI 都被接受才认成功
@@ -1421,6 +1457,7 @@ final class CastModel: ObservableObject {
         if scanTask == nil && !isScanning { scan() }
         let deadline = Date().addingTimeInterval(12)
         while isScanning || scanTask != nil, Date() < deadline {
+            // 轮询等待扫描结束；取消时由循环条件退出
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -1439,6 +1476,7 @@ final class CastModel: ObservableObject {
             let startedAt = Date()
             var stoppedStreak = 0
             while !Task.isCancelled {
+                // 取消即退出轮询
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard let self, !Task.isCancelled else { return }
                 if let state = await SOAP.transportState(device: device) {
@@ -1507,6 +1545,7 @@ final class CastModel: ObservableObject {
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
 
         try FileManager.default.copyItem(at: source, to: target)
+        // 体积拿不到按 0 处理；实际投屏仍能正常读取文件
         let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
 
         var item = MediaItem(title: title ?? source.deletingPathExtension().lastPathComponent,
@@ -1525,7 +1564,9 @@ final class CastModel: ObservableObject {
     /// 队列里还没播到的条目和正在播的那条必须保留，否则自动续播会 404。
     private func pruneTempFiles(in directory: URL) {
         let manager = FileManager.default
+        // 临时目录创建失败会在随后写入/复制时抛出具体错误
         try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        // 缓存目录清理是附带维护，读目录失败不影响投屏
         guard let files = try? manager.contentsOfDirectory(at: directory,
                                                            includingPropertiesForKeys: [.contentModificationDateKey],
                                                            options: [.skipsHiddenFiles]) else { return }
@@ -1538,6 +1579,7 @@ final class CastModel: ObservableObject {
         let cutoff = Date().addingTimeInterval(-3 * 3600)
         for file in files {
             if keep.contains(file.path) { continue }
+            // 单个文件时间戳读不到按可清理处理；清理失败不影响当前队列
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let modified, modified > cutoff { continue }
             try? manager.removeItem(at: file)
@@ -1548,6 +1590,7 @@ final class CastModel: ObservableObject {
         toast = text
         toastTask?.cancel()
         toastTask = Task { [weak self] in
+            // 新提示会取消旧任务，取消后不再清空 toast
             try? await Task.sleep(nanoseconds: duration)
             guard let self, !Task.isCancelled else { return }
             self.toast = nil
@@ -1592,20 +1635,71 @@ extension CastModel {
 
         switch kind {
         case .video:
-            guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else { return nil }
-            defer { try? FileManager.default.removeItem(at: movie.url) }
-            return try? enqueueFile(at: movie.url, title: "视频", kind: .video)
+            let movie: PickedMovie
+            do {
+                guard let loaded = try await item.loadTransferable(type: PickedMovie.self) else {
+                    show("读取所选视频失败：没有拿到文件")
+                    return nil
+                }
+                movie = loaded
+            } catch {
+                show("读取所选视频失败：\(error.localizedDescription)")
+                return nil
+            }
+            defer {
+                // 导入完成后清理系统临时副本，失败无需提示
+                try? FileManager.default.removeItem(at: movie.url)
+            }
+            do {
+                return try enqueueFile(at: movie.url, title: "视频", kind: .video)
+            } catch {
+                show("导入视频失败：\(error.localizedDescription)")
+                return nil
+            }
         case .photo:
-            guard let data = try? await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else { return nil }
+            let data: Data
+            do {
+                guard let loaded = try await item.loadTransferable(type: Data.self) else {
+                    show("读取所选照片失败：没有拿到数据")
+                    return nil
+                }
+                data = loaded
+            } catch {
+                show("读取所选照片失败：\(error.localizedDescription)")
+                return nil
+            }
+            guard let image = UIImage(data: data) else {
+                show("读取所选照片失败：图片数据无法解码")
+                return nil
+            }
             let jpeg = image.jpegData(compressionQuality: 0.92) ?? data
-            guard let fileURL = try? writeTempFile(data: jpeg, extension: "jpg") else { return nil }
-            return MediaItem(title: "照片", kind: .photo, fileURL: fileURL, byteSize: Int64(jpeg.count))
+            do {
+                let fileURL = try writeTempFile(data: jpeg, extension: "jpg")
+                return MediaItem(title: "照片", kind: .photo, fileURL: fileURL, byteSize: Int64(jpeg.count))
+            } catch {
+                show("保存照片临时文件失败：\(error.localizedDescription)")
+                return nil
+            }
         case .audio:
-            guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+            let data: Data
+            do {
+                guard let loaded = try await item.loadTransferable(type: Data.self) else {
+                    show("读取所选音频失败：没有拿到数据")
+                    return nil
+                }
+                data = loaded
+            } catch {
+                show("读取所选音频失败：\(error.localizedDescription)")
+                return nil
+            }
             let ext = type.preferredFilenameExtension ?? "m4a"
-            guard let fileURL = try? writeTempFile(data: data, extension: ext) else { return nil }
-            return MediaItem(title: "音乐", kind: .audio, fileURL: fileURL, byteSize: Int64(data.count))
+            do {
+                let fileURL = try writeTempFile(data: data, extension: ext)
+                return MediaItem(title: "音乐", kind: .audio, fileURL: fileURL, byteSize: Int64(data.count))
+            } catch {
+                show("保存音频临时文件失败：\(error.localizedDescription)")
+                return nil
+            }
         }
     }
 }

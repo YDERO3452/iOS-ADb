@@ -5,6 +5,8 @@ import FlyingFox
 /// 把手机里的照片/视频通过本地 HTTP 提供给电视拉流。
 /// 服务端本身不自研：用 FlyingFox（MIT、Swift、自带 Range/206 的文件服务），
 /// 这里只负责「注册文件 → 生成可访问路径 → 起监听」。
+/// @unchecked Sendable：files/port/server/任务句柄统一由 NSLock 保护的 Locked 状态读写，
+/// FlyingFox 的请求回调只通过这个锁访问共享状态。
 final class MediaHTTPServer: @unchecked Sendable {
 
     enum StartError: LocalizedError {
@@ -101,6 +103,7 @@ final class MediaHTTPServer: @unchecked Sendable {
                 }
                 return assigned
             }
+            // 轮询等待系统分配监听地址；取消由循环开头处理
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         // 起不来就把刚建的监听器收掉，别留一个占着端口的孤儿实例

@@ -154,10 +154,7 @@ extension CastModel {
 
         do {
             // 字幕文件也可能几十 MB，读盘挪到后台
-            let sourceURL = localURL
-            let data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: sourceURL)
-            }.value
+            let data = try await readOffMain(localURL)
             let srtURL = try writeTempFile(data: data, extension: "srt")
             let path = server.publish(fileURL: srtURL, mime: "text/srt")
             let port = try await server.start()
@@ -180,7 +177,13 @@ extension CastModel {
             }
             try await SOAP.cast(item: updated, mediaURL: mediaURL, to: device)
             // 挂字幕要重发 SetAVTransportURI，电视会从头开始播，得拨回原来的进度
-            if elapsed > 2 { try? await SOAP.seek(device: device, to: elapsed) }
+            if elapsed > 2 {
+                do {
+                    try await SOAP.seek(device: device, to: elapsed)
+                } catch {
+                    show("字幕已挂载，但从 \(FileFormat.clock(elapsed)) 续播失败：\(error.localizedDescription)")
+                }
+            }
             nowPlaying = updated
             show("字幕已挂载：\(localURL.lastPathComponent)")
         } catch {
@@ -196,10 +199,17 @@ extension CastModel {
         sleepTimerMinutes = minutes
         guard let minutes else { return }
         sleepTask = Task { [weak self] in
+            // 取消即关闭定时
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
             guard let self, !Task.isCancelled else { return }
             await self.stopCasting()
             self.show("睡眠定时已到，已停止投屏")
         }
     }
+}
+
+
+/// 非隔离 async 文件读取：从主线程调用时在通用执行器上读盘。
+private func readOffMain(_ url: URL) async throws -> Data {
+    try Data(contentsOf: url)
 }

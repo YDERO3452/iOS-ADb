@@ -99,7 +99,11 @@ enum MediaPrep {
             throw PrepError.cannotWrap("passthrough 预设不支持 mp4")
         }
 
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            throw PrepError.cannotWrap("创建临时输出目录失败：\(error.localizedDescription)")
+        }
         let destination = directory.appendingPathComponent("\(UUID().uuidString).mp4")
         let box = ExportBox(session)
 
@@ -119,6 +123,7 @@ enum MediaPrep {
         } catch is CancellationError {
             // 取消可能落在 sleep 里；不在这里收尾的话导出会继续往临时目录写孤儿文件
             task.cancel()
+            // 取消后的清理：等导出任务收尾，删半截文件失败无需提示
             _ = try? await task.value
             try? FileManager.default.removeItem(at: destination)
             throw CancellationError()
@@ -127,12 +132,14 @@ enum MediaPrep {
         do {
             try await task.value
         } catch {
+            // 导出失败时清理半截文件，原始错误由下面抛出
             try? FileManager.default.removeItem(at: destination)
             throw PrepError.cannotWrap(error.localizedDescription)
         }
 
         let outputSize = size(of: destination)
         guard outputSize > 0 else {
+            // 清理空的导出产物，错误由下面抛出
             try? FileManager.default.removeItem(at: destination)
             throw PrepError.cannotWrap("导出的文件是空的")
         }
@@ -145,6 +152,7 @@ enum MediaPrep {
 
     /// 换容器之后编码没变，HEVC 仍是 HEVC：电视不认 H.265 的话照样黑屏，得提前说清楚
     private static func codecNote(for track: AVAssetTrack) async -> String? {
+        // 编码提示只是附加说明，读不到轨道格式就不提示
         guard let formats = try? await track.load(.formatDescriptions),
               let first = formats.first else { return nil }
         let code = fourCC(CMFormatDescriptionGetMediaSubType(first))
@@ -168,11 +176,14 @@ enum MediaPrep {
     }
 
     static func size(of url: URL) -> Int64 {
+        // 读取体积失败按 0 处理，后续会以"空文件"错误报出
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return Int64(values?.fileSize ?? 0)
     }
 
     /// AVAssetExportSession 不是 Sendable，包一层才能让导出跑在子任务里而不触发并发告警
+    /// @unchecked Sendable：AVAssetExportSession 非 Sendable，这里只在导出子任务里调用
+    /// export，主任务只轮询 status/progress，访问均由同一次导出操作串行化。
     private final class ExportBox: @unchecked Sendable {
         let session: AVAssetExportSession
         init(_ session: AVAssetExportSession) { self.session = session }

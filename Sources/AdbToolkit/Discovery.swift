@@ -87,26 +87,21 @@ enum Discovery {
 
         stage("正在发送搜索…")
 
-        // 单播 SSDP 立刻发，不等 TCP 探活；各阶段并行跑，谁先有结果就先上报
-        let ssdpFirst = Task.detached(priority: .userInitiated) {
-            SSDP.unicast(targets: hosts, timeout: 1.2, resendAfter: 0.45,
-                         progress: { done, total in
+        // 单播 SSDP 立刻发，不等 TCP 探活；各阶段并行跑，谁先有结果就先上报。
+        // 用 async let 收回结构化并发：父任务退出/取消时子任务一起收尾。
+        async let ssdpFirst: SSDP.Outcome = SSDP.unicast(
+            targets: hosts, timeout: 1.2, resendAfter: 0.45,
+            progress: { done, total in
                 progress(total > 0 ? Double(done) / Double(total) : 0, total)
             },
-                         onHit: { hit in onHits?([hit]) },
-                         isCancelled: isCancelled)
-        }
-
-        // Bonjour 捞 IP 只做补充，超时压短，别把整体拖住
+            onHit: { hit in onHits?([hit]) },
+            isCancelled: isCancelled)
         async let bonjourTask = BonjourHarvest.harvest(timeout: 1.6)
+        async let tcpTask = PortProbe.run(hosts: hosts, isCancelled: isCancelled)
+        async let multicastTask = SSDP.multicast(timeout: 1.5, isCancelled: isCancelled)
+        async let broadcastTask = SSDP.broadcast(timeout: 1.0, isCancelled: isCancelled)
 
-        let tcpTask = Task.detached(priority: .userInitiated) {
-            await PortProbe.run(hosts: hosts, isCancelled: isCancelled)
-        }
-        let multicastTask = Task.detached(priority: .utility) { SSDP.multicast(timeout: 1.5, isCancelled: isCancelled) }
-        let broadcastTask = Task.detached(priority: .utility) { SSDP.broadcast(timeout: 1.0, isCancelled: isCancelled) }
-
-        let ssdp = await ssdpFirst.value
+        let ssdp = await ssdpFirst
         report.ssdpSent = ssdp.sent
         report.ssdpFailed = ssdp.failed
         report.ssdpErrno = ssdp.firstErrno
@@ -117,7 +112,7 @@ enum Discovery {
         if expired() { return DiscoveryResult(hits: hits, byebye: byebye, report: report) }
 
         stage("正在探测设备端口…")
-        let tcp = await tcpTask.value
+        let tcp = await tcpTask
 
         report.tcpScanned = tcp.scanned
         report.tcpOpenPorts = tcp.openPorts
@@ -131,11 +126,11 @@ enum Discovery {
         // TCP 探测会把 ARP 表打热，再对探活的主机补发一轮单播，这才是真正能到达设备的包
         if !tcp.aliveHostList.isEmpty {
             stage("正在向 \(tcp.aliveHostList.count) 台在线设备发搜索…")
-            let secondPass: SSDP.Outcome = await Task.detached(priority: .userInitiated) {
-                SSDP.unicast(targets: Array(tcp.aliveHostList.prefix(48)), timeout: 1.2, resendAfter: nil,
-                             onHit: { hit in onHits?([hit]) },
-                             isCancelled: isCancelled)
-            }.value
+            async let secondPassTask: SSDP.Outcome = SSDP.unicast(
+                targets: Array(tcp.aliveHostList.prefix(48)), timeout: 1.2, resendAfter: nil,
+                onHit: { hit in onHits?([hit]) },
+                isCancelled: isCancelled)
+            let secondPass = await secondPassTask
             hits += secondPass.hits
             byebye += secondPass.byebye
             report.ssdpSent += secondPass.sent
@@ -144,7 +139,7 @@ enum Discovery {
         }
         if expired() { return DiscoveryResult(hits: hits, byebye: byebye, report: report) }
 
-        let multicast = await multicastTask.value
+        let multicast = await multicastTask
         report.multicastErrno = multicast.1
         report.multicastJoinErrno = multicast.2
         report.multicastSent = multicast.0.sent
@@ -153,7 +148,7 @@ enum Discovery {
         byebye += multicast.0.byebye
         if let onHits, !multicast.0.hits.isEmpty { onHits(multicast.0.hits) }
 
-        let broadcast = await broadcastTask.value
+        let broadcast = await broadcastTask
         report.broadcastErrno = broadcast.1
         report.broadcastHits = broadcast.0.hits.count
         hits += broadcast.0.hits
@@ -172,9 +167,9 @@ enum Discovery {
         }
         if !extra.isEmpty {
             stage("正在确认映射到的设备…")
-            let extraOutcome: SSDP.Outcome = await Task.detached(priority: .userInitiated) {
-                SSDP.unicast(targets: extra, timeout: 1.0, resendAfter: nil, isCancelled: isCancelled)
-            }.value
+            async let extraOutcomeTask: SSDP.Outcome = SSDP.unicast(
+                targets: extra, timeout: 1.0, resendAfter: nil, isCancelled: isCancelled)
+            let extraOutcome = await extraOutcomeTask
             hits += extraOutcome.hits
             byebye += extraOutcome.byebye
             if let onHits, !extraOutcome.hits.isEmpty { onHits(extraOutcome.hits) }

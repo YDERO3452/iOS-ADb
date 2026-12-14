@@ -2,6 +2,7 @@ import Foundation
 import Security
 import os
 
+/// @unchecked Sendable：无自有可变状态，只弱引用 owner，回调在 URLSession 委托队列上执行。
 private final class ADBURLSessionDelegateProxy: NSObject, @unchecked Sendable,
     URLSessionDelegate,
     URLSessionTaskDelegate,
@@ -34,6 +35,7 @@ private final class ADBURLSessionDelegateProxy: NSObject, @unchecked Sendable,
 
 /// 一次 readData 的挂起点。取消只放弃等待，不取消底层 URLSessionStreamTask；
 /// 已经到达但没人要的字节照常回收到 transport 的缓冲里，消息边界不会被撕断。
+/// @unchecked Sendable：continuation/abandoned 由 NSLock 保护，读回调与取消路径竞态收口。
 private final class ADBPendingRead: @unchecked Sendable {
     typealias Value = (data: Data?, atEOF: Bool)
 
@@ -86,6 +88,7 @@ actor ADBTransportWriteSerializer {
             try Task.checkCancellation()
             try await operation()
         }
+        // 串行队列的尾指针只用于衔接顺序，前一个写任务的错误由它自己的调用方处理
         tail = Task { _ = try? await task.value }
         try await withTaskCancellationHandler {
             try await task.value
@@ -98,6 +101,53 @@ actor ADBTransportWriteSerializer {
     }
 }
 
+/// 等待 TLS 握手走到证书校验完成；由 delegate 的 challenge 回调或任务取消/超时唤醒。
+/// @unchecked Sendable：continuation/pendingResult/finished 均由 NSLock 保护。
+private final class ADBTLSHandshakeWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var pendingResult: Result<Void, Error>?
+    private var finished = false
+
+    func wait(timeout: TimeInterval) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if finished {
+                    let result = pendingResult
+                    lock.unlock()
+                    continuation.resume(with: result ?? .failure(ADBError.timeout))
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self?.finish(.failure(ADBError.timeout))
+                }
+            }
+        } onCancel: {
+            finish(.failure(CancellationError()))
+        }
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        let continuation: CheckedContinuation<Void, Error>?
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        continuation = self.continuation
+        self.continuation = nil
+        if continuation == nil { pendingResult = result }
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+}
+
+/// @unchecked Sendable：会话/连接与证书校验状态由 stateLock 保护，
+/// 写操作由 writeSerializer 串行化，读缓冲只在 stateLock 内访问。
 final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport {
     static let log = Logger(subsystem: "com.iadb.adbcore", category: "stls")
 
@@ -109,6 +159,15 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
     private let writeSerializer = ADBTransportWriteSerializer()
     private var receiveBuffer = Data()
     private var connectionAlive = false
+
+    // 连接身份校验状态，统一由 stateLock 保护
+    private var serverHostKey: String?
+    private var expectedServerFingerprint: String?
+    private var observedServerFingerprint: String?
+    private var pendingFirstUseFingerprint: String?
+    private var consumedFirstUseFingerprint: String?
+    private var tlsFailure: Error?
+    private var tlsWaiter: ADBTLSHandshakeWaiter?
 
     var isConnected: Bool {
         stateLock.withLock { connectionAlive && task?.state == .running }
@@ -129,6 +188,9 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         disconnect()
         try Task.checkCancellation()
 
+        // Keychain 读失败不能当成"没有 pin"继续走 TOFU，那样会绕过校验
+        let expectedFingerprint = try ADBServerIdentityStore.fingerprint(for: host)
+
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         // ADB 是长连接会话，不是一次 HTTP 请求：timeoutIntervalForResource 是"整个请求
@@ -146,6 +208,13 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
             self.session = session
             self.task = task
             self.connectionAlive = true
+            self.serverHostKey = host
+            self.expectedServerFingerprint = expectedFingerprint
+            self.observedServerFingerprint = nil
+            self.pendingFirstUseFingerprint = nil
+            self.consumedFirstUseFingerprint = nil
+            self.tlsFailure = nil
+            self.tlsWaiter = nil
         }
         task.resume()
         Self.log.info("STLS: TCP connect endpoint=\(host, privacy: .private(mask: .hash))")
@@ -157,9 +226,58 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         }
         try Task.checkCancellation()
         Self.log.info("STLS: starting TLS upgrade")
+
+        let waiter = ADBTLSHandshakeWaiter()
+        stateLock.withLock {
+            tlsWaiter = waiter
+            tlsFailure = nil
+        }
         task.startSecureConnection()
 
-        try await Task.sleep(nanoseconds: 50_000_000)
+        do {
+            try await waiter.wait(timeout: 15)
+        } catch {
+            let failure = stateLock.withLock { () -> Error? in
+                if tlsWaiter === waiter { tlsWaiter = nil }
+                return tlsFailure
+            }
+            throw failure ?? error
+        }
+
+        let failure = stateLock.withLock { () -> Error? in
+            if tlsWaiter === waiter { tlsWaiter = nil }
+            return tlsFailure
+        }
+        if let failure { throw failure }
+
+        stateLock.withLock {
+            if expectedServerFingerprint == nil,
+               let fingerprint = observedServerFingerprint {
+                pendingFirstUseFingerprint = fingerprint
+            }
+        }
+    }
+
+    func commitServerCertificatePin() throws {
+        let commit = stateLock.withLock {
+            () -> (host: String, fingerprint: String)? in
+            guard expectedServerFingerprint == nil,
+                  let host = serverHostKey,
+                  let fingerprint = pendingFirstUseFingerprint else { return nil }
+            return (host, fingerprint)
+        }
+        guard let commit else { return }
+        try ADBServerIdentityStore.save(fingerprint: commit.fingerprint, for: commit.host)
+        stateLock.withLock {
+            expectedServerFingerprint = commit.fingerprint
+            consumedFirstUseFingerprint = commit.fingerprint
+            pendingFirstUseFingerprint = nil
+        }
+        Self.log.info("STLS: recorded first-use server certificate pin")
+    }
+
+    func consumedFirstUseCertificateFingerprint() -> String? {
+        stateLock.withLock { consumedFirstUseFingerprint }
     }
 
     func disconnect() {
@@ -169,6 +287,7 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
             session = nil
             receiveBuffer.removeAll(keepingCapacity: false)
             connectionAlive = false
+            tlsWaiter = nil
             return resources
         }
         resources.0?.cancel()
@@ -204,6 +323,7 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
     }
 
     func receiveMessage(timeout: TimeInterval? = nil) async throws -> ADBMessage {
+        if let failure = stateLock.withLock({ tlsFailure }) { throw failure }
         guard let currentTask = stateLock.withLock({ task }) else {
             throw ADBError.notConnected
         }
@@ -380,7 +500,7 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         }
     }
 
-    /// Принимает самоподписанный сертификат по модели ADB Wi-Fi без закрепления ключа сервера.
+    /// ADB 设备用自签名证书，靠配对时记录的指纹校验服务端身份（TOFU）。
     fileprivate func handleChallenge(
         _ challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
@@ -390,16 +510,35 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
 
         switch method {
         case NSURLAuthenticationMethodServerTrust:
-
-            if let trust = challenge.protectionSpace.serverTrust {
-                completionHandler(.useCredential, URLCredential(trust: trust))
-            } else {
+            guard let trust = challenge.protectionSpace.serverTrust,
+                  let fingerprint = ADBCertificatePin.sha256Fingerprint(of: trust) else {
+                let failure = ADBError.cryptoError("无法读取设备证书指纹")
+                failTLS(failure)
                 completionHandler(.cancelAuthenticationChallenge, nil)
+                return
             }
+            let (expected, waiter) = stateLock.withLock { () -> (String?, ADBTLSHandshakeWaiter?) in
+                (expectedServerFingerprint, tlsWaiter)
+            }
+            if let expected, expected != fingerprint {
+                let failure = ADBError.serverCertificateMismatch
+                Self.log.error("STLS: server certificate fingerprint mismatch")
+                failTLS(failure)
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            stateLock.withLock {
+                if observedServerFingerprint == nil {
+                    observedServerFingerprint = fingerprint
+                }
+            }
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            waiter?.finish(.success(()))
         case NSURLAuthenticationMethodClientCertificate:
             var certificate: SecCertificate?
             SecIdentityCopyCertificate(identity, &certificate)
             guard let certificate else {
+                failTLS(ADBError.cryptoError("本机 TLS 证书缺失"))
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
@@ -410,5 +549,17 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         default:
             completionHandler(.performDefaultHandling, nil)
         }
+    }
+
+    private func failTLS(_ error: Error) {
+        stateLock.withLock {
+            tlsFailure = error
+        }
+        let waiter = stateLock.withLock { () -> ADBTLSHandshakeWaiter? in
+            let waiter = tlsWaiter
+            tlsWaiter = nil
+            return waiter
+        }
+        waiter?.finish(.failure(error))
     }
 }

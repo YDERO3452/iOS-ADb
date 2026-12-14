@@ -1,6 +1,6 @@
 import Foundation
 
-/// Необработанные метаданные файла из ответа SYNC LIST_V2.
+/// SYNC LIST_V2 应答里的原始文件元数据。
 public struct FileEntry: Identifiable, Hashable, Sendable {
     public let name: String
     public let fullPath: String

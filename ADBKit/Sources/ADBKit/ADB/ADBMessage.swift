@@ -1,6 +1,6 @@
 import Foundation
 
-/// Команды транспортного протокола ADB.
+/// ADB 传输协议命令。
 public enum ADBCommand: UInt32 {
     case connect    = 0x4e584e43
     case auth       = 0x48545541
@@ -21,7 +21,7 @@ enum ADBAuthType: UInt32 {
     case rsaPublic  = 3
 }
 
-/// Заголовок и полезная нагрузка одного сообщения ADB.
+/// 单条 ADB 消息的头部和负载。
 public struct ADBMessage: Sendable {
     static let headerSize = 24
     static let maxPayload: UInt32 = 1024 * 1024

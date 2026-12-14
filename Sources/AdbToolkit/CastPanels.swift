@@ -1,3 +1,4 @@
+import ADBKit
 import SwiftUI
 import UIKit
 
@@ -191,7 +192,7 @@ struct WebDAVSheet: View {
     @State private var loading = false
     @State private var errorText: String?
     /// 目录请求代号：快速点两次「上级」时，后返回的旧请求不能盖掉新目录
-    @State private var browseGeneration = 0
+    @State private var browseGeneration = GenerationCounter()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -292,19 +293,18 @@ struct WebDAVSheet: View {
             errorText = "地址格式不对"
             return
         }
-        browseGeneration += 1
-        let generation = browseGeneration
+        let generation = browseGeneration.next()
         loading = true
         errorText = nil
-        defer { if generation == browseGeneration { loading = false } }
+        defer { if browseGeneration.isCurrent(generation) { loading = false } }
         do {
             let list = try await WebDAVClient.list(base: base, path: path, user: user, pass: pass)
-            guard generation == browseGeneration else { return }
+            guard browseGeneration.isCurrent(generation) else { return }
             entries = list
             UserDefaults.standard.set(host, forKey: "webdav.host")
             UserDefaults.standard.set(user, forKey: "webdav.user")
         } catch {
-            guard generation == browseGeneration else { return }
+            guard browseGeneration.isCurrent(generation) else { return }
             errorText = error.localizedDescription
             entries = []
         }
@@ -323,6 +323,7 @@ struct WebDAVSheet: View {
         }
         do {
             let localURL = try await WebDAVClient.downloadFile(url, user: user, pass: pass)
+            // 临时下载文件在入队后清理；删除失败不影响已入队的媒体
             defer { try? FileManager.default.removeItem(at: localURL) }
             let item = try model.enqueueFile(at: localURL,
                                              title: entry.name,

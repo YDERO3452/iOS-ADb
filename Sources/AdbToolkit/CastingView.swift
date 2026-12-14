@@ -548,9 +548,7 @@ struct CastingView: View {
             return
         }
         let url = item.fileURL
-        let image = await Task.detached(priority: .userInitiated) {
-            ImageDownsample.image(url: url, maxPixel: 1200)
-        }.value
+        let image = await ImageDownsample.imageAsync(url: url, maxPixel: 1200)
         guard !Task.isCancelled, model.nowPlaying?.id == item.id else { return }
         artwork = image
     }

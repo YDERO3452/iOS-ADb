@@ -233,7 +233,17 @@ struct AdbAppDetailSheet: View {
     let package: String
     @Environment(\.dismiss) private var dismiss
     @State private var confirmFreeze = false
-    @State private var actionNotice: String?
+    @State private var confirmSuspend = false
+    @State private var confirmClearCache = false
+    @State private var actionNotice: AppNotice?
+    @State private var pendingPermission: PermissionChange?
+    @State private var actionRunning: String?
+
+    private struct PermissionChange: Identifiable {
+        let id = UUID()
+        let permission: RuntimePermission
+        let grant: Bool
+    }
 
     private var isFrozen: Bool { adb.disabledPackages.contains(package) }
 
@@ -267,8 +277,22 @@ struct AdbAppDetailSheet: View {
                     } else if let detail = adb.appDetail {
                         MDSection("基本信息") {
                             row("包名", detail.package)
-                            MDDivider()
-                            row("版本", "\(detail.versionName)（\(detail.versionCode)）")
+                            if !detail.versionName.isEmpty {
+                                MDDivider()
+                                row("版本名", detail.versionName)
+                            }
+                            if !detail.versionCode.isEmpty {
+                                MDDivider()
+                                row("versionCode", detail.versionCode)
+                            }
+                            if !detail.targetSdk.isEmpty {
+                                MDDivider()
+                                row("targetSdk", detail.targetSdk)
+                            }
+                            if !detail.minSdk.isEmpty {
+                                MDDivider()
+                                row("minSdk", detail.minSdk)
+                            }
                             MDDivider()
                             row("类型", detail.isSystem ? "系统应用" : "第三方应用")
                             MDDivider()
@@ -277,20 +301,14 @@ struct AdbAppDetailSheet: View {
                                     .font(MDType.body)
                                     .foregroundStyle(Color.md3OnSurfaceVariant)
                                 Spacer(minLength: 12)
-                                Text(isFrozen ? "已冻结" : "正常")
-                                    .font(MDType.label)
-                                    .foregroundStyle(isFrozen ? Color.md3OnTertiaryContainer
-                                                              : Color.md3OnSurfaceVariant)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(isFrozen ? Color.md3TertiaryContainer
-                                                                        : Color.md3ContainerHigh))
+                                statusBadge(detail)
                             }
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
-                            if !detail.size.isEmpty { MDDivider(); row("占用", detail.size) }
-                            if !detail.installed.isEmpty { MDDivider(); row("首次安装", detail.installed) }
-                            if !detail.updated.isEmpty { MDDivider(); row("最近更新", detail.updated) }
+                            if !detail.size.isEmpty { MDDivider(); row("安装包大小", detail.size) }
+                            if !detail.dataSize.isEmpty { MDDivider(); row("数据目录大小", detail.dataSize) }
+                            if !detail.installed.isEmpty { MDDivider(); row("安装时间", detail.installed) }
+                            if !detail.updated.isEmpty { MDDivider(); row("更新时间", detail.updated) }
                         }
 
                         MDSection("冻结 / 恢复", footer: "冻结会禁用应用但保留数据；恢复需要这台设备仍能连上 ADB。") {
@@ -310,7 +328,7 @@ struct AdbAppDetailSheet: View {
                                         guard wantsFrozen else {
                                             Task {
                                                 if let reason = await adb.setAppEnabled(package, enabled: true) {
-                                                    actionNotice = reason
+                                                    actionNotice = AppNotice(title: "操作未完成", message: reason)
                                                 } else {
                                                     adb.append("已恢复 \(package)")
                                                     // 以设备回读为准，别让开关停在命令回显上
@@ -320,7 +338,7 @@ struct AdbAppDetailSheet: View {
                                             return
                                         }
                                         if let reason = adb.freezeRefusalReason(for: package) {
-                                            actionNotice = reason
+                                            actionNotice = AppNotice(title: "不能冻结", message: reason)
                                         } else {
                                             confirmFreeze = true
                                         }
@@ -339,10 +357,72 @@ struct AdbAppDetailSheet: View {
                             }
                         }
 
+                        MDSection("暂停 / 清缓存", footer: "暂停后应用从桌面隐藏、不能启动，数据保留；恢复需要设备仍能连上 ADB。清缓存只删缓存文件。") {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("暂停应用")
+                                        .font(MDType.body)
+                                        .foregroundStyle(Color.md3OnSurface)
+                                    Text(suspendSubtitle(detail))
+                                        .font(MDType.labelSmall)
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                                Spacer(minLength: 8)
+                                MDTextAction("暂停", tint: Color.md3Error) {
+                                    confirmSuspend = true
+                                }
+                                .disabled(detail.suspended == true || actionRunning != nil)
+                                .opacity(detail.suspended == true || actionRunning != nil ? 0.38 : 1)
+                                MDTextAction("恢复", tint: Color.md3Primary) {
+                                    Task { await runSuspend(false) }
+                                }
+                                .disabled(detail.suspended == false || actionRunning != nil)
+                                .opacity(detail.suspended == false || actionRunning != nil ? 0.38 : 1)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 56)
+                            MDDivider()
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("清除缓存")
+                                        .font(MDType.body)
+                                        .foregroundStyle(Color.md3OnSurface)
+                                    Text("只删缓存文件，保留登录状态与数据")
+                                        .font(MDType.labelSmall)
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                                Spacer(minLength: 8)
+                                if actionRunning == "clearCache" {
+                                    MDIndeterminateBar().frame(width: 32)
+                                } else {
+                                    MDTextAction("清缓存", tint: Color.md3Error) {
+                                        confirmClearCache = true
+                                    }
+                                    .disabled(actionRunning != nil)
+                                    .opacity(actionRunning != nil ? 0.38 : 1)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 56)
+                        }
+
                         if !detail.codePath.isEmpty || !detail.dataDir.isEmpty {
                             MDSection("路径") {
-                                if !detail.codePath.isEmpty { row("安装包", detail.codePath); MDDivider() }
+                                if !detail.codePath.isEmpty { row("APK 路径", detail.codePath); MDDivider() }
                                 if !detail.dataDir.isEmpty { row("数据目录", detail.dataDir) }
+                            }
+                        }
+
+                        if !detail.runtimePermissions.isEmpty {
+                            let permissions = detail.runtimePermissions.sorted {
+                                if $0.granted != $1.granted { return $0.granted }
+                                return $0.name < $1.name
+                            }
+                            MDSection("运行时权限（\(permissions.count)）", footer: runtimePermissionFooter(detail)) {
+                                ForEach(Array(permissions.enumerated()), id: \.element.id) { index, permission in
+                                    if index > 0 { MDDivider() }
+                                    permissionRow(permission)
+                                }
                             }
                         }
 
@@ -392,7 +472,7 @@ struct AdbAppDetailSheet: View {
                     confirmFreeze = false
                     Task {
                         if let reason = await adb.setAppEnabled(package, enabled: false) {
-                            actionNotice = reason
+                            actionNotice = AppNotice(title: "不能冻结", message: reason)
                         } else {
                             adb.append("已冻结 \(package)")
                             await adb.loadDisabledPackages()
@@ -402,14 +482,173 @@ struct AdbAppDetailSheet: View {
             ]
         )
         .md3Dialog(
-            title: "不能冻结",
-            message: actionNotice ?? "",
+            title: "暂停应用",
+            message: "暂停 \(package) 后它会从桌面隐藏、不能启动，数据保留。\n恢复需要设备仍能连上 ADB。",
+            isPresented: $confirmSuspend,
+            actions: [
+                MDDialogAction(title: "取消") { confirmSuspend = false },
+                MDDialogAction(title: "暂停", destructive: true) {
+                    confirmSuspend = false
+                    Task { await runSuspend(true) }
+                }
+            ]
+        )
+        .md3Dialog(
+            title: "清除缓存",
+            message: "只清理 \(package) 的缓存文件，保留登录状态与应用数据。\n设备不支持 --cache-only 时会提示，不会自动清除全部数据。",
+            isPresented: $confirmClearCache,
+            actions: [
+                MDDialogAction(title: "取消") { confirmClearCache = false },
+                MDDialogAction(title: "清除缓存", destructive: true) {
+                    confirmClearCache = false
+                    Task { await runClearCache() }
+                }
+            ]
+        )
+        .md3Dialog(
+            title: pendingPermission?.grant == true ? "授予权限" : "撤销权限",
+            message: permissionConfirmMessage(),
+            isPresented: Binding(
+                get: { pendingPermission != nil },
+                set: { if !$0 { pendingPermission = nil } }
+            ),
+            actions: permissionDialogActions()
+        )
+        .md3Dialog(
+            title: actionNotice?.title ?? "提示",
+            message: actionNotice?.message ?? "",
             isPresented: Binding(
                 get: { actionNotice != nil },
                 set: { if !$0 { actionNotice = nil } }
             ),
             actions: [MDDialogAction(title: "好") { actionNotice = nil }]
         )
+    }
+
+    @ViewBuilder
+    private func statusBadge(_ detail: AppDetail) -> some View {
+        let labels = [
+            isFrozen ? "已冻结" : nil,
+            detail.suspended == true ? "已暂停" : nil
+        ].compactMap { $0 }
+        let abnormal = !labels.isEmpty
+        Text(labels.isEmpty ? "正常" : labels.joined(separator: " · "))
+            .font(MDType.label)
+            .foregroundStyle(abnormal ? Color.md3OnTertiaryContainer
+                                      : Color.md3OnSurfaceVariant)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(abnormal ? Color.md3TertiaryContainer
+                                                : Color.md3ContainerHigh))
+    }
+
+    private func suspendSubtitle(_ detail: AppDetail) -> String {
+        if let suspended = detail.suspended {
+            return suspended ? "当前已暂停，数据保留" : "当前正常运行"
+        }
+        return "设备未报告暂停状态"
+    }
+
+    private func runtimePermissionFooter(_ detail: AppDetail) -> String {
+        if detail.isSystem {
+            return "系统应用的权限可能由系统固定或被策略拒绝；每次修改都会回读设备状态确认。"
+        }
+        return "通过 pm grant/revoke 修改，操作后自动回读设备状态确认。"
+    }
+
+    @ViewBuilder
+    private func permissionRow(_ permission: RuntimePermission) -> some View {
+        let special = AdbModel.isSpecialPermission(permission.name)
+        let locked = special || permission.fixed
+        let running = actionRunning == permission.name
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(permission.displayName)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color.md3OnSurface)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text(permission.granted ? "已授予" : "未授予")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(permission.granted ? Color.md3OnPrimaryContainer
+                                                        : Color.md3OnSurfaceVariant)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(permission.granted ? Color.md3PrimaryContainer
+                                                                  : Color.md3ContainerHigh))
+                    .lineLimit(1)
+                if running {
+                    MDIndeterminateBar().frame(width: 28)
+                } else if !locked {
+                    MDTextAction(permission.granted ? "撤销" : "授予",
+                                 tint: permission.granted ? Color.md3Error : Color.md3Primary) {
+                        pendingPermission = PermissionChange(permission: permission,
+                                                             grant: !permission.granted)
+                    }
+                    .disabled(actionRunning != nil)
+                    .opacity(actionRunning != nil ? 0.38 : 1)
+                }
+            }
+            if locked {
+                Text(special ? "特殊权限，不支持 pm grant/revoke，请在系统设置中调整"
+                             : "权限被系统或设备策略固定，不能通过 ADB 修改")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3Error)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private func permissionConfirmMessage() -> String {
+        guard let change = pendingPermission else { return "" }
+        if change.grant {
+            return "将授予 \(package) 的 \(change.permission.name)。\n操作后会回读设备确认状态。"
+        }
+        return "将撤销 \(package) 的 \(change.permission.name)。\n依赖该权限的功能可能失效或崩溃；操作后会回读设备确认状态。"
+    }
+
+    private func permissionDialogActions() -> [MDDialogAction] {
+        guard let change = pendingPermission else {
+            return [MDDialogAction(title: "好") { pendingPermission = nil }]
+        }
+        return [
+            MDDialogAction(title: "取消") { pendingPermission = nil },
+            MDDialogAction(title: change.grant ? "授予" : "撤销", destructive: !change.grant) {
+                let target = change
+                pendingPermission = nil
+                Task { await runPermissionChange(target) }
+            }
+        ]
+    }
+
+    private func runPermissionChange(_ change: PermissionChange) async {
+        guard actionRunning == nil else { return }
+        actionRunning = change.permission.name
+        defer { actionRunning = nil }
+        if let reason = await adb.setRuntimePermission(change.permission.name,
+                                                        granted: change.grant,
+                                                        package: package) {
+            actionNotice = AppNotice(title: "权限修改失败", message: reason)
+        }
+    }
+
+    private func runSuspend(_ suspended: Bool) async {
+        guard actionRunning == nil else { return }
+        actionRunning = suspended ? "suspend" : "unsuspend"
+        defer { actionRunning = nil }
+        if let reason = await adb.setAppSuspended(package, suspended: suspended) {
+            actionNotice = AppNotice(title: "操作未完成", message: reason)
+        }
+    }
+
+    private func runClearCache() async {
+        guard actionRunning == nil else { return }
+        actionRunning = "clearCache"
+        defer { actionRunning = nil }
+        if let reason = await adb.clearAppCache(package) {
+            actionNotice = AppNotice(title: "清缓存失败", message: reason)
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -582,7 +821,7 @@ struct AdbInstallOptionsSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    MDSection(footer: "选完开关后点「装 APK」选文件。装完没自动打开，说明包名没解析出来。") {
+                    MDSection(footer: "选完开关后点「装 APK」选文件；split 应用可一次多选 base + split APK。装完没自动打开，说明包名没解析出来。") {
                         switchRow("覆盖安装（保留数据）", subtitle: "始终开启", isOn: .constant(true), disabled: true)
                         MDDivider()
                         switchRow("允许降级安装", subtitle: "-d", isOn: $adb.installDowngrade)

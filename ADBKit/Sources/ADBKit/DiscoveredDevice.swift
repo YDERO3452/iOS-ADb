@@ -1,6 +1,6 @@
 import Foundation
 
-/// Сетевой адрес устройства, найденный через Bonjour.
+/// 通过 Bonjour 发现的设备网络地址。
 public struct DiscoveredDevice: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -17,7 +17,7 @@ public struct DiscoveredDevice: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Событие поиска беспроводных служб ADB.
+/// ADB 无线服务发现事件。
 public enum DeviceDiscoveryEvent: Equatable, Sendable {
     case ready
     case devices([DiscoveredDevice])
