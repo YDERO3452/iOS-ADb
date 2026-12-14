@@ -10,7 +10,8 @@ struct AboutView: View {
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
-        return "\(short) (\(build))"
+        let commit = Bundle.main.infoDictionary?["GitCommit"] as? String
+        return commit.map { "\(short) (\(build) · \($0))" } ?? "\(short) (\(build))"
     }
 
     var body: some View {
