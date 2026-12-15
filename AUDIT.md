@@ -9,7 +9,7 @@
 
 | # | Item | Status | Evidence / 未修原因与风险 |
 |---|------|--------|----------|
-| 1 | TLS cert pinning (TOFU) | ~~NOT DONE~~ DONE (5.3.0，2026-12-15 修正配对证书误 pin) | 配对不 pin 配对端口临时证书，配对成功后清该 host 旧 pin；`ADBServerIdentityStore` 按归一化 host 存调试证书指纹；`ADBTransportSTLS` 比对不一致抛 `serverCertificateMismatch` 并停自动重连，提供一键清除旧配对重配入口；首次连接调试端口握手成功后才落盘并提示；清除配对数据一并清 pin。局限：仅覆盖 Swift 通道，scrcpy-mobile C 通道未管；按 host 绑定，IP 变更按首次连接 TOFU。 |
+| 1 | TLS cert pinning (TOFU) | REMOVED (2026-12-15 决定移除) | 证书指纹 pinning/TOFU 一直误报挡连接，已整体移除：删除 `ADBCertificatePinning.swift` 与相关 Keychain 存储、`serverCertificateMismatch`、首次连接提示、身份变化弹窗和停止自动重连逻辑；保留无线调试协议要求的 TLS 加密，连接时直接接受设备证书；配对流程不变。 |
 | 2 | upgradeToTLS 50ms sleep | ~~NOT DONE~~ DONE (5.3.0) | `ADBTransportSTLS` 用 `ADBTLSHandshakeWaiter` 等 serverTrust challenge 完成/取消/15s 超时，已删除 50ms sleep。 |
 | 3 | Private key on disk | PARTIAL → 已强化 (5.3.0) | 身份本体在 Keychain（新键 `WhenUnlockedThisDeviceOnly`）；镜像临时 adbkey 回读确认不进备份、目录 0700、文件 0600 + completeFileProtection，失败拒绝启动。仍落盘的原因：adb-mobile 预编译固定读 `Documents/.android/adbkey`，需改 ScrcpyBridge/adb-mobile 才能内存传密钥；镜像运行期间残留风险已写入 FOLLOW-UP。 |
 | 4 | Split AdbModel god object | ~~NOT DONE~~ DONE (5.3.0) | 拆出 `ConnectionStore` / `FileStore` / `AppStore` / `LogcatStore` / `TransferStore` + `DeviceModel` 扩展；`AdbModel` 保留转发与共享 UI；`AdbView.swift` 拆出 `AdbModel.swift` / `AdbSections.swift`，约 1620 行。 |
@@ -23,7 +23,7 @@
 | 12 | 录屏健壮性 | PARTIAL | 临时文件名改 UUID 前缀、清理失败显性化；仍无进度流/完整超时收尾。 |
 | 13 | @Observable 迁移 | NOT DONE | Store 拆分已就位但现在经 `objectWillChange` 全量转发；后续可改按属性追踪。 |
 | 14 | Vendor LFS | NOT DONE | Vendor 仍在 git，仓库体积大。 |
-| 15 | App 层单测 | NOT DONE | 仅补 ADBKit `CryptoTests` / `PinningTests` / `GenerationCounterTests`；App 层无测试。 |
+| 15 | App 层单测 | NOT DONE | 仅补 ADBKit `CryptoTests` / `GenerationCounterTests`；App 层无测试。 |
 | 16 | 死代码扫描非阻断 | NOT DONE | `scripts/dead-code.py` 仍 `exit(1)` 当疑似数 >3；未改 CI 门槛。 |
 | 17 | xtool.yml placeholder bundleID | DONE | `com.ydero3452.adbtoolkit`。 |
 

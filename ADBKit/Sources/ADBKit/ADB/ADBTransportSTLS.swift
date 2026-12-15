@@ -146,7 +146,7 @@ private final class ADBTLSHandshakeWaiter: @unchecked Sendable {
     }
 }
 
-/// @unchecked Sendable：会话/连接与证书校验状态由 stateLock 保护，
+/// @unchecked Sendable：会话/连接与 TLS 握手状态由 stateLock 保护，
 /// 写操作由 writeSerializer 串行化，读缓冲只在 stateLock 内访问。
 final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport {
     static let log = Logger(subsystem: "com.iadb.adbcore", category: "stls")
@@ -160,12 +160,7 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
     private var receiveBuffer = Data()
     private var connectionAlive = false
 
-    // 连接身份校验状态，统一由 stateLock 保护
-    private var serverHostKey: String?
-    private var expectedServerFingerprint: String?
-    private var observedServerFingerprint: String?
-    private var pendingFirstUseFingerprint: String?
-    private var consumedFirstUseFingerprint: String?
+    // TLS 握手状态，统一由 stateLock 保护
     private var tlsFailure: Error?
     private var tlsWaiter: ADBTLSHandshakeWaiter?
 
@@ -188,9 +183,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         disconnect()
         try Task.checkCancellation()
 
-        // Keychain 读失败不能当成"没有 pin"继续走 TOFU，那样会绕过校验
-        let expectedFingerprint = try ADBServerIdentityStore.fingerprint(for: host)
-
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         // ADB 是长连接会话，不是一次 HTTP 请求：timeoutIntervalForResource 是"整个请求
@@ -208,11 +200,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
             self.session = session
             self.task = task
             self.connectionAlive = true
-            self.serverHostKey = host
-            self.expectedServerFingerprint = expectedFingerprint
-            self.observedServerFingerprint = nil
-            self.pendingFirstUseFingerprint = nil
-            self.consumedFirstUseFingerprint = nil
             self.tlsFailure = nil
             self.tlsWaiter = nil
         }
@@ -249,35 +236,6 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
             return tlsFailure
         }
         if let failure { throw failure }
-
-        stateLock.withLock {
-            if expectedServerFingerprint == nil,
-               let fingerprint = observedServerFingerprint {
-                pendingFirstUseFingerprint = fingerprint
-            }
-        }
-    }
-
-    func commitServerCertificatePin() throws {
-        let commit = stateLock.withLock {
-            () -> (host: String, fingerprint: String)? in
-            guard expectedServerFingerprint == nil,
-                  let host = serverHostKey,
-                  let fingerprint = pendingFirstUseFingerprint else { return nil }
-            return (host, fingerprint)
-        }
-        guard let commit else { return }
-        try ADBServerIdentityStore.save(fingerprint: commit.fingerprint, for: commit.host)
-        stateLock.withLock {
-            expectedServerFingerprint = commit.fingerprint
-            consumedFirstUseFingerprint = commit.fingerprint
-            pendingFirstUseFingerprint = nil
-        }
-        Self.log.info("STLS: recorded first-use server certificate pin")
-    }
-
-    func consumedFirstUseCertificateFingerprint() -> String? {
-        stateLock.withLock { consumedFirstUseFingerprint }
     }
 
     func disconnect() {
@@ -500,7 +458,8 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         }
     }
 
-    /// ADB 设备用自签名证书，靠配对时记录的指纹校验服务端身份（TOFU）。
+    /// ADB 设备用自签名证书。协议要求 TLS 加密通道，但这里直接接受设备证书，
+    /// 不做证书链或指纹校验。
     fileprivate func handleChallenge(
         _ challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
@@ -510,29 +469,14 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
 
         switch method {
         case NSURLAuthenticationMethodServerTrust:
-            guard let trust = challenge.protectionSpace.serverTrust,
-                  let fingerprint = ADBCertificatePin.sha256Fingerprint(of: trust) else {
-                let failure = ADBError.cryptoError("无法读取设备证书指纹")
+            guard let trust = challenge.protectionSpace.serverTrust else {
+                let failure = ADBError.cryptoError("无法读取设备证书")
                 failTLS(failure)
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
-            }
-            let (expected, waiter) = stateLock.withLock { () -> (String?, ADBTLSHandshakeWaiter?) in
-                (expectedServerFingerprint, tlsWaiter)
-            }
-            if let expected, expected != fingerprint {
-                let failure = ADBError.serverCertificateMismatch
-                Self.log.error("STLS: server certificate fingerprint mismatch")
-                failTLS(failure)
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
-            }
-            stateLock.withLock {
-                if observedServerFingerprint == nil {
-                    observedServerFingerprint = fingerprint
-                }
             }
             completionHandler(.useCredential, URLCredential(trust: trust))
+            let waiter = stateLock.withLock { tlsWaiter }
             waiter?.finish(.success(()))
         case NSURLAuthenticationMethodClientCertificate:
             var certificate: SecCertificate?

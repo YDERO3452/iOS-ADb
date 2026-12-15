@@ -13,8 +13,6 @@ final class ConnectionStore: ObservableObject {
     @Published var connectedPort: UInt16 = 5555
     @Published var info: [String: String] = [:]
     @Published var lastError: String?
-    /// 设备 TLS 证书与已记录指纹不一致的设备地址；非空时界面给出「清除旧配对并重新配对」入口。
-    @Published var identityMismatchHost: String?
     /// 自动发现不可用时的灰字提示，不跟连接错误抢红字
     @Published var discoveryNotice: String?
     @Published var history: [PairRecord] = []
@@ -217,7 +215,6 @@ final class ConnectionStore: ObservableObject {
             }
         }
         lastError = nil
-        identityMismatchHost = nil
         // 换设备前先把旧的日志流停掉，否则重连后续还会往同一个列表里灌旧数据
         model.logcatStore.stopLogcat()
         append("正在连接 \(host):\(port) …")
@@ -229,15 +226,6 @@ final class ConnectionStore: ObservableObject {
             guard connectGeneration.isCurrent(generation) else {
                 await candidate.disconnect()
                 return
-            }
-            if let fingerprint = candidate.firstUseServerCertificateFingerprint {
-                let short = String(fingerprint.prefix(16))
-                append("首次连接：已记录设备证书指纹 \(short)…")
-                notice = AppNotice(
-                    title: "首次连接",
-                    message: "这台设备还没有配对记录，已按 TOFU 记录证书指纹 \(short)…。"
-                        + "如果你不认识它，请立即断开，并在「关于 › 清除配对数据」后重新配对。"
-                )
             }
             let previous = client
             client = candidate
@@ -272,27 +260,6 @@ final class ConnectionStore: ObservableObject {
         } catch {
             // 断开导致的取消不值得再报一次“连接失败”
             guard connectGeneration.isCurrent(generation) else { return }
-            if let adbError = error as? ADBError, case .serverCertificateMismatch = adbError {
-                // 真身份变化：停掉自动重连，避免发现/心跳/退避循环反复撞同一张不匹配证书
-                identityMismatchHost = host
-                autoConnectSuppressed = true
-                reconnectTask?.cancel()
-                reconnectTask = nil
-                let reason = "设备身份变化，请重新配对"
-                lastError = reason
-                append(reason)
-                notice = AppNotice(
-                    title: "设备身份变化",
-                    message: "这台设备（\(host)）的 TLS 证书与上次记录的指纹不一致。"
-                        + "可能是设备重置或换了一台设备；如果不是你本人操作，请先断开并检查局域网。"
-                        + "已停止自动重连。",
-                    primaryActionTitle: "清除旧配对并重新配对",
-                    primaryAction: { [weak self] in
-                        self?.beginRepairAfterIdentityChange(host: host)
-                    }
-                )
-                return
-            }
             var reason = "连接失败：\(error.localizedDescription)"
             if discovered.contains(where: { $0.host == host }) {
                 reason += "\n这条来自无线调试广播，广播名谁都能注册，也可能不是 ADB 设备。"
@@ -395,17 +362,6 @@ final class ConnectionStore: ObservableObject {
         append("正在与 \(host):\(port) 配对 …")
         do {
             let peer = try await ADBPairing.pair(host: host, port: port, code: code)
-            // 配对端口是临时证书，不能当设备身份；清掉旧指纹，让首次连接调试端口时重新 TOFU。
-            do {
-                try Self.clearPairedDevicePin(host: host)
-            } catch {
-                let msg = "设备已配对，但清除旧设备证书指纹失败：\(error.localizedDescription)"
-                append(msg)
-                pairingNotice = msg
-                busy = false
-                return
-            }
-            identityMismatchHost = nil
             autoConnectSuppressed = false
             autoConnectTried = false
             autoConnectLastAttempt = nil
@@ -629,42 +585,6 @@ final class ConnectionStore: ObservableObject {
         }
     }
 
-    /// 配对成功后清除该 host 的旧 TLS 证书指纹。
-    /// 配对端口证书是临时证书，设备身份由首次连接调试端口时 TOFU 记录。
-    nonisolated static func clearPairedDevicePin(host: String) throws {
-        try ADBServerIdentityStore.delete(for: host)
-    }
-
-    /// 清除某台设备因身份变化留下的旧指纹，并恢复自动重连资格。
-    @discardableResult
-    func clearStaleServerPin(host rawHost: String) -> Bool {
-        let host = Self.normalizedHost(rawHost)
-        do {
-            try Self.clearPairedDevicePin(host: host)
-        } catch {
-            let msg = "清除旧设备证书指纹失败：\(error.localizedDescription)"
-            append(msg)
-            notice = AppNotice(title: "清除失败", message: msg)
-            return false
-        }
-        if let mismatch = identityMismatchHost,
-           Self.normalizedHost(mismatch) == host {
-            identityMismatchHost = nil
-        }
-        autoConnectTried = false
-        autoConnectLastAttempt = nil
-        append("已清除 \(host) 的旧设备证书指纹")
-        return true
-    }
-
-    /// 身份变化弹窗里的一键入口：清掉旧指纹，打开配对面板让用户重新配对。
-    func beginRepairAfterIdentityChange(host rawHost: String) {
-        let host = Self.normalizedHost(rawHost)
-        guard clearStaleServerPin(host: host) else { return }
-        append("请在手机上重新配对 \(host)")
-        model.showPairing = true
-    }
-
     /// 清除本机 ADB 身份、镜像通道密钥和配对历史。
     /// 安卓端保存的"已配对设备"只能到设备上取消，App 无法远程撤销。
     func clearPairingData() throws {
@@ -680,14 +600,8 @@ final class ConnectionStore: ObservableObject {
         } catch {
             failures.append("ADB 身份(\(error.localizedDescription))")
         }
-        do {
-            try ADBServerIdentityStore.deleteAll()
-        } catch {
-            failures.append("设备证书指纹(\(error.localizedDescription))")
-        }
 
         history.removeAll()
-        identityMismatchHost = nil
         autoConnectTried = false
         autoConnectLastAttempt = nil
         autoConnectSuppressed = false
@@ -715,7 +629,7 @@ final class ConnectionStore: ObservableObject {
             append("清除完成，但有 \(failures.count) 项没删干净：\(detail)")
             throw ADBError.cryptoError("部分配对数据未清除：\(detail)")
         }
-        append("已清除本机配对密钥、设备证书指纹和历史")
+        append("已清除本机配对密钥和历史")
     }
 
     /// 设备发现是异步的，连上次那台要等广播/扫描有结果。

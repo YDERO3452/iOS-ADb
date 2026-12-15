@@ -15,34 +15,21 @@
 本轮分三批偿还结构债与安全债，均已通过本地
 `CFFIXED_USER_HOME=$PWD/.buildhome TMPDIR=$PWD/.buildtmp PATH=$HOME/workspace/tools/bin:$PATH ~/workspace/tools/xtool-net dev build --ipa -c release`
 构建（零错误零警告）。本机是 Linux，`ADBKit` 依赖 Apple `Security`/`CryptoKit`，`cd ADBKit && swift test`
-仍无法在本机运行；新增的 `PinningTests`、`GenerationCounterTests` 需在 macOS 或 CI 上跑。
+仍无法在本机运行；新增的 `GenerationCounterTests` 需在 macOS 或 CI 上跑（`PinningTests` 已于 2026-12-15 随 pinning 移除）。
 
 ### 本轮已完成
 
-1. **TLS 服务端证书 pinning（TOFU）**
-   - **2026-12-15 修正**：配对端口（`_adb-tls-pairing._tcp` 的 adbd 配对服务）用的是临时
-     自签名证书，与调试端口（`_adb-tls-connect._tcp`）的证书不是同一张。5.3.0 曾从
-     `ADBPairing.connectTLS` 提取配对端口 leaf 指纹并随 `PeerInfo` 写入 Keychain，导致正常
-     配对后连接调试端口必然误报「设备身份变化」。现已移除 `PeerInfo` 的证书指纹字段。
-   - 现行为：配对只负责 SPAKE2/TLS 密钥导出，不提取也不 pin 配对端口证书；手动配对与二维码
-     配对成功后删除该 host 的旧指纹（`ADBServerIdentityStore.delete(for:)`）；首次连接调试
-     端口在整条握手成功后按 TOFU 记录调试证书指纹并弹首次连接确认，避免把失败连接中的中间人
-     写进信任表。
-   - `ADBTransportSTLS` 握手时比对；不一致取消认证并抛出
-     `ADBError.serverCertificateMismatch`（提示「设备身份变化，请重新配对」），同时停止自动
-     重连；弹窗提供「清除旧配对并重新配对」一键入口（清除该 host 旧指纹并打开配对面板），
-     二维码配对页也有同样入口。二维码页状态/按钮由同一 `Phase` 驱动，失败时不再显示「已配对」。
-   - Keychain service `com.iadb.adb.server-identity`，account 为归一化 host，
-     `WhenUnlockedThisDeviceOnly`。键不含端口/服务名：无线调试端口和 mDNS 实例名每次会变，
-     IP 不变时调试证书稳定；IP 变化/换网后按首次连接 TOFU 重新记录，不按序列号跨 IP 绑定。
-   - 「关于 › 清除配对数据」同时删除全部 pin；新增空值/错误校验，删除失败汇总上报。
-   - **局限**：只覆盖 Swift `ADBTransportSTLS` 通道；scrcpy-mobile 的 adb-mobile C 通道自己做
-     TLS，本次管不到，镜像通道仍没有服务端 pinning。
-   - **真机验证（2026-12-15 修正后尚未做）**：① 配对新设备后应直接连上且只记录调试端口指纹；
-     ② 用同网段另一台机器伪造同名 `_adb-tls-connect._tcp` 或换掉设备证书，连接应失败并提示
-     「设备身份变化，请重新配对」，自动重连停止，点一键入口清旧指纹并可重配；③ 关于页清除
-     配对数据后，旧 pin/私钥/历史都被清掉，需重新配对；④ 首次连接（清空 pin 后）应弹首次
-     连接确认；⑤ 二维码页配对/连接/失败/已连接四种状态文案与按钮一致。
+1. **TLS 服务端证书 pinning（TOFU）——已移除**
+   - **2026-12-15 决策**：证书指纹 pinning/TOFU 一直误报挡连接，整体去掉我们自己加的
+     证书指纹 pinning、首次连接确认、身份变化弹窗和停止自动重连逻辑。
+   - 现行为：安卓无线调试协议要求的 TLS 加密通道保留；连接时直接接受设备证书完成握手，
+     不比对证书链或指纹；配对流程不变（SPAKE2/TLS 密钥导出）。
+   - 清理内容：删除 `ADBCertificatePinning.swift`（`ADBCertificatePin` / `ADBServerIdentityStore`）
+     与 `PinningTests.swift`；移除 `ADBError.serverCertificateMismatch`、传输层指纹状态与提交/读取
+     接口、`ADBClient.firstUseServerCertificateFingerprint`、`ConnectionStore.identityMismatchHost`
+     及清除旧 pin 入口；「关于 › 清除配对数据」不再包含证书指纹。
+   - **真机验证（2026-12-15 移除后尚未做）**：① 配对后直连不再被身份校验拦下；
+     ② 正常连接/自动重连/二维码配对流程可用；③ 关于页清除配对数据正常。
 
 2. **`upgradeToTLS()` 固定 50ms sleep**
    - 改为 `ADBTLSHandshakeWaiter`：由 URLSession serverTrust challenge 回调在证书校验完成后
@@ -131,8 +118,8 @@
 - **`@Observable` 迁移（P2-13）**：拆分 Store 已就位，但 SwiftUI 观察仍是 `ObservableObject`
   + 全量转发，尚未按属性追踪，性能优化留待后续。
 - **Vendor LFS（P3-14）**：仓库体积仍大，未迁 LFS。
-- **App 层单测（P3-15）**：仍无 App 层测试；仅补了 ADBKit 的 `PinningTests`/
-  `GenerationCounterTests`。
+- **App 层单测（P3-15）**：仍无 App 层测试；仅补了 ADBKit 的 `GenerationCounterTests`
+  （`PinningTests` 已随 pinning 移除）。
 - **死代码脚本非阻断（P3-16）**：`scripts/dead-code.py` 仍 `exit(1)` 当疑似数 >3；
   如需非阻断需单独改 CI/脚本。
 
@@ -152,7 +139,7 @@
 | `SSDP.swift` | `IP_MULTICAST_IF` 改传 `in_addr`，Wi-Fi 出接口绑定真正生效 |
 | `ADBKit` | 删除无用的 `skipChecksum` 状态与 `isValid(skipChecksum:)`；两个 mDNS 解析器共用 `NWEndpointHost`；DER 长度解析防溢出；GCM 失败不推进序号；Ed25519 拒绝非规范 y、`doubled()` 先归约；新增 `CryptoTests`（基点/群阶/GCM/配对码，本轮未跑 `swift test`） |
 
-**仍待处理**：TLS pinning 与 `upgradeToTLS` 已在 5.3.0 完成；其余
+**仍待处理**：TLS pinning 已于 2026-12-15 移除（不再做），`upgradeToTLS` 已在 5.3.0 完成；其余
 `MediaPrep` 并发去重、预览图片“存到相册”保存的是下采样副本而不是原图、
 `enqueueFile`/`writeTempFile` 仍在主线程同步拷贝大文件、`deleteStoredIdentity` 的“删完再查”
 非原子、同一台设备上的 Stop 与在途 `SetAVTransportURI` 没有按设备串行仍未修（见 5.3.0 节）。
@@ -178,16 +165,10 @@
 
 ### P0 · 安全（需编译验证，建议优先）
 
-#### ~~1. TLS 服务端证书 pinning（TOFU）~~（5.3.0 已完成，见上）
+#### ~~1. TLS 服务端证书 pinning（TOFU）~~（已移除，见上）
 
-- **现状**：`ADBTransportSTLS.swift:405-411` 对 serverTrust 无条件 `URLCredential(trust:)`；`ADBClient.swift:71` 注释自认不校验设备身份；`ADBPairing.swift:232-239` verify block 直接 `completionHandler(true)`。
-- **风险**：配对后的普通连接没有服务端身份校验，同网段设备注册同名 mDNS 即可冒充已配对设备（README 自己也写了"广播名谁都能注册"）。
-- **建议做法**：
-  1. 配对成功时（`ADBPairing.pairValidated` 之后）从对端证书提取 SHA-256 指纹，以 `host` 或设备 id 为 key 存入 Keychain；
-  2. `ADBTransportSTLS.handleChallenge` 的 serverTrust 分支提取 leaf 证书指纹，与存储值比对，不一致则 `cancelAuthenticationChallenge` 并抛出明确错误（"设备身份变化，请重新配对"）；
-  3. 首次连接（无存储指纹）时按 TOFU 记录并提示用户确认。
-- **注意**：提取指纹用 `SecTrustCopyCertificateChain` → `SecCertificateCopyData` → SHA256；NWConnection 侧配对走的是 `sec_protocol_metadata`，verify block 的第二个参数就是 `sec_trust_t`（当前代码用 `_` 忽略了），可从那里取。
-- **局限**：只能管 Swift 的 ADB 通道，scrcpy-mobile 的 adb-mobile C 通道自己做的 TLS 管不到，文档里要如实说明。
+- 该方案曾于 5.3.0 实现，但因证书指纹误报挡连接，2026-12-15 决定整体移除；TLS 加密通道保留，
+  连接时直接接受设备证书，不再做服务端身份 pinning/TOFU。原建议保留作历史记录。
 
 #### ~~2. `upgradeToTLS()` 用固定 50ms sleep 赌握手~~（5.3.0 已完成，见上）
 
@@ -404,7 +385,7 @@ python3 pack.py
 ## 五、建议的改造顺序
 
 1. 跑验证步骤，确认本次 6 项改动无回归
-2. 做 P0 的 TLS pinning 和 `upgradeToTLS`（需真机反复测连接）
+2. 做 P0 的 `upgradeToTLS`（TLS pinning 已移除，不再做；需真机反复测连接）
 3. 做 P2-11 APK 流式（方案已给，收益明确）
 4. 拆 `AdbModel`（P1-4），再做 sheet 枚举化、Task 收敛、`@Observable`
 5. shell exit code 判定、录屏健壮性

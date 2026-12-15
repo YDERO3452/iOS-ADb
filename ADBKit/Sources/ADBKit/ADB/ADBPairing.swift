@@ -77,10 +77,6 @@ public final class ADBPairing {
     }
 
     /// 配对成功后得到的设备标识。
-    ///
-    /// 注意：这里不再携带配对端口的 TLS 证书指纹。安卓配对服务使用的是临时证书，
-    /// 与之后无线调试端口（adbd）的证书不是同一张；调用方不能把配对端口证书
-    /// 当作设备身份，设备身份在首次连接调试端口时按 TOFU 记录。
     public struct PeerInfo: Sendable {
         public let name: String
         public let guid: String
@@ -236,8 +232,7 @@ public final class ADBPairing {
 
         let capturedMetadata = LockedValue<sec_protocol_metadata_t?>(nil)
 
-        // 配对端口是临时自签名证书，只用于导出 EKM 参与 SPAKE2；
-        // 不提取也不 pin 这张证书，设备身份以调试端口首次连接的 TOFU 为准。
+        // 配对端口是临时自签名证书，只用于导出 EKM 参与 SPAKE2，不校验证书。
         sec_protocol_options_set_verify_block(
             tlsOptions.securityProtocolOptions,
             { metadata, _, completionHandler in

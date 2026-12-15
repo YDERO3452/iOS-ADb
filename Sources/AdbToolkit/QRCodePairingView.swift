@@ -82,18 +82,6 @@ struct QRCodePairingView: View {
                     }
                 }
 
-                if phase == .failed, let mismatchHost = adb.identityMismatchHost {
-                    MDButton(title: "清除旧配对并重新配对",
-                             symbol: "arrow.clockwise",
-                             style: .destructive) {
-                        if adb.clearStaleServerPin(host: mismatchHost) {
-                            regenerate()
-                        } else {
-                            status = "清除旧设备证书指纹失败，请到「关于 › 清除配对数据」重试"
-                        }
-                    }
-                }
-
                 MDButton(title: buttonTitle,
                          symbol: "qrcode",
                          style: .filled) {
@@ -206,27 +194,10 @@ struct QRCodePairingView: View {
             let peer = try await ADBPairing.pair(host: endpoint.host,
                                                  port: endpoint.port,
                                                  qrPassword: password)
-            // 配对端口的证书是临时的，不能当设备身份；清掉旧指纹，首次连调试端口走 TOFU。
-            do {
-                try AdbModel.clearPairedDevicePin(host: endpoint.host)
-            } catch {
-                await update(token, phase: .failed,
-                             status: "设备已配对，但清除旧设备证书指纹失败：\(error.localizedDescription)")
-                return
-            }
             await update(token, phase: .connecting,
                          status: "已配对：\(peer.name)，正在查找调试服务…")
 
             let connect = try await browser.discoverConnectService(timeout: 20)
-            // 配对 host 与调试 host 偶尔写法不同（带不带接口后缀）；连接前再清一次，
-            // 防止另一条旧指纹把首次连接误判成身份变化。
-            do {
-                try AdbModel.clearPairedDevicePin(host: connect.host)
-            } catch {
-                await update(token, phase: .failed,
-                             status: "已配对，但清除旧设备证书指纹失败：\(error.localizedDescription)")
-                return
-            }
             await update(token, phase: .connecting,
                          status: "正在连接 \(connect.host):\(connect.port)")
             await adb.connect(host: connect.host, port: connect.port)

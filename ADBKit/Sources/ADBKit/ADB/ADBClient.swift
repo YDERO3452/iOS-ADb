@@ -60,9 +60,6 @@ public final class ADBClient: @unchecked Sendable {
 
     public var isConnected: Bool { transport.isConnected }
 
-    /// 本次连接首次记录 TOFU 证书指纹时非空；界面据此提示用户确认设备身份。
-    public private(set) var firstUseServerCertificateFingerprint: String?
-
     /// 用已保存的 ADB 密钥和 TLS 传输创建客户端。
     public convenience init() throws {
         let crypto = try ADBCrypto()
@@ -86,11 +83,10 @@ public final class ADBClient: @unchecked Sendable {
     }
 
     /// 连接设备并完成协议握手。
-    /// 服务端 TLS 证书指纹由 ADBServerIdentityStore 校验（TOFU）。
+    /// TLS 通道只负责加密，直接接受设备证书，不校验证书指纹。
     public func connect(host: String, port: UInt16 = 5555) async throws {
         await router.reset()
         metadataLock.withLock { metadata = ConnectionMetadata() }
-        firstUseServerCertificateFingerprint = nil
         let keyOrigin = identity.keyOrigin
         let fingerprint = identity.publicKeyFingerprint()
         ADBCrypto.log.info("CONNECT start host=\(host, privacy: .private(mask: .hash)): highly private endpoint")
@@ -115,9 +111,6 @@ public final class ADBClient: @unchecked Sendable {
                     "Expected STLS/CNXN/AUTH, got \(String(format: "0x%08X", response.command))"
                 )
             }
-            // 整条握手成功后再落盘首次指纹，避免把失败连接里的中间人写进信任表
-            try transport.commitServerCertificatePin()
-            firstUseServerCertificateFingerprint = transport.consumedFirstUseCertificateFingerprint()
         } catch {
             transport.disconnect()
             metadataLock.withLock { metadata = ConnectionMetadata() }

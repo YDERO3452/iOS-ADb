@@ -10,15 +10,6 @@ protocol ADBClientTransport: ADBMessageTransport {
     func connect(host: String, port: UInt16, timeout: TimeInterval) async throws
     func upgradeToTLS() async throws
     func disconnect()
-    /// 整条连接握手成功后提交 TOFU 指纹；没有首次信任记录时为空操作。
-    func commitServerCertificatePin() throws
-    /// 本次连接是否首次记录了设备证书指纹，用于界面提示用户确认。
-    func consumedFirstUseCertificateFingerprint() -> String?
-}
-
-extension ADBClientTransport {
-    func commitServerCertificatePin() throws {}
-    func consumedFirstUseCertificateFingerprint() -> String? { nil }
 }
 
 actor ADBStreamInbox {

@@ -120,7 +120,6 @@ final class AdbModel: ObservableObject {
     var connectedPort: UInt16 { get { connectionStore.connectedPort } set { connectionStore.connectedPort = newValue } }
     var info: [String: String] { get { connectionStore.info } set { connectionStore.info = newValue } }
     var lastError: String? { get { connectionStore.lastError } set { connectionStore.lastError = newValue } }
-    var identityMismatchHost: String? { get { connectionStore.identityMismatchHost } set { connectionStore.identityMismatchHost = newValue } }
     var discoveryNotice: String? { get { connectionStore.discoveryNotice } set { connectionStore.discoveryNotice = newValue } }
     var pairingNotice: String? { get { connectionStore.pairingNotice } set { connectionStore.pairingNotice = newValue } }
     var history: [PairRecord] { get { connectionStore.history } set { connectionStore.history = newValue } }
@@ -276,15 +275,6 @@ final class AdbModel: ObservableObject {
     func loadPreviewImage(_ entry: FileEntry) async -> UIImage? { await transferStore.loadPreviewImage(entry) }
 
     // MARK: - 静态工具/兼容入口
-
-    nonisolated static func clearPairedDevicePin(host: String) throws {
-        try ConnectionStore.clearPairedDevicePin(host: host)
-    }
-
-    @discardableResult
-    func clearStaleServerPin(host: String) -> Bool {
-        connectionStore.clearStaleServerPin(host: host)
-    }
 
     nonisolated static func sanitizedIdentity(_ value: String?) -> String? {
         ConnectionStore.sanitizedIdentity(value)

@@ -11,7 +11,6 @@ public enum ADBError: LocalizedError {
     case protocolError(String)
     case authenticationFailed
     case cryptoError(String)
-    case serverCertificateMismatch
     case commandFailed(String)
     case fileTransferFailed(String)
     case invalidResponse(String)
@@ -36,8 +35,6 @@ public enum ADBError: LocalizedError {
             return String(localized: "Authentication failed — check device authorization")
         case .cryptoError(let msg):
             return String(localized: "Crypto error: \(msg)")
-        case .serverCertificateMismatch:
-            return "设备身份变化，请重新配对"
         case .commandFailed(let msg):
             return String(localized: "Command failed: \(msg)")
         case .fileTransferFailed(let msg):

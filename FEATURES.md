@@ -33,7 +33,7 @@
 | 投屏 | DLNA 发现（SSDP 单播/组播/广播、Bonjour 种子、TCP 探活、诊断报告）、本地照片/视频/音乐、网址直投、WebDAV 浏览下载、外挂字幕、队列/循环/睡眠定时、音量、多目标同投、停止其他设备、封面、容器换封装（`CastModel.swift`、`Discovery.swift`、`MediaPrep.swift`、`MediaServer.swift`、`SOAP.swift`） |
 | 首页与 UI | ADB 与投屏设备按 IP 合并、历史设备、MD3Kit 组件与色板（`ContentView.swift`、`HomeModels.swift`、`MD3Kit.swift`、`Theme.swift`） |
 
-> README 的「DLNA 只走单播 M-SEARCH」已经过期：`Discovery.swift` 现在同时跑 unicast / multicast / broadcast，仍以真机结果为准。安全项（TLS 证书 pinning、`upgradeToTLS` 固定 50ms、私钥落盘位置）已在 FOLLOW-UP/AUDIT 跟踪，本文不重复。
+> README 的「DLNA 只走单播 M-SEARCH」已经过期：`Discovery.swift` 现在同时跑 unicast / multicast / broadcast，仍以真机结果为准。安全项（TLS 证书 pinning 已移除、`upgradeToTLS` 固定 50ms、私钥落盘位置）已在 FOLLOW-UP/AUDIT 跟踪，本文不重复。
 
 ## 总榜
 
