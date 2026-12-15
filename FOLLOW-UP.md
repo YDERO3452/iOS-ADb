@@ -20,21 +20,29 @@
 ### 本轮已完成
 
 1. **TLS 服务端证书 pinning（TOFU）**
-   - `ADBPairing.connectTLS` 的 verify block 从 `sec_trust_t` 取对端 leaf 证书，算
-     DER SHA-256 小写十六进制指纹，随 `PeerInfo.serverCertificateFingerprint` 返回。
-   - 手动配对与二维码配对成功后都写入 Keychain（`ADBServerIdentityStore`，service
-     `com.iadb.adb.server-identity`，account 为归一化 host，`WhenUnlockedThisDeviceOnly`）。
+   - **2026-12-15 修正**：配对端口（`_adb-tls-pairing._tcp` 的 adbd 配对服务）用的是临时
+     自签名证书，与调试端口（`_adb-tls-connect._tcp`）的证书不是同一张。5.3.0 曾从
+     `ADBPairing.connectTLS` 提取配对端口 leaf 指纹并随 `PeerInfo` 写入 Keychain，导致正常
+     配对后连接调试端口必然误报「设备身份变化」。现已移除 `PeerInfo` 的证书指纹字段。
+   - 现行为：配对只负责 SPAKE2/TLS 密钥导出，不提取也不 pin 配对端口证书；手动配对与二维码
+     配对成功后删除该 host 的旧指纹（`ADBServerIdentityStore.delete(for:)`）；首次连接调试
+     端口在整条握手成功后按 TOFU 记录调试证书指纹并弹首次连接确认，避免把失败连接中的中间人
+     写进信任表。
    - `ADBTransportSTLS` 握手时比对；不一致取消认证并抛出
-     `ADBError.serverCertificateMismatch`（提示「设备身份变化，请重新配对」）。
-   - 首次无指纹连接走 TOFU：整条连接握手成功后才落盘并弹窗提示用户确认，避免把失败连接中的
-     中间人写进信任表。
-   - 「关于 › 清除配对数据」同时删除 pin；新增空值/错误校验，删除失败汇总上报。
+     `ADBError.serverCertificateMismatch`（提示「设备身份变化，请重新配对」），同时停止自动
+     重连；弹窗提供「清除旧配对并重新配对」一键入口（清除该 host 旧指纹并打开配对面板），
+     二维码配对页也有同样入口。二维码页状态/按钮由同一 `Phase` 驱动，失败时不再显示「已配对」。
+   - Keychain service `com.iadb.adb.server-identity`，account 为归一化 host，
+     `WhenUnlockedThisDeviceOnly`。键不含端口/服务名：无线调试端口和 mDNS 实例名每次会变，
+     IP 不变时调试证书稳定；IP 变化/换网后按首次连接 TOFU 重新记录，不按序列号跨 IP 绑定。
+   - 「关于 › 清除配对数据」同时删除全部 pin；新增空值/错误校验，删除失败汇总上报。
    - **局限**：只覆盖 Swift `ADBTransportSTLS` 通道；scrcpy-mobile 的 adb-mobile C 通道自己做
-     TLS，本次管不到，镜像通道仍没有服务端 pinning。pin 以 host 为 key（IP 变化或换网后会按
-     首次连接 TOFU 重新记录），不按序列号跨 IP 绑定。
-   - **真机验证**：① 配对新设备后连接正常；② 用同网段另一台机器伪造同名 `_adb-tls-connect._tcp`
-     或换掉设备证书，连接应失败并提示「设备身份变化，请重新配对」；③ 关于页清除配对数据后，
-     旧 pin/私钥/历史都被清掉，需重新配对；④ 首次连接（清空 pin 后）应弹首次连接确认。
+     TLS，本次管不到，镜像通道仍没有服务端 pinning。
+   - **真机验证（2026-12-15 修正后尚未做）**：① 配对新设备后应直接连上且只记录调试端口指纹；
+     ② 用同网段另一台机器伪造同名 `_adb-tls-connect._tcp` 或换掉设备证书，连接应失败并提示
+     「设备身份变化，请重新配对」，自动重连停止，点一键入口清旧指纹并可重配；③ 关于页清除
+     配对数据后，旧 pin/私钥/历史都被清掉，需重新配对；④ 首次连接（清空 pin 后）应弹首次
+     连接确认；⑤ 二维码页配对/连接/失败/已连接四种状态文案与按钮一致。
 
 2. **`upgradeToTLS()` 固定 50ms sleep**
    - 改为 `ADBTLSHandshakeWaiter`：由 URLSession serverTrust challenge 回调在证书校验完成后

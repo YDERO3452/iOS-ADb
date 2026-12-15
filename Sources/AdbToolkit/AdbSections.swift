@@ -252,11 +252,14 @@ struct AdbPairingSheet: View {
 
 // MARK: - 通用提示
 
-/// 带标题的一次性提示，替代原来标题写死「相册」的共用弹窗
+/// 带标题的一次性提示，替代原来标题写死「相册」的共用弹窗。
+/// 需要给用户一个直接处理入口时（例如清除旧配对并重新配对），填 primaryAction。
 struct AppNotice: Identifiable {
     let id = UUID()
     var title: String
     var message: String
+    var primaryActionTitle: String? = nil
+    var primaryAction: (() -> Void)? = nil
 }
 
 // MARK: - 分页定义

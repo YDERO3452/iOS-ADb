@@ -15,6 +15,16 @@ final class PinningTests: XCTestCase {
         XCTAssertEqual(ADBServerIdentityStore.normalizedHost("  ADB-Local "), "adb-local")
     }
 
+    func testPeerInfoParsingDoesNotExposePairingCertificatePin() throws {
+        var data = Data(count: 8192)
+        data[0] = 1
+        let guid = Array("device-guid".utf8)
+        data.replaceSubrange(1..<(1 + guid.count), with: guid)
+        let peer = try ADBPairing.parsePeerInfo(data)
+        XCTAssertEqual(peer.name, "Android Device")
+        XCTAssertEqual(peer.guid, "device-guid")
+    }
+
     func testMismatchMessageIsActionable() {
         XCTAssertEqual(
             ADBError.serverCertificateMismatch.errorDescription,

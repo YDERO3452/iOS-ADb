@@ -115,6 +115,20 @@ struct AdbView: View {
         pendingFreeze = allowed
     }
 
+    private func noticeDialogActions() -> [MDDialogAction] {
+        var actions: [MDDialogAction] = []
+        if let notice = adb.notice,
+           let title = notice.primaryActionTitle,
+           let action = notice.primaryAction {
+            actions.append(MDDialogAction(title: title) {
+                adb.notice = nil
+                action()
+            })
+        }
+        actions.append(MDDialogAction(title: "好") { adb.notice = nil })
+        return actions
+    }
+
     private func pendingAppActionActions() -> [MDDialogAction] {
         guard let action = pendingAppAction else {
             return [MDDialogAction(title: "好") { pendingAppAction = nil }]
@@ -380,7 +394,7 @@ struct AdbView: View {
                     get: { adb.notice != nil },
                     set: { if !$0 { adb.notice = nil } }
                 ),
-                actions: [MDDialogAction(title: "好") { adb.notice = nil }]
+                actions: noticeDialogActions()
             )
             .md3Dialog(
                 title: "冻结 \(pendingFreeze.count) 个应用",

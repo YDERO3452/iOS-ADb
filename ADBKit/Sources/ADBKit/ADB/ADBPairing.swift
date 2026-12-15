@@ -77,12 +77,13 @@ public final class ADBPairing {
     }
 
     /// 配对成功后得到的设备标识。
+    ///
+    /// 注意：这里不再携带配对端口的 TLS 证书指纹。安卓配对服务使用的是临时证书，
+    /// 与之后无线调试端口（adbd）的证书不是同一张；调用方不能把配对端口证书
+    /// 当作设备身份，设备身份在首次连接调试端口时按 TOFU 记录。
     public struct PeerInfo: Sendable {
         public let name: String
         public let guid: String
-        /// 对端 TLS leaf 证书 DER 的 SHA-256 指纹，小写十六进制。
-        /// 调用方应以此作为配对后的设备身份 pin。
-        public let serverCertificateFingerprint: String?
     }
 
     /// 用 Android 显示的六位配对码配对设备。
@@ -107,12 +108,9 @@ public final class ADBPairing {
 
         let identity = try crypto.tlsIdentity()
 
-        let (connection, queue, exportedKey, serverCertificateFingerprint) =
+        let (connection, queue, exportedKey) =
             try await connectTLS(host: host, port: port, identity: identity)
         defer { connection.cancel() }
-        guard let serverCertificateFingerprint, !serverCertificateFingerprint.isEmpty else {
-            throw PairingError.tlsFailed("无法提取对端证书指纹")
-        }
 
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -158,9 +156,7 @@ public final class ADBPairing {
             throw PairingError.pairingRejected
         }
 
-        var peer = try parsePeerInfo(decryptedPeerInfo)
-        peer = PeerInfo(name: peer.name, guid: peer.guid,
-                        serverCertificateFingerprint: serverCertificateFingerprint)
+        let peer = try parsePeerInfo(decryptedPeerInfo)
         ADBCrypto.log.info("PAIRING success endpoint=\(host, privacy: .private(mask: .hash)) deviceName=\(peer.name, privacy: .private(mask: .hash))")
             return peer
         } onCancel: {
@@ -233,19 +229,19 @@ public final class ADBPairing {
     private static let exportedKeyLabel = "adb-label"
     private static let exportedKeyLabelSize = 10
 
-    private static func connectTLS(host: String, port: UInt16, identity: SecIdentity) async throws -> (NWConnection, DispatchQueue, Data, String?) {
+    private static func connectTLS(host: String, port: UInt16, identity: SecIdentity) async throws -> (NWConnection, DispatchQueue, Data) {
         let queue = DispatchQueue(label: "com.iadb.pairing")
 
         let tlsOptions = NWProtocolTLS.Options()
 
         let capturedMetadata = LockedValue<sec_protocol_metadata_t?>(nil)
-        let capturedFingerprint = LockedValue<String?>(nil)
 
+        // 配对端口是临时自签名证书，只用于导出 EKM 参与 SPAKE2；
+        // 不提取也不 pin 这张证书，设备身份以调试端口首次连接的 TOFU 为准。
         sec_protocol_options_set_verify_block(
             tlsOptions.securityProtocolOptions,
-            { metadata, trust, completionHandler in
+            { metadata, _, completionHandler in
                 capturedMetadata.write(metadata)
-                capturedFingerprint.write(ADBCertificatePin.sha256Fingerprint(of: trust))
                 completionHandler(true)
             },
             queue
@@ -342,7 +338,7 @@ public final class ADBPairing {
             connection.cancel()
             throw PairingError.tlsFailed("Unexpected TLS keying material length: \(ekm.count)")
         }
-        return (connection, queue, ekm, capturedFingerprint.read())
+        return (connection, queue, ekm)
     }
 
     private static func buildPeerInfo(publicKey: Data) -> Data {
@@ -370,7 +366,7 @@ public final class ADBPairing {
               !guid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw PairingError.protocolError("Device GUID is not valid UTF-8")
         }
-        return PeerInfo(name: "Android Device", guid: guid, serverCertificateFingerprint: nil)
+        return PeerInfo(name: "Android Device", guid: guid)
     }
 
     private static func sendPairingMessage(connection: NWConnection, type: PairingMsgType, data: Data) async throws {

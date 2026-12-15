@@ -26,8 +26,10 @@ public enum ADBCertificatePin {
     }
 }
 
-/// 已配对设备 TLS 服务端证书指纹，按 host 存 Keychain。
+/// 调试端口（adbd）TLS 服务端证书指纹，按归一化 host 存 Keychain。
 /// 只存本机，不随备份迁移：换机后应重新配对，而不是继承旧信任。
+/// 键只含 host 不含端口/服务名：无线调试端口每次开关都会变，mDNS 实例名也会变，
+/// 同一台设备的调试证书在 IP 不变时是稳定的。
 public enum ADBServerIdentityStore {
     private static let service = "com.iadb.adb.server-identity"
     private static let log = Logger(subsystem: "com.iadb.adbcore", category: "pin")
@@ -90,6 +92,25 @@ public enum ADBServerIdentityStore {
             throw ADBError.cryptoError("更新设备证书指纹失败 (Keychain status: \(updateStatus))")
         }
         log.info("PIN saved host=\(account, privacy: .private(mask: .hash)) fingerprint=\(fingerprint, privacy: .private(mask: .hash))")
+    }
+
+    /// 删除单台设备（按归一化 host）的证书指纹。配对成功后必须清掉旧记录，
+    /// 让后续首次连接调试端口时重新走 TOFU，避免拿配对端口临时证书误判身份变化。
+    public static func delete(for host: String) throws {
+        let account = normalizedHost(host)
+        guard !account.isEmpty else {
+            throw ADBError.cryptoError("设备地址为空，无法清除证书指纹")
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ADBError.cryptoError("清除设备证书指纹失败 (Keychain status: \(status))")
+        }
+        log.info("PIN deleted host=\(account, privacy: .private(mask: .hash))")
     }
 
     public static func deleteAll() throws {
