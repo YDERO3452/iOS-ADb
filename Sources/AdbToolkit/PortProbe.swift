@@ -32,17 +32,62 @@ enum PortProbe {
         return false
     }
 
+    /// 连接诊断用：区分开放、拒绝、超时和不可达，界面才能给出准确失败提示。
+    enum ProbeResult: Sendable, Equatable {
+        case open
+        case refused
+        case timeout
+        case unreachable
+        case failed
+    }
+
+    static func check(host: String, port: UInt16, timeout: TimeInterval = 1.0) async -> ProbeResult {
+        await probeAsync(host: host, port: port, timeout: timeout)
+    }
+
+    /// 对一批地址的同一端口做限流并发探测，只返回端口开放的主机。
+    static func scanPort(hosts: [String],
+                         port: UInt16,
+                         timeout: TimeInterval = 0.8,
+                         concurrency: Int = 48,
+                         progress: @Sendable (Int, Int) -> Void = { _, _ in },
+                         isCancelled: @Sendable () -> Bool = { false }) async -> [String] {
+        guard !hosts.isEmpty else { return [] }
+        let total = hosts.count
+        var open: [String] = []
+
+        await withTaskGroup(of: (String, ProbeResult).self) { group in
+            var iterator = hosts.makeIterator()
+            for _ in 0..<min(max(concurrency, 1), total) {
+                guard let host = iterator.next() else { break }
+                group.addTask {
+                    (host, await probeAsync(host: host, port: port, timeout: timeout))
+                }
+            }
+
+            var done = 0
+            while let (host, result) = await group.next() {
+                if isCancelled() {
+                    group.cancelAll()
+                    return
+                }
+                done += 1
+                if result == .open { open.append(host) }
+                progress(done, total)
+                if let next = iterator.next() {
+                    group.addTask {
+                        (next, await probeAsync(host: next, port: port, timeout: timeout))
+                    }
+                }
+            }
+        }
+        return open.sorted()
+    }
+
     private struct ScanOutcome: Sendable {
         var open: Set<String> = []
         var alive: Set<String> = []
         var scanned: Int = 0
-    }
-
-    private enum Outcome {
-        case open
-        case refused
-        case timeout
-        case failure
     }
 
     static func run(hosts: [String],
@@ -90,7 +135,7 @@ enum PortProbe {
         guard !pairs.isEmpty else { return outcome }
         outcome.scanned = pairs.count
 
-        await withTaskGroup(of: (String, UInt16, Outcome).self) { group in
+        await withTaskGroup(of: (String, UInt16, ProbeResult).self) { group in
             var iterator = pairs.makeIterator()
             for _ in 0..<min(concurrency, pairs.count) {
                 guard let pair = iterator.next() else { break }
@@ -108,7 +153,7 @@ enum PortProbe {
                     outcome.alive.insert(host)
                 case .refused:
                     outcome.alive.insert(host)
-                case .timeout, .failure:
+                case .timeout, .unreachable, .failed:
                     break
                 }
                 if let next = iterator.next() {
@@ -121,7 +166,7 @@ enum PortProbe {
 
     /// connect + poll 是阻塞调用，放到 GCD 线程上跑，别占着 Swift 并发的协作线程池，
     /// 否则同一条流程里并行的 SSDP 收发会被拖慢。
-    private static func probeAsync(host: String, port: UInt16, timeout: TimeInterval) async -> Outcome {
+    private static func probeAsync(host: String, port: UInt16, timeout: TimeInterval) async -> ProbeResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(returning: probe(host: host, port: port, timeout: timeout))
@@ -129,15 +174,15 @@ enum PortProbe {
         }
     }
 
-    private static func probe(host: String, port: UInt16, timeout: TimeInterval) -> Outcome {
+    private static func probe(host: String, port: UInt16, timeout: TimeInterval) -> ProbeResult {
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
         addr.sin_addr.s_addr = inet_addr(host)
-        guard addr.sin_addr.s_addr != 0 else { return .failure }
+        guard addr.sin_addr.s_addr != 0 else { return .failed }
 
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .failure }
+        guard fd >= 0 else { return .failed }
         defer { close(fd) }
 
         let flags = fcntl(fd, F_GETFL, 0)
@@ -150,18 +195,27 @@ enum PortProbe {
         }
         if rc == 0 { return .open }
         if errno != EINPROGRESS {
-            return errno == ECONNREFUSED ? .refused : .failure
+            return classifyErrno(errno)
         }
 
         var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
         let ready = poll(&pfd, 1, Int32(timeout * 1000))
         if ready == 0 { return .timeout }
-        if ready < 0 { return .failure }
+        if ready < 0 { return .failed }
 
         var soError: Int32 = 0
         var length = socklen_t(MemoryLayout<Int32>.size)
         getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length)
         if soError == 0 { return .open }
-        return soError == ECONNREFUSED ? .refused : .failure
+        return classifyErrno(soError)
+    }
+
+    private static func classifyErrno(_ code: Int32) -> ProbeResult {
+        switch code {
+        case ECONNREFUSED: return .refused
+        case EHOSTUNREACH, ENETUNREACH: return .unreachable
+        case ETIMEDOUT: return .timeout
+        default: return .failed
+        }
     }
 }

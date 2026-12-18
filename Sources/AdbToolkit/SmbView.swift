@@ -68,89 +68,37 @@ private struct SmbConnectView: View {
     @State private var anonymous = false
     @State private var pendingForget: SmbRecent?
 
+    private var trimmedHost: String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hostFooter: String? {
+        guard !store.scanning, store.scanFinished, !store.discovered.isEmpty else { return nil }
+        return "扫描结束，共发现 \(store.discovered.count) 台主机"
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !store.recents.isEmpty {
-                    MDSection("最近连接", footer: "长按可删除已保存的凭据") {
-                        ForEach(store.recents) { recent in
-                            Button {
-                                fill(recent)
-                            } label: {
-                                MDRow(recent.label, symbol: "externaldrive.connected.to.line.below") {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    pendingForget = recent
-                                } label: {
-                                    Label("删除凭据", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                if !store.recents.isEmpty { recentsSection }
 
-                MDSection("局域网主机") {
-                    if store.discovered.isEmpty {
-                        MDRow(store.scanning ? "正在扫描 _smb._tcp…" : "没扫到主机，可手动输入 IP",
-                              symbol: "wifi") {
-                            if store.scanning { ProgressView() }
-                        }
-                    } else {
-                        ForEach(store.discovered) { found in
-                            Button {
-                                host = found.name
-                            } label: {
-                                MDRow(found.name, symbol: "desktopcomputer") {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    MDButton(title: store.scanning ? "重新扫描" : "扫描局域网",
-                             symbol: "arrow.clockwise", style: .tonal) {
-                        store.startScan()
-                    }
-                }
-
-                MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只存本机 Keychain。") {
-                    MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
-                                  text: $host, keyboard: .numbersAndPunctuation, mono: true)
+                VStack(alignment: .leading, spacing: 12) {
+                    hostsSection
                     HStack {
-                        Text("匿名登录")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
-                        Spacer()
-                        MDSwitch(isOn: $anonymous)
-                    }
-                    if !anonymous {
-                        MDFilledField(label: "账号", placeholder: "用户名", text: $username)
-                        MDFilledField(label: "密码", placeholder: "密码",
-                                      text: $password, secure: true)
-                        MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
-                                      text: $domain)
-                    }
-                    MDButton(title: store.connecting ? "连接中…" : "连接",
-                             symbol: "network", style: .filled) {
-                        Task {
-                            await store.connect(host: host, username: username,
-                                                password: password, domain: domain,
-                                                anonymous: anonymous)
+                        MDButton(title: store.scanning ? "停止扫描" : "扫描局域网",
+                                 symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
+                                 style: .tonal) {
+                            if store.scanning { store.stopScan() } else { store.startScan() }
                         }
+                        Spacer(minLength: 0)
                     }
-                    .disabled(store.connecting
-                              || host.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+
+                manualSection
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
         }
         .onAppear { store.startScan() }
         .alert(item: $pendingForget) { recent in
@@ -161,6 +109,244 @@ private struct SmbConnectView: View {
         }
     }
 
+    // MARK: 最近连接
+
+    private var recentsSection: some View {
+        MDSection("最近连接", footer: "长按可删除已保存的凭据") {
+            ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
+                if index > 0 { MDDivider() }
+                Button {
+                    fill(recent)
+                } label: {
+                    recentRow(recent)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(role: .destructive) {
+                        pendingForget = recent
+                    } label: {
+                        Label("删除凭据", systemImage: "trash")
+                    }
+                }
+            }
+        }
+    }
+
+    private func recentRow(_ recent: SmbRecent) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 22))
+                .foregroundStyle(Color.md3Primary)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(recent.label)
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurface)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(recent.anonymous ? "匿名登录" : "使用已保存的密码")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: 局域网主机
+
+    private var hostsSection: some View {
+        MDSection("局域网主机", footer: hostFooter) {
+            if store.scanning && store.discovered.isEmpty {
+                scanningStatus
+            } else if store.discovered.isEmpty {
+                emptyHosts
+            } else {
+                ForEach(Array(store.discovered.enumerated()), id: \.element.id) { index, found in
+                    if index > 0 { MDDivider() }
+                    Button {
+                        host = found.connectHost
+                    } label: {
+                        hostRow(found)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(found.name)，\(found.subtitle)")
+                    .accessibilityHint("填入下方主机地址")
+                }
+                if store.scanning {
+                    MDDivider()
+                    scanningStatus
+                }
+            }
+        }
+    }
+
+    private var scanningStatus: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .tint(Color.md3Primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.scanTotal > 0
+                         ? "正在扫描局域网 \(store.scanScanned)/\(store.scanTotal)"
+                         : "正在扫描局域网…")
+                        .font(MDType.body)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text(store.discovered.isEmpty
+                         ? "正在查找开放文件共享的电脑"
+                         : "已发现 \(store.discovered.count) 台主机")
+                        .font(MDType.labelSmall)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                }
+                Spacer(minLength: 0)
+            }
+            if store.scanTotal > 0 {
+                ProgressView(value: min(max(store.scanProgress, 0), 1))
+                    .progressViewStyle(.linear)
+                    .tint(Color.md3Primary)
+            } else {
+                MDIndeterminateBar()
+            }
+        }
+        .padding(16)
+    }
+
+    private var emptyHosts: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 22))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.scanFinished ? "没有发现共享主机" : "还没有扫描")
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurface)
+                Text(store.scanMessage
+                     ?? "确认电脑已开启文件夹共享，并与手机连接同一个 Wi-Fi；也可以手动输入 IP。")
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+    }
+
+    private func hostRow(_ found: SmbDiscoveredHost) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 22))
+                .foregroundStyle(Color.md3Primary)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(found.name)
+                    .font(MDType.body)
+                    .foregroundStyle(Color.md3OnSurface)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(found.subtitle)
+                    .font(MDType.labelSmall)
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: 手动连接
+
+    private var manualSection: some View {
+        MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只保存在本机。") {
+            VStack(alignment: .leading, spacing: 12) {
+                MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
+                              text: $host, keyboard: .numbersAndPunctuation, mono: true)
+
+                HStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .frame(width: 28)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("匿名登录")
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurface)
+                        Text("不输入账号密码，适合公开共享")
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                    }
+                    Spacer(minLength: 8)
+                    MDSwitch(isOn: $anonymous)
+                }
+
+                if !anonymous {
+                    MDFilledField(label: "账号", placeholder: "用户名", text: $username)
+                    MDFilledField(label: "密码", placeholder: "密码",
+                                  text: $password, secure: true)
+                    MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
+                                  text: $domain)
+                }
+
+                if store.connecting {
+                    VStack(alignment: .leading, spacing: 8) {
+                        MDIndeterminateBar()
+                        HStack(spacing: 8) {
+                            Text("正在连接 \(store.connectingHost ?? trimmedHost)…（最多 10 秒）")
+                                .font(MDType.label)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            MDTextAction("取消", tint: Color.md3Error) {
+                                store.cancelConnect()
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+
+                HStack(spacing: 12) {
+                    MDButton(title: store.connecting ? "连接中…" : "连接",
+                             symbol: "network", style: .filled) {
+                        connect()
+                    }
+                    .disabled(store.connecting || trimmedHost.isEmpty)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func connect() {
+        let hostValue = host
+        let userValue = username
+        let passValue = password
+        let domainValue = domain
+        let anonymousValue = anonymous
+        Task {
+            await store.connect(host: hostValue, username: userValue,
+                                password: passValue, domain: domainValue,
+                                anonymous: anonymousValue)
+        }
+    }
+
     private func fill(_ recent: SmbRecent) {
         host = recent.port == 445 ? recent.host : "\(recent.host):\(recent.port)"
         username = recent.username
@@ -168,11 +354,7 @@ private struct SmbConnectView: View {
         anonymous = recent.anonymous
         password = store.savedPassword(for: recent) ?? ""
         if recent.anonymous || !password.isEmpty {
-            Task {
-                await store.connect(host: host, username: username,
-                                    password: password, domain: domain,
-                                    anonymous: anonymous)
-            }
+            connect()
         }
     }
 }
@@ -195,7 +377,8 @@ private struct SmbSharesView: View {
                     if store.shares.isEmpty {
                         MDRow("这个主机没有可访问的共享", symbol: "folder") { EmptyView() }
                     } else {
-                        ForEach(store.shares) { share in
+                        ForEach(Array(store.shares.enumerated()), id: \.element.id) { index, share in
+                            if index > 0 { MDDivider() }
                             Button {
                                 Task { await store.openShare(share) }
                             } label: {

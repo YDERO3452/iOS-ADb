@@ -1,4 +1,6 @@
+import ADBKit
 import AMSMB2
+import Darwin
 import Foundation
 import Network
 import Security
@@ -10,7 +12,85 @@ import Security
 
 struct SmbDiscoveredHost: Identifiable, Hashable {
     var name: String
-    var id: String { name }
+    var address: String = ""
+    var isBonjour: Bool = false
+
+    var id: String { address.isEmpty ? "name:\(name.lowercased())" : address }
+    var connectHost: String { address.isEmpty ? name : address }
+    var subtitle: String {
+        if !address.isEmpty, address != name { return address }
+        return isBonjour ? "自动发现" : "扫描发现"
+    }
+}
+
+/// 浏览 _smb._tcp 并顺带解析出 IPv4，用来和 /24 端口扫描结果合并去重。
+final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    private let browser = NetServiceBrowser()
+    private var services: [NetService] = []
+    private var found: [String: String] = [:]
+    private var stopped = false
+    private let onUpdate: ([SmbDiscoveredHost]) -> Void
+
+    init(onUpdate: @escaping ([SmbDiscoveredHost]) -> Void) {
+        self.onUpdate = onUpdate
+        super.init()
+    }
+
+    func start() {
+        browser.delegate = self
+        browser.searchForServices(ofType: "_smb._tcp.", inDomain: "local.")
+    }
+
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        browser.stop()
+        browser.delegate = nil
+        services.forEach { $0.stop() }
+        services.removeAll()
+        found.removeAll()
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService,
+                           moreComing: Bool) {
+        guard !stopped else { return }
+        if found[service.name] == nil {
+            found[service.name] = ""
+            service.delegate = self
+            services.append(service)
+            service.resolve(withTimeout: 1.5)
+            emit()
+        }
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService,
+                           moreComing: Bool) {
+        guard !stopped else { return }
+        if found.removeValue(forKey: service.name) != nil { emit() }
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        // 本地网络权限被拒或广播失败：/24 端口扫描仍会继续，不在这里中断。
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard !stopped, let dataList = sender.addresses else { return }
+        guard let ip = dataList.compactMap({ BonjourHarvest.ipv4(from: $0) }).first else { return }
+        found[sender.name] = ip
+        emit()
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        // 解析失败保留服务名，仍可手动点选。
+    }
+
+    private func emit() {
+        guard !stopped else { return }
+        let hosts = found.map {
+            SmbDiscoveredHost(name: $0.key, address: $0.value, isBonjour: true)
+        }
+        onUpdate(hosts)
+    }
 }
 
 struct SmbRecent: Codable, Identifiable, Hashable {
@@ -53,6 +133,62 @@ enum SmbSort: String, CaseIterable {
     case name = "名称"
     case modified = "时间"
     case size = "大小"
+}
+
+enum SmbConnectFailure: Error, Equatable {
+    case timeout
+    case cancelled
+}
+
+/// 一次性完成的异步竞速盒：连接结果、超时、取消三者先到先得，避免回调重复 resume。
+private final class SmbConnectRaceBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var pending: Result<T, Error>?
+    private var finished = false
+    private var operation: Task<Void, Never>?
+
+    func install(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        if let pending {
+            self.pending = nil
+            lock.unlock()
+            continuation.resume(with: pending)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func setOperation(_ task: Task<Void, Never>) {
+        lock.lock()
+        let done = finished
+        if !done { operation = task }
+        lock.unlock()
+        if done { task.cancel() }
+    }
+
+    func succeed(_ value: T) { finish(.success(value)) }
+    func fail(_ error: Error) { finish(.failure(error)) }
+    func timeout() { finish(.failure(SmbConnectFailure.timeout)) }
+    func cancel() { finish(.failure(SmbConnectFailure.cancelled)) }
+
+    private func finish(_ result: Result<T, Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        let op = operation
+        operation = nil
+        if cont == nil { pending = result }
+        lock.unlock()
+        op?.cancel()
+        cont?.resume(with: result)
+    }
 }
 
 /// 下载取消标记：progress 回调在 AMSMB2 的队列上跑，不能碰 MainActor 状态。
@@ -185,10 +321,16 @@ final class SmbStore: ObservableObject {
     // 发现
     @Published var discovered: [SmbDiscoveredHost] = []
     @Published var scanning = false
+    @Published var scanFinished = false
+    @Published var scanProgress: Double = 0
+    @Published var scanScanned = 0
+    @Published var scanTotal = 0
+    @Published var scanMessage: String?
     @Published var recents: [SmbRecent] = []
 
     // 连接
     @Published var connecting = false
+    @Published var connectingHost: String?
     @Published var connected: SmbRecent?
     @Published var shares: [SmbShare] = []
     @Published var activeShare: String?
@@ -210,7 +352,14 @@ final class SmbStore: ObservableObject {
     private var packing = false
 
     private var manager: SMB2Manager?
-    private var browser: NWBrowser?
+    private var scanGeneration = GenerationCounter()
+    private var scanCancel: SmbCancelBox?
+    private var scanTask: Task<Void, Never>?
+    private var bonjourScan: SmbBonjourScan?
+    private var bonjourFound: [SmbDiscoveredHost] = []
+    private var subnetFound: [String] = []
+    private var connectGeneration = GenerationCounter()
+    private var connectCancel: SmbCancelBox?
     /// 目录加载代次：快速切换目录时旧请求晚返回不能覆盖新目录。
     private var directoryGeneration = 0
     private static let recentsKey = "smb.recents.v1"
@@ -222,38 +371,140 @@ final class SmbStore: ObservableObject {
         }
     }
 
-    // MARK: 发现（Bonjour _smb._tcp）
+    // MARK: 发现（Bonjour + 本机 /24 TCP 445）
 
     func startScan() {
         stopScan()
         discovered = []
+        scanFinished = false
+        scanProgress = 0
+        scanScanned = 0
+        scanTotal = 0
+        scanMessage = nil
+        bonjourFound = []
+        subnetFound = []
         scanning = true
-        let params = NWParameters()
-        params.includePeerToPeer = false
-        let browser = NWBrowser(
-            for: .bonjour(type: "_smb._tcp", domain: nil), using: params)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            let names = results.compactMap { result -> String? in
-                if case let .service(name, _, _, _) = result.endpoint { return name }
-                return nil
-            }.sorted()
+        let generation = scanGeneration.next()
+        let cancel = SmbCancelBox()
+        scanCancel = cancel
+
+        let bonjour = SmbBonjourScan { [weak self] hosts in
             Task { @MainActor [weak self] in
-                self?.discovered = names.map { SmbDiscoveredHost(name: $0) }
+                guard let self, self.scanGeneration.isCurrent(generation) else { return }
+                self.bonjourFound = hosts
+                self.mergeDiscovered()
             }
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            if case .failed = state {
-                Task { @MainActor [weak self] in self?.scanning = false }
+        bonjourScan = bonjour
+        bonjour.start()
+
+        scanTask = Task { [weak self] in
+            guard let self else { return }
+            let subnetTask = Task {
+                await self.scanSubnet(generation: generation, cancel: cancel)
             }
+            // Bonjour 没有“扫完”事件，给 3 秒发现窗口后收掉；子网扫描并发跑。
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if Task.isCancelled || !self.scanGeneration.isCurrent(generation) {
+                cancel.cancel()
+                subnetTask.cancel()
+                return
+            }
+            self.bonjourScan?.stop()
+            self.bonjourScan = nil
+            await subnetTask.value
+            if Task.isCancelled || !self.scanGeneration.isCurrent(generation) { return }
+            self.finishScan(generation: generation)
         }
-        self.browser = browser
-        browser.start(queue: .main)
     }
 
     func stopScan() {
-        browser?.cancel()
-        browser = nil
+        let wasScanning = scanning
+        scanGeneration.invalidate()
+        scanCancel?.cancel()
+        scanCancel = nil
+        scanTask?.cancel()
+        scanTask = nil
+        bonjourScan?.stop()
+        bonjourScan = nil
         scanning = false
+        if wasScanning {
+            scanFinished = true
+            if scanMessage == nil && discovered.isEmpty { scanMessage = "扫描已停止" }
+        }
+    }
+
+    private func scanSubnet(generation: Int, cancel: SmbCancelBox) async {
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        guard let iface = NetworkInfo.wifi() else {
+            if scanGeneration.isCurrent(generation) {
+                scanMessage = "未连接 Wi-Fi，无法扫描局域网"
+            }
+            return
+        }
+        let parts = iface.ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else {
+            if scanGeneration.isCurrent(generation) {
+                scanMessage = "没有拿到本机局域网地址"
+            }
+            return
+        }
+        let base = "\(parts[0]).\(parts[1]).\(parts[2])"
+        let own = parts[3]
+        let hosts = (1...254).filter { $0 != own }.map { "\(base).\($0)" }
+        if scanGeneration.isCurrent(generation) {
+            scanTotal = hosts.count
+        }
+
+        let open = await PortProbe.scanPort(
+            hosts: hosts,
+            port: 445,
+            timeout: 0.8,
+            concurrency: 48,
+            progress: { [weak self] done, total in
+                Task { @MainActor [weak self] in
+                    guard let self, self.scanGeneration.isCurrent(generation) else { return }
+                    self.scanScanned = done
+                    self.scanProgress = total > 0 ? Double(done) / Double(total) : 0
+                }
+            },
+            isCancelled: { cancel.isCancelled })
+
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        subnetFound = open
+        mergeDiscovered()
+    }
+
+    private func finishScan(generation: Int) {
+        guard scanGeneration.isCurrent(generation) else { return }
+        scanning = false
+        scanFinished = true
+        scanProgress = 1
+        if scanTotal > 0 { scanScanned = scanTotal }
+    }
+
+    /// Bonjour 名称 + /24 开放 445 的主机按 IP 去重合并，有名字的排前面。
+    private func mergeDiscovered() {
+        var merged: [String: SmbDiscoveredHost] = [:]
+        for host in bonjourFound {
+            let key = host.address.isEmpty ? "bonjour:\(host.name.lowercased())" : host.address
+            merged[key] = host
+        }
+        for ip in subnetFound {
+            if var existing = merged[ip] {
+                if existing.address.isEmpty { existing.address = ip }
+                existing.isBonjour = true
+                merged[ip] = existing
+            } else {
+                merged[ip] = SmbDiscoveredHost(name: ip, address: ip, isBonjour: false)
+            }
+        }
+        discovered = merged.values.sorted { lhs, rhs in
+            let lhsNamed = lhs.isBonjour && lhs.name != lhs.address
+            let rhsNamed = rhs.isBonjour && rhs.name != rhs.address
+            if lhsNamed != rhsNamed { return lhsNamed }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 
     // MARK: 连接 / 登录
@@ -312,6 +563,42 @@ final class SmbStore: ObservableObject {
         return cleaned.isEmpty ? "SMB" : cleaned
     }
 
+    static func isIPv4Literal(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }),
+                  let value = Int(part) else { return false }
+            return (0...255).contains(value)
+        }
+    }
+
+    /// 整个连接流程（预检 + SMB 登录）共用 10 秒预算；底层调用不响应取消，
+    /// 这里用一次性竞速盒先返回，迟到的结果被丢弃。
+    private static func runWithTimeout<T>(
+        seconds: TimeInterval,
+        cancel: SmbCancelBox,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if cancel.isCancelled { throw SmbConnectFailure.cancelled }
+        let box = SmbConnectRaceBox<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                box.install(continuation)
+                let op = Task {
+                    do { box.succeed(try await operation()) }
+                    catch { box.fail(error) }
+                }
+                box.setOperation(op)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
+                    box.timeout()
+                }
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
     func connect(host rawHost: String, port: Int = 445, username rawUsername: String,
                  password: String, domain rawDomain: String, anonymous: Bool) async {
         guard !connecting else { return }
@@ -322,9 +609,52 @@ final class SmbStore: ObservableObject {
             error = SmbErrorInfo(title: "主机为空", detail: "请输入 IP 或主机名。")
             return
         }
+        let generation = connectGeneration.next()
+        let cancel = SmbCancelBox()
+        connectCancel = cancel
         connecting = true
+        connectingHost = host
         error = nil
-        defer { connecting = false }
+        defer {
+            if connectGeneration.isCurrent(generation) {
+                connecting = false
+                connectingHost = nil
+                connectCancel = nil
+            }
+        }
+        guard !cancel.isCancelled else { return }
+
+        let started = Date()
+        let totalTimeout: TimeInterval = 10
+
+        // IP 字面量先做 TCP 预检，把拒绝/不可达/超时在登录前分开报清楚。
+        if Self.isIPv4Literal(host), let port16 = UInt16(exactly: realPort) {
+            let preflightTimeout = totalTimeout
+            let outcome = await PortProbe.check(host: host, port: port16, timeout: preflightTimeout)
+            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return }
+            switch outcome {
+            case .open:
+                break
+            case .refused:
+                self.error = SmbErrorInfo(
+                    title: "连接被拒绝",
+                    detail: "\(host):\(realPort) 拒绝了连接。确认电脑已开启文件共享，且防火墙允许文件共享。")
+                return
+            case .timeout:
+                self.error = SmbErrorInfo(
+                    title: "连接超时",
+                    detail: "\(host) 在 \(Int(preflightTimeout)) 秒内没有响应。确认电脑已开机，并与手机连接同一个 Wi-Fi。")
+                return
+            case .unreachable:
+                self.error = SmbErrorInfo(
+                    title: "主机不可达",
+                    detail: "无法访问 \(host)。确认 IP 没有写错，手机和电脑在同一个局域网。")
+                return
+            case .failed:
+                break
+            }
+        }
+        let remaining = max(0.2, totalTimeout - Date().timeIntervalSince(started))
 
         var components = URLComponents()
         components.scheme = "smb"
@@ -342,9 +672,15 @@ final class SmbStore: ObservableObject {
             error = SmbErrorInfo(title: "无法初始化 SMB 客户端", detail: host)
             return
         }
-        mgr.timeout = 15
+        mgr.timeout = 10
         do {
-            let list = try await mgr.listShares()
+            let list = try await Self.runWithTimeout(seconds: remaining, cancel: cancel) {
+                try await mgr.listShares()
+            }
+            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
+                Task { try? await mgr.disconnectShare(gracefully: true) }
+                return
+            }
             let old = manager
             manager = mgr
             if let old { Task { try? await old.disconnectShare(gracefully: true) } }
@@ -366,6 +702,9 @@ final class SmbStore: ObservableObject {
                 }
             }
         } catch {
+            Task { try? await mgr.disconnectShare(gracefully: true) }
+            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return }
+            if let failure = error as? SmbConnectFailure, failure == .cancelled { return }
             manager = nil
             connected = nil
             shares = []
@@ -376,9 +715,20 @@ final class SmbStore: ObservableObject {
         }
     }
 
-    /// 取消进行中的下载与打包（断开连接、关闭页面时调用，
+    /// 取消正在进行的连接：立即结束等待，迟到的登录结果不会写回界面。
+    func cancelConnect() {
+        guard connecting else { return }
+        connectGeneration.invalidate()
+        connectCancel?.cancel()
+        connectCancel = nil
+        connecting = false
+        connectingHost = nil
+    }
+
+    /// 取消进行中的下载、打包与连接（断开连接、关闭页面时调用，
     /// 否则任务会拿着旧 manager 在后台继续跑完且无处汇报）。
     func cancelAll() {
+        cancelConnect()
         downloadBox?.cancel()
         packBox?.cancel()
         pendingPack = nil
@@ -866,6 +1216,16 @@ final class SmbStore: ObservableObject {
     // MARK: 错误分类
 
     static func classify(_ error: Error, context: String) -> SmbErrorInfo {
+        if let failure = error as? SmbConnectFailure {
+            switch failure {
+            case .timeout:
+                return SmbErrorInfo(
+                    title: "\(context)失败：连接超时",
+                    detail: "10 秒内没有连上主机。确认电脑在线、文件共享已开启，且和手机在同一个 Wi-Fi。")
+            case .cancelled:
+                return SmbErrorInfo(title: "\(context)已取消", detail: "连接已取消。")
+            }
+        }
         let ns = error as NSError
         let raw = "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
         let lower = raw.lowercased()
@@ -873,10 +1233,12 @@ final class SmbStore: ObservableObject {
         if lower.contains("logon") || lower.contains("password")
             || lower.contains("auth") || ns.code == 13 || ns.code == -13 {
             title = "\(context)失败：账号或密码不对（或无权限）"
+        } else if lower.contains("refused") {
+            title = "\(context)失败：连接被拒绝，主机在线但文件共享没有开启"
         } else if lower.contains("timeout") || lower.contains("timed out") {
-            title = "\(context)失败：超时，主机可能不在线或不在同一网段"
-        } else if lower.contains("connect") || lower.contains("unreachable")
-            || lower.contains("refused") || lower.contains("no route") {
+            title = "\(context)失败：连接超时，主机可能不在线或不在同一网段"
+        } else if lower.contains("unreachable") || lower.contains("no route")
+            || lower.contains("network is down") || lower.contains("connect") {
             title = "\(context)失败：主机不可达，检查 IP 和 Wi-Fi 是否同网段"
         } else if lower.contains("permission") || lower.contains("access denied") {
             title = "\(context)失败：无权限访问"

@@ -121,7 +121,7 @@ final class BonjourHarvest: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
         // 解析失败就跳过，单播与端口探测仍然覆盖
     }
 
-    private static func ipv4(from data: Data) -> String? {
+    static func ipv4(from data: Data) -> String? {
         data.withUnsafeBytes { raw -> String? in
             guard let base = raw.baseAddress else { return nil }
             let family = base.assumingMemoryBound(to: sockaddr.self).pointee.sa_family
