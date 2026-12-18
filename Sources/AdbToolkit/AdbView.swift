@@ -295,6 +295,7 @@ struct AdbView: View {
                         } else {
                             deviceList
                             scanStatus
+                            smbCard
                         }
                         // 已连接时整个未连接区块都不渲染，灰字不会残留
                     }
@@ -543,6 +544,52 @@ struct AdbView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.md3ContainerLow)
         }
+    }
+
+    /// SMB 不依赖 ADB 设备，未连接控制台首页也要有显眼入口
+    private var smbCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            adb.showSmb = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3PrimaryContainer)
+                    Image(systemName: "externaldrive.connected.to.line.below")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("局域网文件 SMB")
+                        .font(MDType.title)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text("访问电脑共享文件夹，不用连接 ADB 设备")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.md3Outline)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+                                       shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        .accessibilityLabel("局域网文件 SMB")
+        .accessibilityHint("打开 SMB 局域网文件，不需要连接 ADB 设备")
     }
 
     /// 唯一的状态来源：只报结果，不解释协议，也不再和下面的空状态卡片说同一件事
