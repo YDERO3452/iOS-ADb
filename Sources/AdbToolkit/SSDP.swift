@@ -133,6 +133,8 @@ struct SSDPHit: Sendable {
     var maxAge: Int = 1800
     /// ssdp:byebye 下线通知
     var byebye: Bool = false
+    /// 应答包的源 IPv4；组播/单播都可能出现 LOCATION 写主机名的情况
+    var senderIP: String = ""
 }
 
 enum SSDP {
@@ -234,7 +236,8 @@ enum SSDP {
             outcome.responses += 1
 
             let text = String(decoding: buffer[0..<received], as: UTF8.self)
-            guard let hit = parse(text) else { continue }
+            guard var hit = parse(text) else { continue }
+            hit.senderIP = ipv4String(from: sender)
             if hit.byebye {
                 if !hit.usn.isEmpty { outcome.byebye.append(hit.usn) }
                 continue
@@ -396,7 +399,8 @@ enum SSDP {
             guard received > 0 else { continue }
             outcome.responses += 1
             let text = String(decoding: buffer[0..<received], as: UTF8.self)
-            guard let hit = parse(text) else { continue }
+            guard var hit = parse(text) else { continue }
+            hit.senderIP = ipv4String(from: sender)
             if hit.byebye {
                 if !hit.usn.isEmpty { outcome.byebye.append(hit.usn) }
                 continue
@@ -464,7 +468,8 @@ enum SSDP {
             guard received > 0 else { continue }
             outcome.responses += 1
             let text = String(decoding: buffer[0..<received], as: UTF8.self)
-            guard let hit = parse(text) else { continue }
+            guard var hit = parse(text) else { continue }
+            hit.senderIP = ipv4String(from: sender)
             if hit.byebye {
                 if !hit.usn.isEmpty { outcome.byebye.append(hit.usn) }
                 continue
@@ -474,6 +479,11 @@ enum SSDP {
             }
         }
         return (outcome, 0)
+    }
+
+    private static func ipv4String(from sender: sockaddr_in) -> String {
+        let address = sender.sin_addr
+        return String(cString: inet_ntoa(address))
     }
 
     private static func parse(_ text: String) -> SSDPHit? {

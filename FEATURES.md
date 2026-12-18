@@ -34,7 +34,9 @@
 | 截图录屏 | `screencap` 多 display 降级、`screenrecord` 抽帧兜底、录屏时长/码率/分辨率、存相册（`AdbExtras.swift`） |
 | 安装 | 本地单包/split APK 多选流式安装（`install-create/write/commit`）、`-r -d -t -g`、装完启动、取消、失败原因翻译、推送回退（`ADBClient.installApkStreaming`/`installApkMultipleStreaming`、`AdbExtras.swift`） |
 | 投屏 | DLNA 发现（SSDP 单播/组播/广播、Bonjour 种子、TCP 探活、诊断报告）、本地照片/视频/音乐、网址直投、WebDAV 浏览下载、外挂字幕、队列/循环/睡眠定时、音量、多目标同投、停止其他设备、封面、容器换封装（`CastModel.swift`、`Discovery.swift`、`MediaPrep.swift`、`MediaServer.swift`、`SOAP.swift`） |
+| 局域网扫描 | Bonjour（扩展服务类型并同步 `NSBonjourServices`）+ SSDP（单播/组播/广播，记录源 IP 并补拉 UPnP 描述取名）+ 本机 /24 多端口 TCP 探测（445/22/5900/3389/80/443/554/631/9100/8080/8000/5000/5555，先预热再探在线主机）三路并行；按 IP 归并主机卡片（服务标签、来源、可停止/重扫）、点进看开放服务、发现来源与名称来源；名称兜底链按优先级合并（Bonjour > SSDP friendlyName/型号 > NetBIOS 节点状态查询 UDP 137（RFC 1002 自实现，单播为主、广播 best-effort）> 反向 DNS（getnameinfo 短超时限流，去 `.local`/`.lan` 等后缀）> 服务组合推断类型标签（554 摄像头、631/9100 打印机、445 Windows/NAS 等）> IP），后到不覆盖已有好名字；iOS 普通 App 无法读取系统 ARP 表或其他设备 MAC，不做 MAC 厂商库；SMB/SSH/VNC/RDP 预填主机跳转对应连接页，HTTP/HTTPS 可打开浏览器；入口在控制台首页「局域网扫描」卡片（未连 ADB 也能进）；仅参考 mDNSShark/KozBon 的归并思路与服务清单，未复用代码（`LANScannerModels.swift`、`LANScannerStore.swift`、`LANScannerView.swift`、`HostNameResolvers.swift`，复用 `BonjourHarvest.swift`、`PortProbe.swift`、`SSDP.swift`）；未真机验证 |
 | 首页与 UI | ADB 与投屏设备按 IP 合并、历史设备、MD3Kit 组件与色板（`ContentView.swift`、`HomeModels.swift`、`MD3Kit.swift`、`Theme.swift`） |
+| 关于页与许可 | 全部开源组件逐项列名称、许可证与可点击项目主页，补齐 SwiftTerm/CryptoSwift/libsmb2/BoringSSL/SwiftNIO 等传递依赖，与 `Package.swift`、`ThirdParty/RoyalVNCKit`、`THIRD_PARTY_NOTICES.md` 对齐；注明 mDNSShark/KozBon 仅为扫描思路参考（`AboutView.swift`） |
 
 > README 的「DLNA 只走单播 M-SEARCH」已经过期：`Discovery.swift` 现在同时跑 unicast / multicast / broadcast，仍以真机结果为准。安全项（TLS 证书 pinning 已移除、`upgradeToTLS` 固定 50ms、私钥落盘位置）已在 FOLLOW-UP/AUDIT 跟踪，本文不重复。
 

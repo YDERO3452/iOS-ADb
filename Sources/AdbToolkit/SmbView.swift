@@ -6,14 +6,22 @@ import SwiftUI
 // → 文本预览 / 下载到本机 / 分享导出。
 
 struct SmbSheet: View {
-    @StateObject private var store = SmbStore()
+    @StateObject private var store: SmbStore
+    private let initialHost: String
+    private let initialPort: Int
     @Environment(\.dismiss) private var dismiss
+
+    init(initialHost: String = "", initialPort: Int = 445) {
+        self.initialHost = initialHost
+        self.initialPort = initialPort
+        _store = StateObject(wrappedValue: SmbStore())
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.connected == nil {
-                    SmbConnectView(store: store)
+                    SmbConnectView(store: store, initialHost: initialHost, initialPort: initialPort)
                 } else if store.activeShare == nil {
                     SmbSharesView(store: store)
                 } else {
@@ -61,12 +69,24 @@ struct SmbSheet: View {
 
 private struct SmbConnectView: View {
     @ObservedObject var store: SmbStore
-    @State private var host = ""
+    @State private var host: String
     @State private var username = ""
     @State private var password = ""
     @State private var domain = ""
     @State private var anonymous = false
     @State private var pendingForget: SmbRecent?
+
+    init(store: SmbStore, initialHost: String = "", initialPort: Int = 445) {
+        _store = ObservedObject(wrappedValue: store)
+        let trimmed = initialHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            _host = State(initialValue: "")
+        } else if initialPort > 0, initialPort != 445, !trimmed.contains(":") {
+            _host = State(initialValue: "\(trimmed):\(initialPort)")
+        } else {
+            _host = State(initialValue: trimmed)
+        }
+    }
 
     private var trimmedHost: String {
         host.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,7 +1,8 @@
 # Third-party notices
 
 Adb Toolkit is built on the following open-source components.
-Each license text is kept in this repository next to this file.
+License texts saved in this repository are named next to each entry; the
+remaining components link to their upstream license text.
 
 ## iadb-ios (ADB protocol layer)
 - Source: https://github.com/h33h/iadb-ios
@@ -10,6 +11,13 @@ Each license text is kept in this repository next to this file.
 - Local patches: `ADBMessage.version` corrected to `0x01000000`; `isValid`
   checks magic in addition to CRC. Upstream does not ship a release with
   these fixes.
+
+## SwiftTerm (terminal emulator)
+- Source: https://github.com/migueldeicaza/SwiftTerm (exact 1.2.0, SwiftPM)
+- License: MIT, Copyright (c) 2019-2022 Miguel de Icaza and xterm.js authors
+  — see `LICENSE-SwiftTerm.txt`
+- Used for: VT100/xterm terminal engine and iOS terminal view for ADB shell
+  and the SSH terminal (`TerminalView.swift`, `TerminalPane.swift`).
 
 ## UPnPCast (DLNA / UPnP)
 - Source: https://github.com/CreatureSurvive/UPnPCast
@@ -46,9 +54,11 @@ Each license text is kept in this repository next to this file.
 - Used for: SSH transport, key exchange and cryptography underneath Citadel.
   Citadel 0.12.1 pins the Wellz26 fork of `swift-nio-ssh`; the same version
   is pinned explicitly in `Package.swift`. Transitive packages also include
-  swift-atomics, swift-log, BigInt and CCitadelBcrypt (OpenBSD/ISC-style
-  bcrypt implementation for encrypted OpenSSH keys), each under MIT or
-  Apache-2.0 compatible terms.
+  swift-atomics https://github.com/apple/swift-atomics (Apache-2.0),
+  swift-log https://github.com/apple/swift-log (Apache-2.0),
+  BigInt https://github.com/attaswift/BigInt (MIT), and CCitadelBcrypt
+  (bundled in Citadel; OpenBSD/ISC-style bcrypt implementation for encrypted
+  OpenSSH keys).
 
 ## RoyalVNCKit (VNC/RFB client)
 - Source: https://github.com/royalapplications/royalvnc
@@ -67,13 +77,19 @@ Each license text is kept in this repository next to this file.
   (`VNCSession.swift`). The iOS framebuffer view is app-level rendering in
   `RemoteDesktopCanvas.swift` because upstream's iOS view is marked WIP; the
   protocol itself is not reimplemented.
-- Transitive: CryptoSwift
-  https://github.com/krzyzanowskim/CryptoSwift (exact 1.10.0, which includes
-  the FoundationEssentials changes from the former fork branch), zlib-style
-  license — see `LICENSE-CryptoSwift.txt`; D3DES (public domain) and system
-  `libz` on Apple platforms. Cstb https://github.com/troughton/Cstb (MIT /
-  public domain) is not used on Apple platforms and is omitted from the
-  vendored manifest; `LICENSE-Cstb.txt` is retained for reference.
+- Transitive: CryptoSwift (see its own section below); D3DES (public domain,
+  vendored under `ThirdParty/RoyalVNCKit/Sources/d3des`) and system `libz`
+  on Apple platforms. Cstb https://github.com/troughton/Cstb (MIT / public
+  domain) is not used on Apple platforms and is omitted from the vendored
+  manifest; `LICENSE-Cstb.txt` is retained for reference.
+
+## CryptoSwift (RoyalVNCKit dependency)
+- Source: https://github.com/krzyzanowskim/CryptoSwift (exact 1.10.0, SwiftPM)
+- License: zlib-style license, Copyright (C) 2014-3099 Marcin Krzyżanowski
+  — see `LICENSE-CryptoSwift.txt`
+- Used for: AES and related cryptography inside RoyalVNCKit's VNC
+  authentication and DES/AES paths. Version 1.10.0 includes the
+  FoundationEssentials changes from the former royalapplications fork branch.
 
 ## RDPKit (RDP client)
 - Source: https://github.com/steelbrain/RDPKit (exact 0.10.0, SwiftPM)
@@ -82,11 +98,15 @@ Each license text is kept in this repository next to this file.
   decoding, Display Control, clipboard text, keyboard/pointer input
   (`RDPSession.swift`). Pure Swift; no FreeRDP or C RDP core. Standard RDP
   Security is not supported.
-- Transitive: swift-nio (also pinned above); swift-nio-ssl 2.37.5 (Apache-2.0 —
-  see `LICENSE-swift-nio-ssl.txt`; embeds BoringSSL, distributed under the
-  Apache License 2.0); swift-certificates 1.19.4 and swift-asn1 1.6.0
-  (Apache-2.0; swift-certificates is referenced only by swift-nio-ssl's tests,
-  pinned to stay compatible with swift-crypto 3.15.1).
+- Transitive: swift-nio (also pinned above);
+  swift-nio-ssl https://github.com/apple/swift-nio-ssl 2.37.5 (Apache-2.0 —
+  see `LICENSE-swift-nio-ssl.txt`; embeds
+  BoringSSL https://github.com/google/boringssl, distributed under the Apache
+  License 2.0); swift-certificates
+  https://github.com/apple/swift-certificates 1.19.4 and swift-asn1
+  https://github.com/apple/swift-asn1 1.6.0 (Apache-2.0; swift-certificates
+  is referenced only by swift-nio-ssl's tests, pinned to stay compatible with
+  swift-crypto 3.15.1).
 
 ## scrcpy-mobile (live mirroring)
 - Source: https://github.com/wsvn53/scrcpy-mobile
@@ -133,3 +153,11 @@ Each license text is kept in this repository next to this file.
 
 使用者可以据此把 FFmpeg 替换成自己修改的版本并重新构建，这是 LGPL 对静态
 链接分发所要求的权利。
+
+## 设计参考（未复用代码）
+
+局域网扫描的按 IP 归并主机思路参考
+[mDNSShark](https://github.com/Shapehaven-Innovations/mDNSShark)（Apache-2.0），
+Bonjour 服务类型清单与分组展示参考
+[KozBon](https://github.com/kelvinkosbab/KozBon)（MIT）。两者均**未复制代码**、
+**未作为依赖引入**；Bonjour 浏览、SSDP、端口探测均使用本项目已有实现。

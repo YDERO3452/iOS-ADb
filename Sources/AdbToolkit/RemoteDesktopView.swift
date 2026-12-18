@@ -8,8 +8,18 @@ import UIKit
 // 触控转鼠标、键盘与特殊键；RDP 首次/变更证书指纹需确认后才发送凭据。
 
 struct RemoteDesktopSheet: View {
-    @StateObject private var store = RemoteDesktopStore()
+    @StateObject private var store: RemoteDesktopStore
+    private let initialHost: String
+    private let initialPort: Int?
+    private let initialKind: RemoteProtocolKind?
     @Environment(\.dismiss) private var dismiss
+
+    init(initialHost: String = "", initialPort: Int? = nil, initialKind: RemoteProtocolKind? = nil) {
+        self.initialHost = initialHost
+        self.initialPort = initialPort
+        self.initialKind = initialKind
+        _store = StateObject(wrappedValue: RemoteDesktopStore())
+    }
 
     var body: some View {
         Group {
@@ -17,7 +27,10 @@ struct RemoteDesktopSheet: View {
                 RemoteSessionScreen(store: store, session: session)
             } else {
                 NavigationStack {
-                    RemoteConnectView(store: store)
+                    RemoteConnectView(store: store,
+                                      initialHost: initialHost,
+                                      initialPort: initialPort,
+                                      initialKind: initialKind)
                         .background(AppBackground())
                         .navigationTitle("远程桌面")
                         .navigationBarTitleDisplayMode(.inline)
@@ -109,22 +122,35 @@ private struct RemoteConnectView: View {
     @State private var rdpResolution: RDPResolutionOption
     @State private var pendingForget: RemoteHostRecord?
 
-    init(store: RemoteDesktopStore) {
+    init(store: RemoteDesktopStore,
+         initialHost: String = "",
+         initialPort: Int? = nil,
+         initialKind: RemoteProtocolKind? = nil) {
         _store = ObservedObject(wrappedValue: store)
         let draft = store.lastRequest
-        let initialKind = draft?.kind ?? .vnc
-        _kind = State(initialValue: initialKind)
-        _host = State(initialValue: draft?.host ?? "")
-        _portText = State(initialValue: String(draft?.port ?? initialKind.defaultPort))
-        _username = State(initialValue: draft?.username ?? "")
-        _domain = State(initialValue: draft?.domain ?? "")
-        _password = State(initialValue: draft?.password ?? "")
-        _savePassword = State(initialValue: draft?.savePassword ?? true)
-        _saveHost = State(initialValue: draft?.saveHost ?? true)
-        _clipboardEnabled = State(initialValue: draft?.clipboardEnabled ?? (initialKind == .rdp))
-        _vncQuality = State(initialValue: draft?.vncQuality ?? .balanced)
-        _rdpQuality = State(initialValue: draft?.rdpQuality ?? .auto)
-        _rdpResolution = State(initialValue: draft?.rdpResolution ?? .r1280x720)
+        let providedHost = initialHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let useDraft = providedHost.isEmpty
+        let resolvedKind = useDraft
+            ? (draft?.kind ?? initialKind ?? .vnc)
+            : (initialKind ?? draft?.kind ?? .vnc)
+        let resolvedHost = useDraft ? (draft?.host ?? "") : providedHost
+        let resolvedPort = useDraft
+            ? (draft?.port ?? resolvedKind.defaultPort)
+            : (initialPort ?? resolvedKind.defaultPort)
+        _kind = State(initialValue: resolvedKind)
+        _host = State(initialValue: resolvedHost)
+        _portText = State(initialValue: String(resolvedPort))
+        _username = State(initialValue: useDraft ? (draft?.username ?? "") : "")
+        _domain = State(initialValue: useDraft ? (draft?.domain ?? "") : "")
+        _password = State(initialValue: useDraft ? (draft?.password ?? "") : "")
+        _savePassword = State(initialValue: useDraft ? (draft?.savePassword ?? true) : true)
+        _saveHost = State(initialValue: useDraft ? (draft?.saveHost ?? true) : true)
+        _clipboardEnabled = State(initialValue: useDraft
+            ? (draft?.clipboardEnabled ?? (resolvedKind == .rdp))
+            : (resolvedKind == .rdp))
+        _vncQuality = State(initialValue: useDraft ? (draft?.vncQuality ?? .balanced) : .balanced)
+        _rdpQuality = State(initialValue: useDraft ? (draft?.rdpQuality ?? .auto) : .auto)
+        _rdpResolution = State(initialValue: useDraft ? (draft?.rdpResolution ?? .r1280x720) : .r1280x720)
         _pendingForget = State(initialValue: nil)
     }
 

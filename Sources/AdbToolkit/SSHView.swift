@@ -9,8 +9,16 @@ import UniformTypeIdentifiers
 // → 主机指纹首次确认/变更提示 → 复用 SwiftTerm 终端界面。
 
 struct SSHSheet: View {
-    @StateObject private var store = SSHStore()
+    @StateObject private var store: SSHStore
+    private let initialHost: String
+    private let initialPort: Int
     @Environment(\.dismiss) private var dismiss
+
+    init(initialHost: String = "", initialPort: Int = 22) {
+        self.initialHost = initialHost
+        self.initialPort = initialPort
+        _store = StateObject(wrappedValue: SSHStore())
+    }
 
     var body: some View {
         Group {
@@ -18,7 +26,7 @@ struct SSHSheet: View {
                 SSHTerminalScreen(store: store, session: session)
             } else {
                 NavigationStack {
-                    SSHConnectView(store: store)
+                    SSHConnectView(store: store, initialHost: initialHost, initialPort: initialPort)
                         .background(AppBackground())
                         .navigationTitle("SSH 终端")
                         .navigationBarTitleDisplayMode(.inline)
@@ -92,8 +100,8 @@ private enum SSHTime {
 private struct SSHConnectView: View {
     @ObservedObject var store: SSHStore
 
-    @State private var host = ""
-    @State private var portText = "22"
+    @State private var host: String
+    @State private var portText: String
     @State private var username = ""
     @State private var auth: SSHAuthKind = .password
     @State private var password = ""
@@ -104,6 +112,14 @@ private struct SSHConnectView: View {
     @State private var showKeyPicker = false
     @State private var keyImportMessage: String?
     @State private var pendingForget: SSHHostRecord?
+
+    init(store: SSHStore, initialHost: String = "", initialPort: Int = 22) {
+        _store = ObservedObject(wrappedValue: store)
+        let trimmed = initialHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        _host = State(initialValue: trimmed)
+        let resolvedPort = initialPort > 0 ? initialPort : 22
+        _portText = State(initialValue: trimmed.isEmpty ? "22" : String(resolvedPort))
+    }
 
     private var trimmedHost: String {
         host.trimmingCharacters(in: .whitespacesAndNewlines)

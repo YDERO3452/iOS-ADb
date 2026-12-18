@@ -18,10 +18,23 @@
 	<!-- ADB 无线连接与投屏发现都走局域网，mDNS 服务类型漏一个就会
 	     在 browse 时拿到 -65555 (kDNSServiceErr_NoAuth)。 -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于无线连接同一 Wi-Fi 下的安卓设备（ADB）、SSH 主机、远程桌面（VNC / RDP），以及发现电视投屏。</string>
+	<string>用于无线连接同一 Wi-Fi 下的安卓设备（ADB）、SSH 主机、远程桌面（VNC / RDP），以及发现电视投屏和扫描局域网设备。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>
+		<string>_workstation._tcp</string>
+		<string>_device-info._tcp</string>
+		<string>_ssh._tcp</string>
+		<string>_sftp-ssh._tcp</string>
+		<string>_vnc._tcp</string>
+		<string>_rfb._tcp</string>
+		<string>_rdp._tcp</string>
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_pdl-datastream._tcp</string>
+		<string>_scanner._tcp</string>
+		<string>_https._tcp</string>
 		<string>_airplay._tcp</string>
 		<string>_raop._tcp</string>
 		<string>_googlecast._tcp</string>

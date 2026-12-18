@@ -163,18 +163,22 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | 组件 | 用途 | 许可 |
 | --- | --- | --- |
 | [iadb-ios](https://github.com/h33h/iadb-ios) | ADB 传输、配对、shell、sync | MIT |
+| [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) | 终端 VT100/xterm 引擎（ADB shell 与 SSH 终端） | MIT |
 | [scrcpy-mobile](https://github.com/wsvn53/scrcpy-mobile) | iOS 侧 scrcpy 移植 | MIT |
 | [scrcpy](https://github.com/Genymobile/scrcpy) | 镜像内核 | Apache-2.0 |
+| [adb-mobile](https://github.com/wsvn53/adb-mobile) | 镜像用 ADB 客户端、TLS 配对、mDNS 与传输 | Apache-2.0（含 AOSP 代码） |
 | [SDL3](https://github.com/libsdl-org/SDL) | 窗口与事件 | zlib |
-| FFmpeg | 解码 | LGPL-2.1+（静态链接，`scripts/` 下有重建脚本） |
+| [FFmpeg](https://ffmpeg.org/) | 解码 | LGPL-2.1+（静态链接，`scripts/` 下有重建脚本） |
 | [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | 设备描述、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 | [AMSMB2](https://github.com/amosavian/AMSMB2) | SMB2/3 局域网文件访问（封装 [libsmb2](https://github.com/sahlberg/libsmb2)） | MIT；libsmb2 LGPL-2.1+ |
 | [Citadel](https://github.com/orlandos-nl/Citadel) | SSH 连接、认证、OpenSSH 私钥解析与 PTY | MIT |
-| [SwiftNIO SSH](https://github.com/Wellz26/swift-nio-ssh) / SwiftNIO / SwiftCrypto | SSH 传输、事件循环与密码学 | Apache-2.0 |
+| [SwiftNIO SSH](https://github.com/Wellz26/swift-nio-ssh) / [SwiftNIO](https://github.com/apple/swift-nio) / [SwiftCrypto](https://github.com/apple/swift-crypto) | SSH 传输、事件循环与密码学 | Apache-2.0 |
 | [RoyalVNCKit](https://github.com/royalapplications/royalvnc) | VNC/RFB 协议、编码、认证与帧缓冲（归档仓库；vendored 到 `ThirdParty/RoyalVNCKit`，commit 090b96ed，改用 CryptoSwift 1.10.0） | MIT |
+| [CryptoSwift](https://github.com/krzyzanowskim/CryptoSwift) | RoyalVNCKit 的 AES 等加密实现 | zlib |
 | [RDPKit](https://github.com/steelbrain/RDPKit) | RDP 协议、CredSSP/NLA、图形解码与剪贴板 | MIT |
-| [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | RDPKit 的 TLS 传输（含 BoringSSL） | Apache-2.0 |
+| [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | RDPKit 的 TLS 传输（含 [BoringSSL](https://github.com/google/boringssl)） | Apache-2.0 |
+| [Swift Certificates](https://github.com/apple/swift-certificates) / [Swift ASN.1](https://github.com/apple/swift-asn1) | 固定传递依赖版本（证书 / ASN.1） | Apache-2.0 |
 
 iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isValid` 增加 magic 校验（上游未发布含修复的版本）。
 

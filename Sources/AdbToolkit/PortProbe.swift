@@ -26,6 +26,114 @@ enum PortProbe {
         var aliveHostList: [String] = []
     }
 
+    struct MultiResult: Sendable {
+        var aliveHosts: Set<String> = []
+        var openPorts: [String: Set<UInt16>] = [:]
+        var scanned: Int = 0
+    }
+
+    /// 局域网扫描用：先用 80/445 等少量端口把 ARP 表和在线状态打出来，
+    /// 再只对在线主机探剩余端口，返回在线主机与每台主机的开放端口。
+    static func scanMulti(hosts: [String],
+                          ports: [UInt16],
+                          timeout: TimeInterval = 0.9,
+                          warmupTimeout: TimeInterval = 1.05,
+                          concurrency: Int = 96,
+                          progress: @Sendable (Double) -> Void = { _ in },
+                          isCancelled: @Sendable () -> Bool = { false }) async -> MultiResult {
+        var result = MultiResult()
+        let uniqueHosts = Array(Set(hosts)).sorted()
+        let uniquePorts = Array(Set(ports)).sorted()
+        guard !uniqueHosts.isEmpty, !uniquePorts.isEmpty else { return result }
+
+        let preferredWarm = [UInt16(80), UInt16(445), UInt16(22)].filter { uniquePorts.contains($0) }
+        let warmPorts = Array((preferredWarm.isEmpty ? uniquePorts : preferredWarm).prefix(2))
+        let plannedTotal = max(uniqueHosts.count * uniquePorts.count, 1)
+        var done = 0
+        progress(0)
+
+        let warmPairs = uniqueHosts.flatMap { host in warmPorts.map { (host, $0) } }
+        let warm = await probeBatch(pairs: warmPairs, timeout: warmupTimeout,
+                                    concurrency: concurrency, isCancelled: isCancelled)
+        var alive = Set<String>()
+        for (host, port, outcome) in warm.results {
+            done += 1
+            switch outcome {
+            case .open:
+                alive.insert(host)
+                result.openPorts[host, default: []].insert(port)
+            case .refused:
+                alive.insert(host)
+            case .timeout, .unreachable, .failed:
+                break
+            }
+            progress(min(0.95, Double(done) / Double(plannedTotal)))
+        }
+        result.aliveHosts = alive
+        result.scanned = done
+
+        guard !warm.cancelled, !isCancelled(), !alive.isEmpty else {
+            if !isCancelled() { progress(1) }
+            return result
+        }
+
+        let remaining = uniquePorts.filter { !warmPorts.contains($0) }
+        if !remaining.isEmpty {
+            let pairs = alive.sorted().flatMap { host in remaining.map { (host, $0) } }
+            let deep = await probeBatch(pairs: pairs, timeout: timeout,
+                                        concurrency: concurrency, isCancelled: isCancelled)
+            for (host, port, outcome) in deep.results {
+                done += 1
+                if outcome == .open {
+                    result.openPorts[host, default: []].insert(port)
+                }
+                progress(min(0.99, Double(done) / Double(plannedTotal)))
+            }
+            result.scanned = done
+        }
+        if !isCancelled() { progress(1) }
+        return result
+    }
+
+    private struct ProbeBatchOutcome {
+        var results: [(String, UInt16, ProbeResult)] = []
+        var cancelled = false
+    }
+
+    private static func probeBatch(pairs: [(String, UInt16)],
+                                   timeout: TimeInterval,
+                                   concurrency: Int,
+                                   isCancelled: @Sendable () -> Bool) async -> ProbeBatchOutcome {
+        var outcome = ProbeBatchOutcome()
+        guard !pairs.isEmpty else { return outcome }
+        outcome.results.reserveCapacity(pairs.count)
+
+        await withTaskGroup(of: (String, UInt16, ProbeResult).self) { group in
+            var iterator = pairs.makeIterator()
+            let limit = min(max(concurrency, 1), pairs.count)
+            for _ in 0..<limit {
+                guard let pair = iterator.next() else { break }
+                group.addTask {
+                    (pair.0, pair.1, await probeAsync(host: pair.0, port: pair.1, timeout: timeout))
+                }
+            }
+            while let item = await group.next() {
+                if isCancelled() {
+                    outcome.cancelled = true
+                    group.cancelAll()
+                    break
+                }
+                outcome.results.append(item)
+                if let next = iterator.next() {
+                    group.addTask {
+                        (next.0, next.1, await probeAsync(host: next.0, port: next.1, timeout: timeout))
+                    }
+                }
+            }
+        }
+        return outcome
+    }
+
     /// 只探一个端口能不能连上，ADB 用自己的网段扫描，不借用 DLNA 的发现结果
     static func canConnect(host: String, port: UInt16, timeout: TimeInterval = 0.35) async -> Bool {
         if case .open = await probeAsync(host: host, port: port, timeout: timeout) { return true }

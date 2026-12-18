@@ -296,6 +296,7 @@ struct AdbView: View {
                             deviceList
                             scanStatus
                             VStack(spacing: 12) {
+                                lanScannerCard
                                 smbCard
                                 sshCard
                                 remoteDesktopCard
@@ -323,6 +324,7 @@ struct AdbView: View {
                 FilePreviewScreen(adb: adb, target: target)
             }
             .sheet(isPresented: $adb.showLocalFiles) { LocalFilesSheet(adb: adb) }
+            .sheet(isPresented: $adb.showLANScanner) { LANScannerSheet() }
             .sheet(isPresented: $adb.showSmb) { SmbSheet() }
             .fullScreenCover(isPresented: $adb.showSSH) { SSHSheet() }
             .fullScreenCover(isPresented: $adb.showRemoteDesktop) { RemoteDesktopSheet() }
@@ -550,6 +552,52 @@ struct AdbView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.md3ContainerLow)
         }
+    }
+
+    /// 局域网扫描不依赖 ADB 设备，未连接控制台首页也要有显眼入口
+    private var lanScannerCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            adb.showLANScanner = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3PrimaryContainer)
+                    Image(systemName: "wifi")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("局域网扫描")
+                        .font(MDType.title)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text("发现同一 Wi-Fi 下的设备、开放服务与摄像头/电视")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.md3Outline)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+                                       shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        .accessibilityLabel("局域网扫描")
+        .accessibilityHint("扫描同一 Wi-Fi 下的设备与开放服务，不需要连接 ADB 设备")
     }
 
     /// SMB 不依赖 ADB 设备，未连接控制台首页也要有显眼入口
