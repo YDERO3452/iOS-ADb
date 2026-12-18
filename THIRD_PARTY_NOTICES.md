@@ -24,6 +24,13 @@ Each license text is kept in this repository next to this file.
 - Used for: the local HTTP file server the TV pulls media from
   (HTTP/1.1, Range / 206, HEAD, content types).
 
+## AMSMB2 (SMB2/3 client)
+- Source: https://github.com/amosavian/AMSMB2 (exact 4.0.3, SwiftPM)
+- License: MIT; wraps libsmb2 (https://github.com/sahlberg/libsmb2),
+  licensed LGPL-2.1-or-later — see upstream repositories for license texts.
+- Used for: SMB2/3 LAN file browsing, text preview and download
+  (`SmbStore.swift`, `SmbView.swift`).
+
 ## scrcpy-mobile (live mirroring)
 - Source: https://github.com/wsvn53/scrcpy-mobile
 - License: MIT, Copyright (c) 2022 Ethan — see `LICENSE-scrcpy-mobile.txt`

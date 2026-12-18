@@ -26,6 +26,8 @@ let package = Package(
         .package(url: "https://github.com/CreatureSurvive/UPnPCast.git", from: "1.0.0"),
         // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
+        // SMB2/3 客户端：包装 libsmb2（LGPL-2.1），不自研 SMB 协议；锁定当前稳定版 4.0.3
+        .package(url: "https://github.com/amosavian/AMSMB2.git", exact: "4.0.3"),
     ],
     targets: [
         .target(
@@ -61,6 +63,7 @@ let package = Package(
                 "ScrcpyBridge",
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),
+                .product(name: "AMSMB2", package: "AMSMB2"),
             ],
             path: "Sources/AdbToolkit",
             resources: [

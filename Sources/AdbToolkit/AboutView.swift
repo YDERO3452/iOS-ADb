@@ -39,6 +39,10 @@ struct AboutView: View {
                                   use: "局域网 HTTP 文件服务（Range / 206）",
                                   note: nil)
                         MDDivider()
+                        component("AMSMB2", source: "amosavian/AMSMB2",
+                                  use: "SMB2/3 局域网文件访问（封装 libsmb2）",
+                                  note: "libsmb2 为 LGPL-2.1+；版本锁定 4.0.3", license: "MIT")
+                        MDDivider()
                         component("scrcpy-mobile", source: "wsvn53/scrcpy-mobile",
                                   use: "实时镜像运行时、ADB 与 SDL 集成", note: nil, license: "MIT")
                         MDDivider()

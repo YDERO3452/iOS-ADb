@@ -21,6 +21,7 @@
 	<string>用于无线连接同一 Wi-Fi 下的安卓设备（ADB），以及发现电视投屏。</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_smb._tcp</string>
 		<string>_airplay._tcp</string>
 		<string>_raop._tcp</string>
 		<string>_googlecast._tcp</string>

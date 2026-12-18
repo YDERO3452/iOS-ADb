@@ -1,0 +1,560 @@
+import SwiftUI
+
+// MARK: - SMB 局域网文件界面（MD3）
+//
+// 主机列表/手动 IP → 登录（含匿名）→ 共享 → 目录（面包屑/搜索/配置文件过滤）
+// → 文本预览 / 下载到本机 / 分享导出。
+
+struct SmbSheet: View {
+    @StateObject private var store = SmbStore()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.connected == nil {
+                    SmbConnectView(store: store)
+                } else if store.activeShare == nil {
+                    SmbSharesView(store: store)
+                } else {
+                    SmbDirectoryView(store: store)
+                }
+            }
+            .background(Color.md3Surface.ignoresSafeArea())
+            .navigationTitle(store.activeShare ?? "SMB 局域网文件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if store.activeShare != nil {
+                        Button {
+                            store.backToShares()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .foregroundStyle(Color.md3Primary)
+                        }
+                        .accessibilityLabel("返回共享列表")
+                    } else if store.connected != nil {
+                        Button("断开") { store.disconnect() }
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3Primary)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3Primary)
+                }
+            }
+        }
+        .alert(item: $store.error) { err in
+            Alert(title: Text(err.title), message: Text(err.detail),
+                  dismissButton: .default(Text("好")))
+        }
+        .onDisappear { store.stopScan() }
+    }
+}
+
+// MARK: - 连接 / 登录
+
+private struct SmbConnectView: View {
+    @ObservedObject var store: SmbStore
+    @State private var host = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var domain = ""
+    @State private var anonymous = false
+    @State private var pendingForget: SmbRecent?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !store.recents.isEmpty {
+                    MDSection("最近连接", footer: "长按可删除已保存的凭据") {
+                        ForEach(store.recents) { recent in
+                            Button {
+                                fill(recent)
+                            } label: {
+                                MDRow(recent.label, symbol: "externaldrive.connected.to.line.below") {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    pendingForget = recent
+                                } label: {
+                                    Label("删除凭据", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MDSection("局域网主机") {
+                    if store.discovered.isEmpty {
+                        MDRow(store.scanning ? "正在扫描 _smb._tcp…" : "没扫到主机，可手动输入 IP",
+                              symbol: "wifi") {
+                            if store.scanning { ProgressView() }
+                        }
+                    } else {
+                        ForEach(store.discovered) { found in
+                            Button {
+                                host = found.name
+                            } label: {
+                                MDRow(found.name, symbol: "desktopcomputer") {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    MDButton(title: store.scanning ? "重新扫描" : "扫描局域网",
+                             symbol: "arrow.clockwise", style: .tonal) {
+                        store.startScan()
+                    }
+                }
+
+                MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只存本机 Keychain。") {
+                    MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
+                                  text: $host, keyboard: .numbersAndPunctuation, mono: true)
+                    HStack {
+                        Text("匿名登录")
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurface)
+                        Spacer()
+                        MDSwitch(isOn: $anonymous)
+                    }
+                    if !anonymous {
+                        MDFilledField(label: "账号", placeholder: "用户名", text: $username)
+                        MDFilledField(label: "密码", placeholder: "密码",
+                                      text: $password, secure: true)
+                        MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
+                                      text: $domain)
+                    }
+                    MDButton(title: store.connecting ? "连接中…" : "连接",
+                             symbol: "network", style: .filled) {
+                        Task {
+                            await store.connect(host: host, username: username,
+                                                password: password, domain: domain,
+                                                anonymous: anonymous)
+                        }
+                    }
+                    .disabled(store.connecting
+                              || host.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(16)
+        }
+        .onAppear { store.startScan() }
+        .alert(item: $pendingForget) { recent in
+            Alert(title: Text("删除凭据"),
+                  message: Text("删除「\(recent.label)」的最近连接和已保存密码？"),
+                  primaryButton: .destructive(Text("删除")) { store.forget(recent) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
+    }
+
+    private func fill(_ recent: SmbRecent) {
+        host = recent.port == 445 ? recent.host : "\(recent.host):\(recent.port)"
+        username = recent.username
+        domain = recent.domain
+        anonymous = recent.anonymous
+        password = store.savedPassword(for: recent) ?? ""
+        if recent.anonymous || !password.isEmpty {
+            Task {
+                await store.connect(host: host, username: username,
+                                    password: password, domain: domain,
+                                    anonymous: anonymous)
+            }
+        }
+    }
+}
+
+// MARK: - 共享列表
+
+private struct SmbSharesView: View {
+    @ObservedObject var store: SmbStore
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let conn = store.connected {
+                    Text(conn.label)
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .padding(.leading, 4)
+                }
+                MDSection("共享文件夹") {
+                    if store.shares.isEmpty {
+                        MDRow("这个主机没有可访问的共享", symbol: "folder") { EmptyView() }
+                    } else {
+                        ForEach(store.shares) { share in
+                            Button {
+                                Task { await store.openShare(share) }
+                            } label: {
+                                MDRow(share.name, symbol: "folder.fill") {
+                                    if store.loadingDirectory {
+                                        ProgressView()
+                                    } else {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.loadingDirectory)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+}
+
+// MARK: - 目录浏览
+
+private struct SmbDirectoryView: View {
+    @ObservedObject var store: SmbStore
+    @State private var query = ""
+    @State private var configOnly = false
+    @State private var sort: SmbSort = .name
+    @State private var visibleCount = 200
+    @State private var previewEntry: SmbEntry?
+    @State private var shareFile: ShareFile?
+    @State private var toast: String?
+
+    private var visible: [SmbEntry] {
+        Array(store.sortedEntries(sort: sort, query: query, configOnly: configOnly)
+            .prefix(visibleCount))
+    }
+    private var total: Int {
+        store.sortedEntries(sort: sort, query: query, configOnly: configOnly).count
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            breadcrumbs
+            MDSearchField(text: $query, placeholder: "在当前目录搜索文件名")
+                .padding(.horizontal, 16)
+            HStack(spacing: 8) {
+                MDChip(title: "配置文件", selected: configOnly) {
+                    configOnly.toggle()
+                    visibleCount = 200
+                }
+                ForEach(SmbSort.allCases, id: \.self) { option in
+                    MDChip(title: option.rawValue, selected: sort == option) {
+                        sort = option
+                    }
+                }
+                Spacer()
+                Button {
+                    Task { await store.loadDirectory(path: store.currentPath) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(Color.md3Primary)
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("刷新")
+            }
+            .padding(.horizontal, 16)
+
+            if let name = store.downloadingName {
+                HStack(spacing: 10) {
+                    ProgressView(value: store.downloadProgress)
+                        .tint(Color.md3Primary)
+                    Text("下载 \(name) \(Int(store.downloadProgress * 100))%")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                    Button("取消") { store.cancelDownload() }
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3Error)
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if store.loadingDirectory {
+                Spacer()
+                ProgressView("读取目录…")
+                Spacer()
+            } else if visible.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: query.isEmpty && !configOnly
+                          ? "folder" : "magnifyingglass")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    Text(query.isEmpty && !configOnly
+                         ? "空目录" : "没有匹配的文件")
+                        .font(MDType.body)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    if configOnly {
+                        Text("已开启「配置文件」过滤，只显示配置类扩展名")
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                    }
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(visible) { entry in
+                            row(entry)
+                        }
+                        if total > visibleCount {
+                            MDButton(title: "加载更多（\(visibleCount)/\(total)）",
+                                     style: .tonal) {
+                                visibleCount += 200
+                            }
+                            .padding(.top, 8)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+        .padding(.top, 10)
+        .sheet(item: $previewEntry) { entry in
+            SmbPreviewView(store: store, entry: entry)
+        }
+        .sheet(item: $shareFile) { file in
+            ActivityShareSheet(items: [file.url])
+                .presentationDetents([.medium, .large])
+        }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                Text(toast)
+                    .font(MDType.label)
+                    .foregroundStyle(Color.md3OnSurface)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.md3ContainerHigh))
+                    .padding(.bottom, 20)
+            }
+        }
+    }
+
+    private var breadcrumbs: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(Array(store.breadcrumbs.enumerated()), id: \.offset) { idx, crumb in
+                    if idx > 0 {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                    }
+                    Button(crumb.label) {
+                        visibleCount = 200
+                        Task { await store.loadDirectory(path: crumb.path) }
+                    }
+                    .font(MDType.label)
+                    .foregroundStyle(idx == store.breadcrumbs.count - 1
+                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                    .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ entry: SmbEntry) -> some View {
+        Button {
+            if entry.isDirectory {
+                visibleCount = 200
+                query = ""
+                Task {
+                    await store.loadDirectory(path: store.childPath(of: entry))
+                }
+            } else if entry.isTextFile {
+                previewEntry = entry
+            } else {
+                toast = "二进制文件不能预览，长按可下载或分享"
+                clearToastLater()
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: entry.isDirectory
+                      ? "folder.fill"
+                      : (entry.isConfigFile ? "doc.text.fill" : "doc"))
+                    .font(.system(size: 22))
+                    .foregroundStyle(entry.isDirectory || entry.isConfigFile
+                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .font(MDType.body)
+                        .foregroundStyle(Color.md3OnSurface)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !entry.isDirectory {
+                        Text(subtitle(entry))
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                    }
+                }
+                Spacer()
+                if entry.isDirectory {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if !entry.isDirectory {
+                Button {
+                    download(entry, shareAfter: false)
+                } label: {
+                    Label("下载到本机", systemImage: "arrow.down.circle")
+                }
+                Button {
+                    download(entry, shareAfter: true)
+                } label: {
+                    Label("下载并分享", systemImage: "square.and.arrow.up")
+                }
+                if entry.isTextFile {
+                    Button {
+                        previewEntry = entry
+                    } label: {
+                        Label("预览", systemImage: "eye")
+                    }
+                }
+            }
+        }
+    }
+
+    private func subtitle(_ entry: SmbEntry) -> String {
+        var parts = [ByteCountFormatter.string(
+            fromByteCount: entry.size, countStyle: .file)]
+        if let modified = entry.modified {
+            parts.append(modified.formatted(
+                date: .abbreviated, time: .shortened))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func download(_ entry: SmbEntry, shareAfter: Bool) {
+        Task {
+            if let url = await store.download(entry: entry) {
+                if shareAfter {
+                    shareFile = ShareFile(url: url)
+                } else {
+                    toast = "已下载到本机文件：\(url.lastPathComponent)"
+                    clearToastLater()
+                }
+            }
+        }
+    }
+
+    private func clearToastLater() {
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            toast = nil
+        }
+    }
+}
+
+// MARK: - 文本预览
+
+private struct SmbPreviewView: View {
+    @ObservedObject var store: SmbStore
+    var entry: SmbEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String?
+    @State private var truncated = false
+    @State private var loadError: String?
+    @State private var shareFile: ShareFile?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let text {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if truncated {
+                                Text("文件较大，只预览前 256KB。完整内容请下载后查看。")
+                                    .font(MDType.label)
+                                    .foregroundStyle(Color.md3Error)
+                            }
+                            // 长文本不开整段 textSelection，sheet 会卡死（仓库规矩）
+                            Text(text.isEmpty ? "（空文件）" : text)
+                                .font(MDType.mono)
+                                .foregroundStyle(Color.md3OnSurface)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(16)
+                    }
+                } else if let loadError {
+                    VStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Color.md3Error)
+                        Text(loadError)
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .multilineTextAlignment(.center)
+                        MDButton(title: "重试", style: .tonal) { load() }
+                    }
+                    .padding(24)
+                } else {
+                    ProgressView("读取中…")
+                }
+            }
+            .background(Color.md3Surface.ignoresSafeArea())
+            .navigationTitle(entry.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task {
+                            if let url = await store.download(entry: entry) {
+                                shareFile = ShareFile(url: url)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(Color.md3Primary)
+                    }
+                    .accessibilityLabel("下载并分享")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3Primary)
+                }
+            }
+        }
+        .sheet(item: $shareFile) { file in
+            ActivityShareSheet(items: [file.url])
+                .presentationDetents([.medium, .large])
+        }
+        .onAppear { load() }
+    }
+
+    private func load() {
+        text = nil
+        loadError = nil
+        Task {
+            do {
+                let result = try await store.previewText(entry: entry)
+                text = result.text
+                truncated = result.truncated
+            } catch {
+                loadError = SmbStore.classify(
+                    error, context: "预览 \(entry.name)").title
+            }
+        }
+    }
+}
