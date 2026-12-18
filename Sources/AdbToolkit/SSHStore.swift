@@ -808,8 +808,8 @@ final class SSHStore: ObservableObject {
         } catch let info as SSHErrorInfo {
             error = info
             return
-        } catch {
-            error = Self.classify(error, host: host, port: normalized.port,
+        } catch let caught {
+            error = Self.classify(caught, host: host, port: normalized.port,
                                   username: username, auth: normalized.auth)
             return
         }
