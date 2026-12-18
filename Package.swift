@@ -28,6 +28,13 @@ let package = Package(
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
         // SMB2/3 客户端：包装 libsmb2（LGPL-2.1），不自研 SMB 协议；锁定当前稳定版 4.0.3
         .package(url: "https://github.com/amosavian/AMSMB2.git", exact: "4.0.3"),
+        // SSH 终端：Citadel（MIT）封装 NIOSSH，提供密码/密钥认证、PTY 与 OpenSSH 私钥解析；
+        // 不手写 SSH 协议。锁定 0.12.1，其 Manifest 指定 Wellz26/swift-nio-ssh fork，这里一并锁版本。
+        .package(url: "https://github.com/orlandos-nl/Citadel.git", exact: "0.12.1"),
+        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", exact: "0.3.8"),
+        // Citadel 公开 API 暴露 NIO / Crypto 类型，App 直接用类型需显式声明并锁版本
+        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"),
     ],
     targets: [
         .target(
@@ -64,6 +71,10 @@ let package = Package(
                 .product(name: "UPnPCast", package: "UPnPCast"),
                 .product(name: "FlyingFox", package: "FlyingFox"),
                 .product(name: "AMSMB2", package: "AMSMB2"),
+                .product(name: "Citadel", package: "Citadel"),
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "NIO", package: "swift-nio"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             path: "Sources/AdbToolkit",
             resources: [

@@ -71,21 +71,9 @@ struct TerminalView: View {
 
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    keyButton("Ctrl-C", "\u{03}")
-                    keyButton("Ctrl-D", "\u{04}")
-                    keyButton("Tab", "\t")
-                    keyButton("Esc", "\u{1b}")
-                    keyButton("←", "\u{1b}[D")
-                    keyButton("↑", "\u{1b}[A")
-                    keyButton("↓", "\u{1b}[B")
-                    keyButton("→", "\u{1b}[C")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+            TerminalKeyBar(isConnected: session.isConnected) { sequence in
+                session.send(text: sequence)
             }
-            .background(bg)
 
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
@@ -113,23 +101,6 @@ struct TerminalView: View {
             }
         }
         .onDisappear { session.disconnect() }
-    }
-
-    private func keyButton(_ title: String, _ sequence: String) -> some View {
-        Button {
-            session.send(text: sequence)
-        } label: {
-            Text(title)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.08)))
-        }
-        .buttonStyle(.plain)
-        .disabled(!session.isConnected)
-        .opacity(session.isConnected ? 1 : 0.4)
     }
 
     private func tool(_ title: String, action: @escaping () -> Void) -> some View {

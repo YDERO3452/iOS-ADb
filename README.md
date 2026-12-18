@@ -53,6 +53,7 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 - 上传与下载都有进度和取消，取消上传会清掉设备端的半截文件
 - 「文件」页顶部有「本机」入口，列出 App 内所有下载 / 截图 / 录屏，可直接预览、分享、删除
 - 「文件」页顶部「SMB」入口：访问局域网电脑的 SMB 共享（Bonjour `_smb._tcp` 发现或手动 IP，匿名/账号登录，密码存 Keychain），浏览共享与目录、按配置文件扩展名过滤、文本预览（前 256KB，UTF-8/GB18030）、下载到本机并分享
+- 控制台首页「SSH 终端」卡片（与 SMB 同级，无需连接 ADB）：主机列表（保存/最近）、密码或 OpenSSH Ed25519 私钥登录（凭据存 Keychain，私钥支持文件导入/粘贴与口令）、10 秒连接超时与失败分类、主机指纹首次确认/变更拦截、断开/重连，复用 SwiftTerm 终端面板
 - logcat 实时流、等级过滤、清空
 
 ### 控制
@@ -138,6 +139,8 @@ Sources/AdbToolkit/
 ├── MediaServer.swift / MediaPrep.swift / SOAP.swift / WebDAV.swift       投屏数据链路
 ├── SmbStore.swift         SMB 客户端：发现/登录/Keychain/浏览/预览/下载
 ├── SmbView.swift          SMB 局域网文件界面
+├── SSHStore.swift         SSH 客户端：Keychain/主机指纹/失败分类/PTY 会话
+├── SSHView.swift          SSH 主机列表、连接表单与终端界面
 └── AboutView.swift        版本与开源许可
 Info.plist                  App 级 Info.plist 键（xtool.yml infoPath 合并）
 ADBKit/                     ADB 协议层独立 SwiftPM 包（iadb-ios，含本地补丁）与单元测试
@@ -159,6 +162,8 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | 设备描述、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 | [AMSMB2](https://github.com/amosavian/AMSMB2) | SMB2/3 局域网文件访问（封装 [libsmb2](https://github.com/sahlberg/libsmb2)） | MIT；libsmb2 LGPL-2.1+ |
+| [Citadel](https://github.com/orlandos-nl/Citadel) | SSH 连接、认证、OpenSSH 私钥解析与 PTY | MIT |
+| [SwiftNIO SSH](https://github.com/Wellz26/swift-nio-ssh) / SwiftNIO / SwiftCrypto | SSH 传输、事件循环与密码学 | Apache-2.0 |
 
 iadb-ios 有本地补丁：`ADBMessage.version` 修正为 `0x01000000`，`isValid` 增加 magic 校验（上游未发布含修复的版本）。
 

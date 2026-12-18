@@ -45,6 +45,7 @@ final class AdbModel: ObservableObject {
     @Published var showNewDir = false
     @Published var showLocalFiles = false
     @Published var showSmb = false
+    @Published var showSSH = false
 
     // MARK: - 设备/录屏状态
 

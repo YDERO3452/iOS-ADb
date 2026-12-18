@@ -3,11 +3,75 @@ import UIKit
 @preconcurrency import SwiftTerm
 import ADBKit
 
+/// SwiftTerm 终端面板认的会话接口：ADB shell 与 SSH shell 共用同一套渲染/输入管线。
+@MainActor
+protocol TerminalPaneSession: AnyObject {
+    func attach(_ view: SwiftTerm.TerminalView)
+}
+
+/// 终端页暗色配色，ADB 与 SSH 终端共用，避免两处色值漂移。
+enum TerminalPalette {
+    static let background = Color(red: 0.035, green: 0.037, blue: 0.043)
+    static let ink = Color(white: 0.86)
+    static let dim = Color(white: 0.5)
+    static let separator = Color.white.opacity(0.08)
+    static let keyFill = Color.white.opacity(0.08)
+    static let connected = Color(red: 0.45, green: 0.85, blue: 0.55)
+}
+
+/// 底部常用控制键条：ADB shell 与 SSH 终端共用。
+struct TerminalKeyBar: View {
+    let isConnected: Bool
+    let onSend: (String) -> Void
+
+    private struct KeyItem: Identifiable {
+        let id: String
+        let sequence: String
+    }
+
+    private let keys: [KeyItem] = [
+        KeyItem(id: "Ctrl-C", sequence: "\u{03}"),
+        KeyItem(id: "Ctrl-D", sequence: "\u{04}"),
+        KeyItem(id: "Tab", sequence: "\t"),
+        KeyItem(id: "Esc", sequence: "\u{1b}"),
+        KeyItem(id: "←", sequence: "\u{1b}[D"),
+        KeyItem(id: "↑", sequence: "\u{1b}[A"),
+        KeyItem(id: "↓", sequence: "\u{1b}[B"),
+        KeyItem(id: "→", sequence: "\u{1b}[C"),
+    ]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(keys) { key in
+                    Button {
+                        onSend(key.sequence)
+                    } label: {
+                        Text(key.id)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(TerminalPalette.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(TerminalPalette.keyFill))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!isConnected)
+                    .opacity(isConnected ? 1 : 0.4)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(TerminalPalette.background)
+    }
+}
+
 /// 一条真正的 adb shell PTY 会话：设备支持 shell_v2 时走 `shell,v2,pty`，
 /// 键盘输入按 shell 协议包分帧，窗口变化发 WINCH 包；老设备回退裸 `shell:` PTY。
 /// 设备输出喂给 SwiftTerm，光标、ANSI 颜色和键盘序列都由 SwiftTerm 处理。
 @MainActor
-final class TerminalSession: NSObject, ObservableObject {
+final class TerminalSession: NSObject, ObservableObject, TerminalPaneSession {
     @Published private(set) var isConnected = false
     @Published private(set) var status = "未连接"
 
@@ -391,9 +455,15 @@ extension TerminalSession: @preconcurrency SwiftTerm.TerminalViewDelegate {
     func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
 }
 
-/// SwiftTerm 的 UIKit 视图包成 SwiftUI
+/// SwiftTerm 的 UIKit 视图包成 SwiftUI；ADB shell 与 SSH shell 共用。
 struct TerminalPane: UIViewRepresentable {
-    let session: TerminalSession
+    let session: any TerminalPaneSession
+
+    final class Coordinator {
+        var attached: ObjectIdentifier?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
         let view = SwiftTerm.TerminalView(
@@ -402,10 +472,17 @@ struct TerminalPane: UIViewRepresentable {
         )
         view.nativeBackgroundColor = UIColor(red: 0.035, green: 0.037, blue: 0.043, alpha: 1)
         view.nativeForegroundColor = UIColor(white: 0.86, alpha: 1)
+        context.coordinator.attached = ObjectIdentifier(session as AnyObject)
         session.attach(view)
         DispatchQueue.main.async { view.becomeFirstResponder() }
         return view
     }
 
-    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {}
+    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {
+        // SSH 重连会换一个新的会话对象，复用同一个 SwiftTerm 视图时必须重新挂 delegate
+        let id = ObjectIdentifier(session as AnyObject)
+        guard context.coordinator.attached != id else { return }
+        context.coordinator.attached = id
+        session.attach(uiView)
+    }
 }

@@ -31,6 +31,25 @@ Each license text is kept in this repository next to this file.
 - Used for: SMB2/3 LAN file browsing, text preview and download
   (`SmbStore.swift`, `SmbView.swift`).
 
+## Citadel (SSH client)
+- Source: https://github.com/orlandos-nl/Citadel (exact 0.12.1, SwiftPM)
+- License: MIT, Copyright (c) 2022 Orlandos — see `LICENSE-Citadel.txt`
+- Used for: SSH client connection, password / Ed25519 key authentication,
+  OpenSSH private-key parsing and PTY shell channels (`SSHStore.swift`
+  wraps it; the SSH protocol itself is not reimplemented).
+
+## SwiftNIO SSH (fork) / SwiftNIO / SwiftCrypto
+- Source: https://github.com/Wellz26/swift-nio-ssh (exact 0.3.8)
+- Source: https://github.com/apple/swift-nio (exact 2.106.1)
+- Source: https://github.com/apple/swift-crypto (exact 3.15.1)
+- License: Apache License 2.0 — see `LICENSE-swift-nio-ssh.txt`
+- Used for: SSH transport, key exchange and cryptography underneath Citadel.
+  Citadel 0.12.1 pins the Wellz26 fork of `swift-nio-ssh`; the same version
+  is pinned explicitly in `Package.swift`. Transitive packages also include
+  swift-atomics, swift-log, BigInt and CCitadelBcrypt (OpenBSD/ISC-style
+  bcrypt implementation for encrypted OpenSSH keys), each under MIT or
+  Apache-2.0 compatible terms.
+
 ## scrcpy-mobile (live mirroring)
 - Source: https://github.com/wsvn53/scrcpy-mobile
 - License: MIT, Copyright (c) 2022 Ethan — see `LICENSE-scrcpy-mobile.txt`

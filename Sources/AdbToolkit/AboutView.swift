@@ -43,6 +43,15 @@ struct AboutView: View {
                                   use: "SMB2/3 局域网文件访问（封装 libsmb2）",
                                   note: "libsmb2 为 LGPL-2.1+；版本锁定 4.0.3", license: "MIT")
                         MDDivider()
+                        component("Citadel", source: "orlandos-nl/Citadel",
+                                  use: "SSH 连接、认证、OpenSSH 私钥解析与 PTY",
+                                  note: "底层 NIOSSH 来自 Wellz26 fork；锁定 Citadel 0.12.1", license: "MIT")
+                        MDDivider()
+                        component("SwiftNIO SSH / NIO / Crypto",
+                                  source: "Wellz26/swift-nio-ssh · apple/swift-nio · apple/swift-crypto",
+                                  use: "SSH 传输协议、事件循环与密码学",
+                                  note: "锁定 0.3.8 / 2.106.1 / 3.15.1", license: "Apache 2.0")
+                        MDDivider()
                         component("scrcpy-mobile", source: "wsvn53/scrcpy-mobile",
                                   use: "实时镜像运行时、ADB 与 SDL 集成", note: nil, license: "MIT")
                         MDDivider()
