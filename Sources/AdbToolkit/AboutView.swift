@@ -54,7 +54,7 @@ struct AboutView: View {
                         MDDivider()
                         component("RoyalVNCKit", source: "royalapplications/royalvnc",
                                   use: "VNC/RFB 协议、编码、认证与剪贴板",
-                                  note: "MIT；仓库已归档，按 commit 090b96ed 固定", license: "MIT")
+                                  note: "MIT；仓库已归档，vendored（commit 090b96ed）", license: "MIT")
                         MDDivider()
                         component("RDPKit", source: "steelbrain/RDPKit",
                                   use: "RDP 协议、CredSSP/NLA、图形解码与剪贴板",

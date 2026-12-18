@@ -53,22 +53,27 @@ Each license text is kept in this repository next to this file.
 ## RoyalVNCKit (VNC/RFB client)
 - Source: https://github.com/royalapplications/royalvnc
 - License: MIT, Copyright (c) 2025 Royal Apps — see `LICENSE-RoyalVNCKit.txt`
-- Pin: commit `090b96eddeee183e9fec293c5cd881d302a4349d` (upstream repository
-  archived; its `Package.swift` uses `unsafeFlags`, which SwiftPM permits only
-  for branch/revision checkouts, so the revision is pinned instead of a tag).
-  The package exports a dynamic library product; xtool embeds it under
-  `Frameworks/` (`PackLib` handles `.dynamicLibrary`).
+- Vendored: `ThirdParty/RoyalVNCKit` is the source at commit
+  `090b96eddeee183e9fec293c5cd881d302a4349d` (upstream repository archived).
+  Only its `Package.swift` differs: CryptoSwift uses upstream 1.10.0 instead
+  of the `royalapplications/CryptoSwift` `foundationessentials` branch (the
+  xtool-generated `.xtool-tmp` builder package has no `Package.resolved`, so
+  SwiftPM precomputation rejects branch requirements), and the non-Apple-only
+  Cstb/stb_image dependency and demo executables are omitted. The package
+  exports a dynamic library product; xtool embeds it under `Frameworks/`
+  (`PackLib` handles `.dynamicLibrary`).
 - Used for: RFB protocol, frame encodings, VNC / Apple Remote Desktop /
   UltraVNC authentication, framebuffer storage and clipboard redirection
   (`VNCSession.swift`). The iOS framebuffer view is app-level rendering in
   `RemoteDesktopCanvas.swift` because upstream's iOS view is marked WIP; the
   protocol itself is not reimplemented.
-- Transitive: CryptoSwift fork
-  https://github.com/royalapplications/CryptoSwift (branch
-  `foundationessentials`), zlib-style license — see `LICENSE-CryptoSwift.txt`;
-  Cstb https://github.com/troughton/Cstb (MIT / public domain, used only on
-  non-Apple platforms) — see `LICENSE-Cstb.txt`; D3DES (public domain) and
-  system `libz` on Apple platforms.
+- Transitive: CryptoSwift
+  https://github.com/krzyzanowskim/CryptoSwift (exact 1.10.0, which includes
+  the FoundationEssentials changes from the former fork branch), zlib-style
+  license — see `LICENSE-CryptoSwift.txt`; D3DES (public domain) and system
+  `libz` on Apple platforms. Cstb https://github.com/troughton/Cstb (MIT /
+  public domain) is not used on Apple platforms and is omitted from the
+  vendored manifest; `LICENSE-Cstb.txt` is retained for reference.
 
 ## RDPKit (RDP client)
 - Source: https://github.com/steelbrain/RDPKit (exact 0.10.0, SwiftPM)

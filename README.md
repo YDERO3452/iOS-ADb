@@ -172,7 +172,7 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [AMSMB2](https://github.com/amosavian/AMSMB2) | SMB2/3 局域网文件访问（封装 [libsmb2](https://github.com/sahlberg/libsmb2)） | MIT；libsmb2 LGPL-2.1+ |
 | [Citadel](https://github.com/orlandos-nl/Citadel) | SSH 连接、认证、OpenSSH 私钥解析与 PTY | MIT |
 | [SwiftNIO SSH](https://github.com/Wellz26/swift-nio-ssh) / SwiftNIO / SwiftCrypto | SSH 传输、事件循环与密码学 | Apache-2.0 |
-| [RoyalVNCKit](https://github.com/royalapplications/royalvnc) | VNC/RFB 协议、编码、认证与帧缓冲（归档仓库，revision 固定） | MIT |
+| [RoyalVNCKit](https://github.com/royalapplications/royalvnc) | VNC/RFB 协议、编码、认证与帧缓冲（归档仓库；vendored 到 `ThirdParty/RoyalVNCKit`，commit 090b96ed，改用 CryptoSwift 1.10.0） | MIT |
 | [RDPKit](https://github.com/steelbrain/RDPKit) | RDP 协议、CredSSP/NLA、图形解码与剪贴板 | MIT |
 | [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | RDPKit 的 TLS 传输（含 BoringSSL） | Apache-2.0 |
 

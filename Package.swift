@@ -43,10 +43,14 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.19.4"),
         .package(url: "https://github.com/apple/swift-asn1.git", exact: "1.6.0"),
         // 远程桌面 VNC：RoyalVNCKit（MIT）实现 VNC/RFB 编解码、认证、帧缓冲与输入，不自研协议。
-        // 上游已归档；Manifest 带 unsafeFlags(-enable-library-evolution)，SwiftPM 只允许
-        // branch/revision 依赖携带 unsafeFlags，因此固定到最后一个提交而不是版本 tag。
-        .package(url: "https://github.com/royalapplications/royalvnc.git",
-                 revision: "090b96eddeee183e9fec293c5cd881d302a4349d"),
+        // 上游已归档且清单把 CryptoSwift 指向 fork 的 foundationessentials 分支；xtool 生成的
+        // .xtool-tmp 构建包不写 Package.resolved，branch 检查在 SwiftPM 预计算阶段会报
+        // different revision-based requirement。因此源码按 commit 090b96ed vendored 到
+        // ThirdParty/RoyalVNCKit，仅把清单改为 CryptoSwift exact 1.10.0（上游已合入同样的
+        // FoundationEssentials 改动），保持 iOS 17 与 VNCSession 现有行为不变。
+        .package(path: "ThirdParty/RoyalVNCKit"),
+        // 仅用于固定 vendored RoyalVNCKit 的传递依赖版本
+        .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", exact: "1.10.0"),
     ],
     targets: [
         .target(
@@ -90,7 +94,7 @@ let package = Package(
                 .product(name: "RDPKit", package: "RDPKit"),
                 // 仅用于固定 RDPKit 传递依赖版本，App 不直接调用 NIOSSL
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
-                .product(name: "RoyalVNCKit", package: "royalvnc"),
+                .product(name: "RoyalVNCKit", package: "RoyalVNCKit"),
             ],
             path: "Sources/AdbToolkit",
             resources: [
