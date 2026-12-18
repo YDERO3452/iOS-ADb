@@ -50,7 +50,10 @@ struct SmbSheet: View {
             Alert(title: Text(err.title), message: Text(err.detail),
                   dismissButton: .default(Text("好")))
         }
-        .onDisappear { store.stopScan() }
+        .onDisappear {
+            store.stopScan()
+            store.cancelAll()
+        }
     }
 }
 
@@ -228,16 +231,19 @@ private struct SmbDirectoryView: View {
     @State private var previewEntry: SmbEntry?
     @State private var shareFile: ShareFile?
     @State private var toast: String?
+    @State private var selecting = false
+    @State private var selection: Set<String> = []
+    @State private var toastToken = 0
 
-    private var visible: [SmbEntry] {
-        Array(store.sortedEntries(sort: sort, query: query, configOnly: configOnly)
-            .prefix(visibleCount))
-    }
-    private var total: Int {
-        store.sortedEntries(sort: sort, query: query, configOnly: configOnly).count
+    private var selectedEntries: [SmbEntry] {
+        store.entries.filter { selection.contains($0.name) }
     }
 
     var body: some View {
+        // 过滤+排序只算一次，大目录下别在每次渲染里重复排序。
+        let allEntries = store.sortedEntries(
+            sort: sort, query: query, configOnly: configOnly)
+        let visibleEntries = Array(allEntries.prefix(visibleCount))
         VStack(spacing: 10) {
             breadcrumbs
             MDSearchField(text: $query, placeholder: "在当前目录搜索文件名")
@@ -264,6 +270,27 @@ private struct SmbDirectoryView: View {
             }
             .padding(.horizontal, 16)
 
+            if selecting {
+                HStack(spacing: 8) {
+                    Text("已选 \(selectedEntries.count) 项")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurface)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    MDChip(title: "全选", selected: false) { selectAll() }
+                    MDChip(title: "清空", selected: false) {
+                        selection.removeAll()
+                    }
+                    MDButton(title: "打包", symbol: "archivebox", style: .filled) {
+                        startPack(selectedEntries)
+                    }
+                    .disabled(selectedEntries.isEmpty
+                              || store.packProgress != nil
+                              || store.downloadingName != nil)
+                }
+                .padding(.horizontal, 16)
+            }
+
             if let name = store.downloadingName {
                 HStack(spacing: 10) {
                     ProgressView(value: store.downloadProgress)
@@ -279,11 +306,40 @@ private struct SmbDirectoryView: View {
                 .padding(.horizontal, 16)
             }
 
+            if let pack = store.packProgress {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        if pack.phase == .downloading {
+                            ProgressView(value: pack.fraction)
+                                .tint(Color.md3Primary)
+                        } else {
+                            ProgressView()
+                                .tint(Color.md3Primary)
+                        }
+                        Text(packHeadline(pack))
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .lineLimit(1)
+                        Button("取消") { store.cancelPack() }
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3Error)
+                    }
+                    if pack.phase == .downloading, !pack.currentItem.isEmpty {
+                        Text(pack.currentItem)
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
             if store.loadingDirectory {
                 Spacer()
                 ProgressView("读取目录…")
                 Spacer()
-            } else if visible.isEmpty {
+            } else if visibleEntries.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: query.isEmpty && !configOnly
@@ -304,11 +360,11 @@ private struct SmbDirectoryView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(visible) { entry in
+                        ForEach(visibleEntries) { entry in
                             row(entry)
                         }
-                        if total > visibleCount {
-                            MDButton(title: "加载更多（\(visibleCount)/\(total)）",
+                        if allEntries.count > visibleCount {
+                            MDButton(title: "加载更多（\(visibleCount)/\(allEntries.count)）",
                                      style: .tonal) {
                                 visibleCount += 200
                             }
@@ -327,6 +383,61 @@ private struct SmbDirectoryView: View {
         .sheet(item: $shareFile) { file in
             ActivityShareSheet(items: [file.url])
                 .presentationDetents([.medium, .large])
+        }
+        .alert("打包下载确认", isPresented: Binding(
+            get: { store.pendingPack != nil },
+            set: { if !$0 { store.pendingPack = nil } }
+        ), presenting: store.pendingPack) { plan in
+            Button("取消", role: .cancel) { store.pendingPack = nil }
+            Button("继续打包") {
+                store.pendingPack = nil
+                Task { await runPack(plan) }
+            }
+        } message: { plan in
+            Text("\(plan.title)：\(plan.summary)。先下载到临时目录再压缩为 zip，完成后弹出系统分享。")
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        startPack([])
+                    } label: {
+                        Label("打包下载当前目录", systemImage: "archivebox")
+                    }
+                    .disabled(store.entries.isEmpty
+                              || store.packProgress != nil
+                              || store.downloadingName != nil)
+                    Divider()
+                    if selecting {
+                        Button {
+                            exitSelection()
+                        } label: {
+                            Label("退出多选", systemImage: "xmark.circle")
+                        }
+                    } else {
+                        Button {
+                            enterSelection()
+                        } label: {
+                            Label("多选打包", systemImage: "checkmark.circle")
+                        }
+                        .disabled(store.entries.isEmpty
+                                  || store.packProgress != nil
+                                  || store.downloadingName != nil)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(Color.md3Primary)
+                }
+                .accessibilityLabel("目录菜单")
+            }
+        }
+        .onChange(of: store.currentPath) { _, _ in
+            if selecting { exitSelection() }
+        }
+        .onChange(of: query) { _, _ in visibleCount = 200 }
+        .onChange(of: store.entries.map(\.name)) { _, names in
+            // 刷新后已不存在的选中项清掉，计数与打包范围保持真实。
+            selection.formIntersection(Set(names))
         }
         .overlay(alignment: .bottom) {
             if let toast {
@@ -367,6 +478,10 @@ private struct SmbDirectoryView: View {
     @ViewBuilder
     private func row(_ entry: SmbEntry) -> some View {
         Button {
+            if selecting {
+                toggleSelection(entry)
+                return
+            }
             if entry.isDirectory {
                 visibleCount = 200
                 query = ""
@@ -401,7 +516,13 @@ private struct SmbDirectoryView: View {
                     }
                 }
                 Spacer()
-                if entry.isDirectory {
+                if selecting {
+                    Image(systemName: selection.contains(entry.name)
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(selection.contains(entry.name)
+                                         ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                } else if entry.isDirectory {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.md3OnSurfaceVariant)
@@ -409,21 +530,44 @@ private struct SmbDirectoryView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .background {
+                if selecting && selection.contains(entry.name) {
+                    RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
+                        .fill(Color.md3SecondaryContainer)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if !entry.isDirectory {
+            if selecting {
+                Button {
+                    toggleSelection(entry)
+                } label: {
+                    Label(selection.contains(entry.name) ? "取消选择" : "选择",
+                          systemImage: selection.contains(entry.name)
+                            ? "minus.circle" : "checkmark.circle")
+                }
+            } else if entry.isDirectory {
+                Button {
+                    startPack([entry])
+                } label: {
+                    Label("打包下载", systemImage: "archivebox")
+                }
+                .disabled(store.packProgress != nil || store.downloadingName != nil)
+            } else {
                 Button {
                     download(entry, shareAfter: false)
                 } label: {
                     Label("下载到本机", systemImage: "arrow.down.circle")
                 }
+                .disabled(store.packProgress != nil || store.downloadingName != nil)
                 Button {
                     download(entry, shareAfter: true)
                 } label: {
                     Label("下载并分享", systemImage: "square.and.arrow.up")
                 }
+                .disabled(store.packProgress != nil || store.downloadingName != nil)
                 if entry.isTextFile {
                     Button {
                         previewEntry = entry
@@ -458,10 +602,71 @@ private struct SmbDirectoryView: View {
         }
     }
 
+    private func enterSelection() {
+        selecting = true
+        selection.removeAll()
+    }
+
+    private func exitSelection() {
+        selecting = false
+        selection.removeAll()
+    }
+
+    private func toggleSelection(_ entry: SmbEntry) {
+        if selection.contains(entry.name) {
+            selection.remove(entry.name)
+        } else {
+            selection.insert(entry.name)
+        }
+    }
+
+    private func selectAll() {
+        selection = Set(store.sortedEntries(
+            sort: sort, query: query, configOnly: configOnly).map(\.name))
+    }
+
+    private func startPack(_ entries: [SmbEntry]) {
+        Task {
+            guard let plan = await store.preparePack(entries: entries) else { return }
+            exitSelection()
+            if plan.isLarge {
+                store.pendingPack = plan
+            } else {
+                await runPack(plan)
+            }
+        }
+    }
+
+    private func runPack(_ plan: SmbPackPlan) async {
+        if let url = await store.runPack(plan) {
+            shareFile = ShareFile(url: url)
+            toast = "已打包 \(plan.items.count) 个文件，可在分享面板导出"
+            clearToastLater()
+        }
+    }
+
+    private func packHeadline(_ pack: SmbPackProgress) -> String {
+        let doneSize = ByteCountFormatter.string(
+            fromByteCount: pack.bytesDone, countStyle: .file)
+        let totalSize = ByteCountFormatter.string(
+            fromByteCount: pack.bytesTotal, countStyle: .file)
+        switch pack.phase {
+        case .scanning:
+            return "扫描 \(pack.title)：已发现 \(pack.filesTotal) 个文件 · \(totalSize)"
+        case .downloading:
+            let percent = Int(pack.fraction * 100)
+            return "打包 \(pack.title) \(pack.filesDone)/\(pack.filesTotal) · \(doneSize)/\(totalSize) \(percent)%"
+        case .zipping:
+            return "压缩 \(pack.title)…（\(pack.filesTotal) 个文件 · \(totalSize)）"
+        }
+    }
+
     private func clearToastLater() {
+        toastToken += 1
+        let token = toastToken
         Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            toast = nil
+            if token == toastToken { toast = nil }
         }
     }
 }
@@ -476,6 +681,7 @@ private struct SmbPreviewView: View {
     @State private var truncated = false
     @State private var loadError: String?
     @State private var shareFile: ShareFile?
+    @State private var loading = false
 
     var body: some View {
         NavigationStack {
@@ -527,6 +733,8 @@ private struct SmbPreviewView: View {
                         Image(systemName: "square.and.arrow.up")
                             .foregroundStyle(Color.md3Primary)
                     }
+                    .disabled(store.packProgress != nil
+                              || store.downloadingName != nil)
                     .accessibilityLabel("下载并分享")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -544,13 +752,18 @@ private struct SmbPreviewView: View {
     }
 
     private func load() {
+        guard !loading else { return }
+        loading = true
         text = nil
         loadError = nil
         Task {
+            defer { loading = false }
             do {
                 let result = try await store.previewText(entry: entry)
                 text = result.text
                 truncated = result.truncated
+            } catch let previewError as SmbPreviewError {
+                loadError = previewError.errorDescription
             } catch {
                 loadError = SmbStore.classify(
                     error, context: "预览 \(entry.name)").title

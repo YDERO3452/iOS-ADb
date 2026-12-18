@@ -63,6 +63,74 @@ final class SmbCancelBox: @unchecked Sendable {
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
 }
 
+/// 进度回调节流：避免大文件下载时高频回调刷爆 MainActor。
+final class SmbThrottleBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastEmit: TimeInterval = 0
+    func shouldEmit(interval: TimeInterval = 0.1) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now - lastEmit >= interval else { return false }
+        lastEmit = now
+        return true
+    }
+}
+
+struct SmbPackItem: Sendable {
+    let remotePath: String
+    let relativePath: String
+    let size: Int64
+}
+
+private struct SmbPackScanNode {
+    let remote: String
+    let relative: String
+    let isDirectory: Bool
+    let size: Int64
+    var depth: Int = 0
+}
+
+struct SmbPackPlan: Identifiable, Sendable {
+    let id = UUID()
+    let title: String
+    let rootPath: String
+    let items: [SmbPackItem]
+    /// zip 内要保留的空目录（相对路径），否则空子目录结构会丢。
+    let directories: [String]
+    let totalBytes: Int64
+
+    /// 超过任一阈值先弹确认，避免误点大目录把流量和存储跑满。
+    static let largeFileCount = 100
+    static let largeByteLimit: Int64 = 100 * 1024 * 1024
+
+    var isLarge: Bool {
+        items.count >= Self.largeFileCount || totalBytes >= Self.largeByteLimit
+    }
+
+    var summary: String {
+        let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        return "共 \(items.count) 个文件，约 \(size)"
+    }
+}
+
+struct SmbPackProgress: Equatable {
+    enum Phase: Equatable { case scanning, downloading, zipping }
+    var title: String
+    var phase: Phase
+    var currentItem: String = ""
+    var filesDone: Int = 0
+    var filesTotal: Int = 0
+    var bytesDone: Int64 = 0
+    var bytesTotal: Int64 = 0
+
+    var fraction: Double {
+        if bytesTotal > 0 { return min(1, Double(bytesDone) / Double(bytesTotal)) }
+        if filesTotal > 0 { return min(1, Double(filesDone) / Double(filesTotal)) }
+        return 0
+    }
+}
+
 // MARK: - Keychain
 
 enum SmbKeychain {
@@ -135,8 +203,16 @@ final class SmbStore: ObservableObject {
     private var downloadBox: SmbCancelBox?
     private var downloadTask: Task<URL?, Never>?
 
+    // 文件夹打包下载
+    @Published var packProgress: SmbPackProgress?
+    @Published var pendingPack: SmbPackPlan?
+    private var packBox: SmbCancelBox?
+    private var packing = false
+
     private var manager: SMB2Manager?
     private var browser: NWBrowser?
+    /// 目录加载代次：快速切换目录时旧请求晚返回不能覆盖新目录。
+    private var directoryGeneration = 0
     private static let recentsKey = "smb.recents.v1"
 
     init() {
@@ -182,19 +258,65 @@ final class SmbStore: ObservableObject {
 
     // MARK: 连接 / 登录
 
-    /// host 可带端口（192.168.1.10:445）；port 参数优先于 host 里的。
+    /// host 可带端口（192.168.1.10:445），host 里的端口优先于 port 参数。
+    /// 容忍用户粘贴的 smb:// 前缀、尾随路径/斜杠、[IPv6]:port 写法；
+    /// 端口不合法（非数字、越界）时回落到 port 参数，不拼坏 URL。
     static func parseHost(_ raw: String, port: Int) -> (host: String, port: Int) {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        if let idx = trimmed.lastIndex(of: ":"),
-           let p = Int(trimmed[trimmed.index(after: idx)...]),
-           !trimmed[..<idx].contains(":") {
-            return (String(trimmed[..<idx]), p)
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let scheme = s.range(of: "://") {
+            s = String(s[scheme.upperBound...])
         }
-        return (trimmed, port)
+        if let slash = s.firstIndex(of: "/"), !s.hasPrefix("[") {
+            s = String(s[..<slash])
+        }
+        s = s.trimmingCharacters(in: .whitespaces)
+        func validPort(_ text: Substring) -> Int? {
+            guard let p = Int(text), (1...65535).contains(p) else { return nil }
+            return p
+        }
+        if s.hasPrefix("[") {
+            // [::1] 或 [::1]:445
+            if let close = s.firstIndex(of: "]") {
+                let host = String(s[s.index(after: s.startIndex)..<close])
+                let rest = s[s.index(after: close)...]
+                if rest.hasPrefix(":"), let p = validPort(rest.dropFirst()) {
+                    return (host, p)
+                }
+                return (host, port)
+            }
+            return (s, port)
+        }
+        if let idx = s.lastIndex(of: ":"),
+           !s[..<idx].contains(":"),
+           let p = validPort(s[s.index(after: idx)...]) {
+            return (String(s[..<idx]).trimmingCharacters(in: .whitespaces), p)
+        }
+        return (s, port)
     }
 
-    func connect(host rawHost: String, port: Int = 445, username: String,
-                 password: String, domain: String, anonymous: Bool) async {
+    /// 服务端返回的条目名不能带路径分隔符，否则落盘/打包时会穿越出目标目录。
+    static func isSafeEntryName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\\")
+            && !name.contains("\0")
+    }
+
+    /// 把任意标题变成可落盘的文件名（去掉分隔符等危险字符）。
+    static func sanitizedFileName(_ name: String) -> String {
+        var cleaned = name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespaces)
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        return cleaned.isEmpty ? "SMB" : cleaned
+    }
+
+    func connect(host rawHost: String, port: Int = 445, username rawUsername: String,
+                 password: String, domain rawDomain: String, anonymous: Bool) async {
+        guard !connecting else { return }
+        let username = rawUsername.trimmingCharacters(in: .whitespaces)
+        let domain = rawDomain.trimmingCharacters(in: .whitespaces)
         let (host, realPort) = Self.parseHost(rawHost, port: port)
         guard !host.isEmpty else {
             error = SmbErrorInfo(title: "主机为空", detail: "请输入 IP 或主机名。")
@@ -223,7 +345,9 @@ final class SmbStore: ObservableObject {
         mgr.timeout = 15
         do {
             let list = try await mgr.listShares()
+            let old = manager
             manager = mgr
+            if let old { Task { try? await old.disconnectShare(gracefully: true) } }
             let recent = SmbRecent(host: host, port: realPort, username: username,
                                    domain: domain, anonymous: anonymous)
             connected = recent
@@ -233,17 +357,36 @@ final class SmbStore: ObservableObject {
             currentPath = "/"
             entries = []
             remember(recent)
-            if !anonymous && !password.isEmpty {
-                SmbKeychain.save(password: password, host: host, username: username)
+            if !anonymous {
+                if password.isEmpty {
+                    // 空密码登录成功说明旧密码已失效，别留着自动填充。
+                    SmbKeychain.delete(host: host, username: username)
+                } else {
+                    SmbKeychain.save(password: password, host: host, username: username)
+                }
             }
         } catch {
             manager = nil
             connected = nil
+            shares = []
+            activeShare = nil
+            entries = []
+            currentPath = "/"
             self.error = Self.classify(error, context: "登录 \(host)")
         }
     }
 
+    /// 取消进行中的下载与打包（断开连接、关闭页面时调用，
+    /// 否则任务会拿着旧 manager 在后台继续跑完且无处汇报）。
+    func cancelAll() {
+        downloadBox?.cancel()
+        packBox?.cancel()
+        pendingPack = nil
+    }
+
     func disconnect() {
+        cancelAll()
+        directoryGeneration += 1
         let mgr = manager
         manager = nil
         connected = nil
@@ -293,20 +436,26 @@ final class SmbStore: ObservableObject {
 
     func openShare(_ share: SmbShare) async {
         guard let manager else { return }
+        directoryGeneration += 1
+        let generation = directoryGeneration
         loadingDirectory = true
         error = nil
-        defer { loadingDirectory = false }
+        defer { if generation == directoryGeneration { loadingDirectory = false } }
         do {
             try await manager.connectShare(name: share.name)
+            guard generation == directoryGeneration else { return }
             activeShare = share.name
             currentPath = "/"
             await loadDirectory(path: "/")
         } catch {
+            guard generation == directoryGeneration else { return }
             self.error = Self.classify(error, context: "打开共享 \(share.name)")
         }
     }
 
     func backToShares() {
+        directoryGeneration += 1
+        loadingDirectory = false
         activeShare = nil
         entries = []
         currentPath = "/"
@@ -314,15 +463,18 @@ final class SmbStore: ObservableObject {
 
     func loadDirectory(path: String) async {
         guard let manager, activeShare != nil else { return }
+        directoryGeneration += 1
+        let generation = directoryGeneration
         loadingDirectory = true
         error = nil
-        defer { loadingDirectory = false }
+        defer { if generation == directoryGeneration { loadingDirectory = false } }
         do {
             let raw = try await manager.contentsOfDirectory(atPath: path)
+            guard generation == directoryGeneration else { return }
             currentPath = path
             entries = raw.compactMap { dict in
                 guard let name = dict[.nameKey] as? String,
-                      name != ".", name != ".." else { return nil }
+                      Self.isSafeEntryName(name) else { return nil }
                 let isDir = (dict[.isDirectoryKey] as? Bool) ?? false
                 let size = (dict[.fileSizeKey] as? NSNumber)?.int64Value ?? 0
                 let modified = dict[.contentModificationDateKey] as? Date
@@ -330,7 +482,8 @@ final class SmbStore: ObservableObject {
                                 modified: modified)
             }
         } catch {
-            entries = []
+            guard generation == directoryGeneration else { return }
+            // 失败时保留旧目录列表与路径一致，不要伪装成空目录。
             self.error = Self.classify(error, context: "读取目录 \(path)")
         }
     }
@@ -370,7 +523,17 @@ final class SmbStore: ObservableObject {
         let data = try await manager.contents(
             atPath: childPath(of: entry), range: ..<limit)
         let truncated = entry.size > Int64(limit)
+        if data.prefix(8192).contains(0) { throw SmbPreviewError.binary }
         if let s = String(data: data, encoding: .utf8) { return (s, truncated) }
+        // 截断可能切在多字节字符中间：先削掉尾部不完整字节再试 UTF-8，
+        // 否则整段会被误判成 GB18030 乱码。
+        if truncated {
+            for drop in 1...3 where data.count > drop {
+                if let s = String(data: data.dropLast(drop), encoding: .utf8) {
+                    return (s, truncated)
+                }
+            }
+        }
         let gb = String.Encoding(
             rawValue: CFStringConvertEncodingToNSStringEncoding(
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
@@ -380,18 +543,12 @@ final class SmbStore: ObservableObject {
 
     /// 下载到 Documents（重名加后缀），带进度与取消。返回落盘 URL，取消/失败返回 nil。
     func download(entry: SmbEntry) async -> URL? {
-        guard let manager else { return nil }
+        // 防重入：与打包/另一下载并发会互相覆盖取消标记和进度。
+        guard let manager, downloadingName == nil, packProgress == nil,
+              !packing else { return nil }
         let docs = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
-        var dest = docs.appendingPathComponent(entry.name)
-        let base = dest.deletingPathExtension().lastPathComponent
-        let ext = dest.pathExtension
-        var n = 1
-        while FileManager.default.fileExists(atPath: dest.path) {
-            let name = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
-            dest = docs.appendingPathComponent(name)
-            n += 1
-        }
+        let dest = Self.uniqueFileURL(in: docs, name: entry.name, ext: "")
         let box = SmbCancelBox()
         downloadBox = box
         downloadingName = entry.name
@@ -404,12 +561,15 @@ final class SmbStore: ObservableObject {
         let path = childPath(of: entry)
         let task = Task<URL?, Never> { [weak self] in
             do {
+                let knownSize = entry.size
                 try await manager.downloadItem(atPath: path, to: dest) { bytes, total in
                     if box.isCancelled { return false }
-                    if total > 0 {
-                        let p = Double(bytes) / Double(total)
+                    let denominator = total > 0 ? total : knownSize
+                    if denominator > 0 {
+                        let p = min(1, Double(bytes) / Double(denominator))
                         Task { @MainActor [weak self] in
-                            self?.downloadProgress = p
+                            guard let self, self.downloadBox === box else { return }
+                            self.downloadProgress = p
                         }
                     }
                     return true
@@ -430,6 +590,277 @@ final class SmbStore: ObservableObject {
 
     func cancelDownload() {
         downloadBox?.cancel()
+    }
+
+    // MARK: 文件夹打包下载
+
+    static func uniqueFileURL(in directory: URL, name: String, ext: String) -> URL {
+        let fm = FileManager.default
+        let base = sanitizedFileName(name)
+        var dest = directory.appendingPathComponent(
+            ext.isEmpty ? base : "\(base).\(ext)")
+        let stem = dest.deletingPathExtension().lastPathComponent
+        let suffix = dest.pathExtension
+        var n = 1
+        while fm.fileExists(atPath: dest.path) {
+            let fileName = suffix.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(suffix)"
+            dest = directory.appendingPathComponent(fileName)
+            n += 1
+        }
+        return dest
+    }
+
+    /// 递归扫描目录生成打包计划。entries 为空表示当前目录；单个文件夹入口传
+    /// 单元素数组。zip 内保留所选条目名与文件夹结构，同名冲突自动加序号。
+    /// 大目录由界面用 pendingPack 弹确认后，再调 runPack。
+    func preparePack(entries: [SmbEntry]) async -> SmbPackPlan? {
+        guard let manager, activeShare != nil else { return nil }
+        guard !packing, packProgress == nil, downloadingName == nil else { return nil }
+        let title: String
+        let rootPath: String
+        var roots: [SmbPackScanNode] = []
+        if entries.isEmpty {
+            if currentPath == "/" {
+                title = activeShare ?? "SMB"
+                rootPath = "/"
+            } else {
+                title = (currentPath as NSString).lastPathComponent
+                rootPath = currentPath
+            }
+            roots = [SmbPackScanNode(remote: rootPath, relative: "",
+                                     isDirectory: true, size: 0)]
+        } else {
+            title = entries.count == 1
+                ? entries[0].name : "已选 \(entries.count) 项"
+            rootPath = entries.count == 1
+                ? childPath(of: entries[0]) : currentPath
+            var usedNames: Set<String> = []
+            for entry in entries {
+                let relative = Self.uniquePackName(entry.name, used: &usedNames)
+                roots.append(SmbPackScanNode(
+                    remote: childPath(of: entry),
+                    relative: relative,
+                    isDirectory: entry.isDirectory,
+                    size: entry.size))
+            }
+        }
+        let box = SmbCancelBox()
+        let throttle = SmbThrottleBox()
+        packing = true
+        packBox = box
+        var progress = SmbPackProgress(title: title, phase: .scanning)
+        packProgress = progress
+        defer {
+            packing = false
+            packBox = nil
+            if packProgress?.phase == .scanning { packProgress = nil }
+        }
+
+        var items: [SmbPackItem] = []
+        var directories: [String] = []
+        var totalBytes: Int64 = 0
+        var stack = Array(roots.reversed())
+        do {
+            while let node = stack.popLast() {
+                if box.isCancelled { return nil }
+                // 防符号链接/联接点成环和超大目录把扫描跑爆内存。
+                guard node.depth <= 64, items.count <= 20000 else {
+                    throw NSError(
+                        domain: "SmbPack", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey:
+                            "目录层级太深或文件太多（超过 20000 个），请分批打包"])
+                }
+                if node.isDirectory, !node.relative.isEmpty {
+                    directories.append(node.relative)
+                }
+                if !node.isDirectory {
+                    items.append(SmbPackItem(remotePath: node.remote,
+                                             relativePath: node.relative,
+                                             size: node.size))
+                    totalBytes += node.size
+                    if throttle.shouldEmit() || stack.isEmpty {
+                        progress.currentItem = node.relative
+                        progress.filesTotal = items.count
+                        progress.bytesTotal = totalBytes
+                        packProgress = progress
+                    }
+                    continue
+                }
+                let raw = try await manager.contentsOfDirectory(atPath: node.remote)
+                var subdirs: [SmbPackScanNode] = []
+                for dict in raw {
+                    guard let childName = dict[.nameKey] as? String,
+                          Self.isSafeEntryName(childName) else { continue }
+                    let remote = node.remote == "/"
+                        ? "/" + childName : node.remote + "/" + childName
+                    let relative = node.relative.isEmpty
+                        ? childName : node.relative + "/" + childName
+                    let isDirectory = (dict[.isDirectoryKey] as? Bool) ?? false
+                    if isDirectory {
+                        subdirs.append(SmbPackScanNode(
+                            remote: remote, relative: relative,
+                            isDirectory: true, size: 0, depth: node.depth + 1))
+                    } else {
+                        let size = (dict[.fileSizeKey] as? NSNumber)?.int64Value ?? 0
+                        items.append(SmbPackItem(remotePath: remote,
+                                                 relativePath: relative,
+                                                 size: size))
+                        totalBytes += size
+                    }
+                }
+                stack.append(contentsOf: subdirs.sorted {
+                    $0.relative.localizedStandardCompare($1.relative) == .orderedAscending
+                }.reversed())
+                if throttle.shouldEmit() || stack.isEmpty {
+                    progress.currentItem = node.relative
+                    progress.filesTotal = items.count
+                    progress.bytesTotal = totalBytes
+                    packProgress = progress
+                }
+            }
+        } catch {
+            if !box.isCancelled {
+                self.error = Self.classify(error, context: "扫描 \(title)")
+            }
+            return nil
+        }
+        guard !box.isCancelled else { return nil }
+        guard !items.isEmpty else {
+            self.error = SmbErrorInfo(
+                title: "打包下载失败",
+                detail: entries.count > 1
+                    ? "所选条目里没有可下载的文件"
+                    : "「\(title)」里没有可下载的文件")
+            return nil
+        }
+        items.sort {
+            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+        }
+        progress.currentItem = ""
+        progress.filesTotal = items.count
+        progress.bytesTotal = totalBytes
+        packProgress = progress
+        return SmbPackPlan(title: title, rootPath: rootPath,
+                           items: items, directories: directories,
+                           totalBytes: totalBytes)
+    }
+
+    /// zip 内条目名去重（不区分大小写），保留扩展名。
+    private static func uniquePackName(_ name: String, used: inout Set<String>) -> String {
+        var candidate = name
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        let base = ext.isEmpty ? name : ns.deletingPathExtension
+        var index = 2
+        while used.contains(candidate.lowercased()) {
+            candidate = ext.isEmpty
+                ? "\(base) (\(index))" : "\(base) (\(index)).\(ext)"
+            index += 1
+        }
+        used.insert(candidate.lowercased())
+        return candidate
+    }
+
+    /// 执行打包：逐文件下载到临时目录 → 系统压缩 zip → 存到 Documents。返回 zip URL。
+    func runPack(_ plan: SmbPackPlan) async -> URL? {
+        guard let manager else { return nil }
+        guard !packing else { return nil }
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(
+            "smb-pack-\(UUID().uuidString)", isDirectory: true)
+        let payload = staging.appendingPathComponent(
+            Self.sanitizedFileName(plan.title), isDirectory: true)
+        let box = SmbCancelBox()
+        let throttle = SmbThrottleBox()
+        packing = true
+        packBox = box
+        var progress = SmbPackProgress(
+            title: plan.title, phase: .downloading,
+            filesTotal: plan.items.count, bytesTotal: plan.totalBytes)
+        packProgress = progress
+        defer {
+            packing = false
+            packBox = nil
+            packProgress = nil
+            try? fm.removeItem(at: staging)
+        }
+        var zipURL: URL?
+        do {
+            try fm.createDirectory(at: payload, withIntermediateDirectories: true)
+            for directory in plan.directories {
+                try fm.createDirectory(
+                    at: payload.appendingPathComponent(directory),
+                    withIntermediateDirectories: true)
+            }
+            var completedBytes: Int64 = 0
+            for (index, item) in plan.items.enumerated() {
+                if box.isCancelled { return nil }
+                let dest = payload.appendingPathComponent(item.relativePath)
+                try fm.createDirectory(
+                    at: dest.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                progress.currentItem = item.relativePath
+                progress.filesDone = index
+                progress.bytesDone = min(completedBytes, plan.totalBytes)
+                packProgress = progress
+                let baseBytes = completedBytes
+                let totalBytes = plan.totalBytes
+                let fileIndex = index
+                let fileName = item.relativePath
+                try await manager.downloadItem(
+                    atPath: item.remotePath, to: dest
+                ) { bytes, _ in
+                    if box.isCancelled { return false }
+                    if throttle.shouldEmit() {
+                        let done = min(totalBytes, baseBytes + max(bytes, 0))
+                        Task { @MainActor [weak self] in
+                            guard let self, self.packBox === box else { return }
+                            self.packProgress?.bytesDone = done
+                            self.packProgress?.currentItem = fileName
+                        }
+                    }
+                    return true
+                }
+                if box.isCancelled { return nil }
+                completedBytes += item.size
+                progress.filesDone = fileIndex + 1
+                progress.bytesDone = min(completedBytes, plan.totalBytes)
+                progress.currentItem = item.relativePath
+                packProgress = progress
+            }
+            if box.isCancelled { return nil }
+            progress.phase = .zipping
+            progress.currentItem = ""
+            progress.filesDone = plan.items.count
+            progress.bytesDone = plan.totalBytes
+            packProgress = progress
+
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let destination = Self.uniqueFileURL(in: docs, name: plan.title, ext: "zip")
+            zipURL = destination
+            try await Task.detached(priority: .userInitiated) {
+                try SmbArchive.zipDirectory(at: payload, to: destination)
+            }.value
+            if box.isCancelled {
+                try? fm.removeItem(at: destination)
+                return nil
+            }
+            return destination
+        } catch {
+            // 压缩中途失败别在 Documents 留半个 zip。
+            if let zipURL { try? fm.removeItem(at: zipURL) }
+            if !box.isCancelled {
+                let ns = error as NSError
+                self.error = SmbErrorInfo(
+                    title: "打包下载失败：\(plan.title)",
+                    detail: "\(ns.domain) \(ns.code): \(ns.localizedDescription)")
+            }
+            return nil
+        }
+    }
+
+    func cancelPack() {
+        packBox?.cancel()
     }
 
     // MARK: 错误分类
@@ -458,5 +889,40 @@ final class SmbStore: ObservableObject {
 
 enum SmbPreviewError: LocalizedError {
     case notConnected
-    var errorDescription: String? { "未连接 SMB 主机" }
+    case binary
+    var errorDescription: String? {
+        switch self {
+        case .notConnected: return "未连接 SMB 主机"
+        case .binary: return "这是二进制文件，不能文本预览，长按可下载"
+        }
+    }
+}
+
+/// 系统压缩：NSFileCoordinator.forUploading 生成 zip，不引入新依赖。
+enum SmbArchive {
+    static func zipDirectory(at source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var copyError: Error?
+        coordinator.coordinate(
+            readingItemAt: source, options: [.forUploading], error: &coordError
+        ) { zipURL in
+            do {
+                try fm.copyItem(at: zipURL, to: destination)
+            } catch {
+                copyError = error
+            }
+        }
+        if let copyError { throw copyError }
+        if let coordError { throw coordError }
+        guard fm.fileExists(atPath: destination.path) else {
+            throw NSError(
+                domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                userInfo: [NSLocalizedDescriptionKey: "压缩完成但没有生成 zip 文件"])
+        }
+    }
 }

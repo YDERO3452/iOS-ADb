@@ -25,7 +25,7 @@
 | 设备信息 | 型号、序列号、系统、CPU、存储、内存、温度、电量、分辨率、局域网 IP、运行时长、实时性能、进程列表与强杀（`AdbExtras.swift`、`AdbPanels.swift`） |
 | 应用 | 列表/搜索、系统应用开关、详情（版本/SDK/安装更新时间/APK 路径/数据目录大小）、运行时权限授予与撤销（回读确认）、冻结/恢复、暂停/恢复（suspend）、清缓存、强停、清除数据、卸载、导出 APK（含 split，可多选回装）、批量卸载/导出（`AdbView.swift` `packageSection`、`AdbAppDetailSheet`） |
 | 文件 | 浏览、上传文件/文件夹、单文件下载、图片/视频/文本/PDF/Office/压缩包预览、本机文件、重命名、删除、新建目录、缩略图、分享、存相册（`AdbView.swift`、`FilePreview.swift`、`LocalFiles.swift`） |
-| SMB 局域网文件 | Bonjour `_smb._tcp` 发现 + 手动 IP、匿名/账号登录（密码存 Keychain）、共享/目录浏览、面包屑、当前目录搜索、配置文件扩展名过滤、排序与分页、文本预览（前 256KB，UTF-8/GB18030）、下载到本机带进度取消、分享导出（`SmbStore.swift`、`SmbView.swift`，AMSMB2 4.0.3/libsmb2）；入口在文件页「SMB」按钮，未真机验证 |
+| SMB 局域网文件 | Bonjour `_smb._tcp` 发现 + 手动 IP、匿名/账号登录（密码存 Keychain）、共享/目录浏览、面包屑、当前目录搜索、配置文件扩展名过滤、排序与分页、文本预览（前 256KB，UTF-8/GB18030）、下载到本机带进度取消、分享导出、文件夹/当前目录/多选（文件+文件夹）递归打包下载（目录页多选模式、全选/清空、保留条目名与目录结构、同名冲突自动加序号、扫描预估、大目录确认、逐文件进度与取消、系统 zip、分享导出）（`SmbStore.swift`、`SmbView.swift`，AMSMB2 4.0.3/libsmb2）；入口在文件页「SMB」按钮，未真机验证 |
 | 日志 | logcat 实时流、等级过滤、关键字过滤、清空、导出过滤/全部（`AdbView.swift` `logcatSection`） |
 | 遥控 | 方向键/确认/返回/主页/菜单/音量/电源/通知栏/最近任务/息屏、触摸板、ASCII 文字输入、交互式 PTY shell（SwiftTerm，shell v2/WINCH）与命令模式并存（`AdbView.swift` `keypad`、`console`、`TerminalPane.swift`、`AdbTouchPad`） |
 | 镜像 | scrcpy 内核、硬解、满屏、SDL 触摸直通、手势/三键导航、边缘侧滑返回、兼容触摸（单指）、画质（码率/长边/帧率/编码器）、音频转发、息屏、剪贴板双向同步、屏幕键盘（`MirrorView.swift`、`MirrorQuality.swift`、`ScrcpyBridge`） |
