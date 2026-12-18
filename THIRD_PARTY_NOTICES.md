@@ -50,6 +50,39 @@ Each license text is kept in this repository next to this file.
   bcrypt implementation for encrypted OpenSSH keys), each under MIT or
   Apache-2.0 compatible terms.
 
+## RoyalVNCKit (VNC/RFB client)
+- Source: https://github.com/royalapplications/royalvnc
+- License: MIT, Copyright (c) 2025 Royal Apps — see `LICENSE-RoyalVNCKit.txt`
+- Pin: commit `090b96eddeee183e9fec293c5cd881d302a4349d` (upstream repository
+  archived; its `Package.swift` uses `unsafeFlags`, which SwiftPM permits only
+  for branch/revision checkouts, so the revision is pinned instead of a tag).
+  The package exports a dynamic library product; xtool embeds it under
+  `Frameworks/` (`PackLib` handles `.dynamicLibrary`).
+- Used for: RFB protocol, frame encodings, VNC / Apple Remote Desktop /
+  UltraVNC authentication, framebuffer storage and clipboard redirection
+  (`VNCSession.swift`). The iOS framebuffer view is app-level rendering in
+  `RemoteDesktopCanvas.swift` because upstream's iOS view is marked WIP; the
+  protocol itself is not reimplemented.
+- Transitive: CryptoSwift fork
+  https://github.com/royalapplications/CryptoSwift (branch
+  `foundationessentials`), zlib-style license — see `LICENSE-CryptoSwift.txt`;
+  Cstb https://github.com/troughton/Cstb (MIT / public domain, used only on
+  non-Apple platforms) — see `LICENSE-Cstb.txt`; D3DES (public domain) and
+  system `libz` on Apple platforms.
+
+## RDPKit (RDP client)
+- Source: https://github.com/steelbrain/RDPKit (exact 0.10.0, SwiftPM)
+- License: MIT, Copyright (c) 2026 Steelbrain — see `LICENSE-RDPKit.txt`
+- Used for: RDP negotiation, TLS / CredSSP (NLA via NTLM), RDPGFX and bitmap
+  decoding, Display Control, clipboard text, keyboard/pointer input
+  (`RDPSession.swift`). Pure Swift; no FreeRDP or C RDP core. Standard RDP
+  Security is not supported.
+- Transitive: swift-nio (also pinned above); swift-nio-ssl 2.37.5 (Apache-2.0 —
+  see `LICENSE-swift-nio-ssl.txt`; embeds BoringSSL, distributed under the
+  Apache License 2.0); swift-certificates 1.19.4 and swift-asn1 1.6.0
+  (Apache-2.0; swift-certificates is referenced only by swift-nio-ssl's tests,
+  pinned to stay compatible with swift-crypto 3.15.1).
+
 ## scrcpy-mobile (live mirroring)
 - Source: https://github.com/wsvn53/scrcpy-mobile
 - License: MIT, Copyright (c) 2022 Ethan — see `LICENSE-scrcpy-mobile.txt`

@@ -35,6 +35,18 @@ let package = Package(
         // Citadel 公开 API 暴露 NIO / Crypto 类型，App 直接用类型需显式声明并锁版本
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"),
+        // 远程桌面 RDP：RDPKit（MIT）纯 Swift 实现 RDP / CredSSP(NLA) / RDPGFX，不自研协议；锁定 0.10.0。
+        // 同时锁定其 SwiftNIO SSL 传递依赖及仅测试使用的 Certificates/ASN1，避免解析到要求 Swift 6.2
+        // 或 swift-crypto 4 的新版本，与现有 swift-crypto 3.15.1 冲突。
+        .package(url: "https://github.com/steelbrain/RDPKit.git", exact: "0.10.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.37.5"),
+        .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.19.4"),
+        .package(url: "https://github.com/apple/swift-asn1.git", exact: "1.6.0"),
+        // 远程桌面 VNC：RoyalVNCKit（MIT）实现 VNC/RFB 编解码、认证、帧缓冲与输入，不自研协议。
+        // 上游已归档；Manifest 带 unsafeFlags(-enable-library-evolution)，SwiftPM 只允许
+        // branch/revision 依赖携带 unsafeFlags，因此固定到最后一个提交而不是版本 tag。
+        .package(url: "https://github.com/royalapplications/royalvnc.git",
+                 revision: "090b96eddeee183e9fec293c5cd881d302a4349d"),
     ],
     targets: [
         .target(
@@ -75,6 +87,10 @@ let package = Package(
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIO", package: "swift-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "RDPKit", package: "RDPKit"),
+                // 仅用于固定 RDPKit 传递依赖版本，App 不直接调用 NIOSSL
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "RoyalVNCKit", package: "royalvnc"),
             ],
             path: "Sources/AdbToolkit",
             resources: [

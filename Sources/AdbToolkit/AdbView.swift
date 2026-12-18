@@ -298,6 +298,7 @@ struct AdbView: View {
                             VStack(spacing: 12) {
                                 smbCard
                                 sshCard
+                                remoteDesktopCard
                             }
                         }
                         // 已连接时整个未连接区块都不渲染，灰字不会残留
@@ -324,6 +325,7 @@ struct AdbView: View {
             .sheet(isPresented: $adb.showLocalFiles) { LocalFilesSheet(adb: adb) }
             .sheet(isPresented: $adb.showSmb) { SmbSheet() }
             .fullScreenCover(isPresented: $adb.showSSH) { SSHSheet() }
+            .fullScreenCover(isPresented: $adb.showRemoteDesktop) { RemoteDesktopSheet() }
             .sheet(isPresented: $adb.showDownloadShare) {
                 // 下载完成后直接给出口：存到「文件」、存相册、发送到别处
                 if let url = adb.downloadResult {
@@ -640,6 +642,52 @@ struct AdbView: View {
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("SSH 终端")
         .accessibilityHint("打开 SSH 终端，密码或密钥连接远程主机，不需要连接 ADB 设备")
+    }
+
+    /// 远程桌面与 SMB/SSH 同级：不依赖 ADB 设备，未连接控制台首页直接进入
+    private var remoteDesktopCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            adb.showRemoteDesktop = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3PrimaryContainer)
+                    Image(systemName: "display")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("远程桌面")
+                        .font(MDType.title)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text("VNC / RDP 连接 Windows / macOS / Linux 桌面")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.md3Outline)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+                                       shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        .accessibilityLabel("远程桌面")
+        .accessibilityHint("打开远程桌面，使用 VNC 或 RDP 连接电脑桌面，不需要连接 ADB 设备")
     }
 
     /// 唯一的状态来源：只报结果，不解释协议，也不再和下面的空状态卡片说同一件事

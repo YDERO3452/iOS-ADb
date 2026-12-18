@@ -52,6 +52,14 @@ struct AboutView: View {
                                   use: "SSH 传输协议、事件循环与密码学",
                                   note: "锁定 0.3.8 / 2.106.1 / 3.15.1", license: "Apache 2.0")
                         MDDivider()
+                        component("RoyalVNCKit", source: "royalapplications/royalvnc",
+                                  use: "VNC/RFB 协议、编码、认证与剪贴板",
+                                  note: "MIT；仓库已归档，按 commit 090b96ed 固定", license: "MIT")
+                        MDDivider()
+                        component("RDPKit", source: "steelbrain/RDPKit",
+                                  use: "RDP 协议、CredSSP/NLA、图形解码与剪贴板",
+                                  note: "锁定 0.10.0；SwiftNIO SSL / Certificates / ASN1 传递依赖", license: "MIT")
+                        MDDivider()
                         component("scrcpy-mobile", source: "wsvn53/scrcpy-mobile",
                                   use: "实时镜像运行时、ADB 与 SDL 集成", note: nil, license: "MIT")
                         MDDivider()
