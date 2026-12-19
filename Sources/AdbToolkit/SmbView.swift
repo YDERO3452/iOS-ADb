@@ -741,16 +741,24 @@ private struct SmbDirectoryView: View {
             }
 
             if let name = store.downloadingName {
-                HStack(spacing: 10) {
-                    ProgressView(value: store.downloadProgress)
-                        .tint(Color.md3Primary)
-                    Text("下载 \(name) \(Int(store.downloadProgress * 100))%")
-                        .font(MDType.label)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        ProgressView(value: store.downloadProgress)
+                            .tint(Color.md3Primary)
+                            .accessibilityLabel("下载进度")
+                        Text("\(Int(store.downloadProgress * 100))%")
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .lineLimit(1)
+                        Button("取消") { store.cancelDownload() }
+                            .font(MDType.label)
+                            .foregroundStyle(Color.md3Error)
+                    }
+                    Text(downloadHeadline(name))
+                        .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .lineLimit(1)
-                    Button("取消") { store.cancelDownload() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Error)
+                        .truncationMode(.middle)
                 }
                 .padding(.horizontal, 16)
             }
@@ -1049,6 +1057,21 @@ private struct SmbDirectoryView: View {
                 }
             }
         }
+    }
+
+    private func downloadHeadline(_ name: String) -> String {
+        var parts = ["下载 \(name)"]
+        if store.downloadBytesTotal > 0 {
+            let done = ByteCountFormatter.string(
+                fromByteCount: store.downloadBytesDone, countStyle: .file)
+            let total = ByteCountFormatter.string(
+                fromByteCount: store.downloadBytesTotal, countStyle: .file)
+            parts.append("\(done)/\(total)")
+        }
+        if store.downloadResumed {
+            parts.append("断点续传")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func enterSelection() {

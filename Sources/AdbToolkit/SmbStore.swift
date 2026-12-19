@@ -1,9 +1,11 @@
 import ADBKit
 import AMSMB2
+import Crypto
 import Darwin
 import Foundation
 import Network
 import Security
+import UIKit
 
 // MARK: - SMB 局域网文件（AMSMB2 / libsmb2）
 //
@@ -238,8 +240,223 @@ final class SmbConnectRaceBox<T>: @unchecked Sendable {
 final class SmbCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
-    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+    private var pausedForBackground = false
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        pausedForBackground = false
+        lock.unlock()
+    }
+    /// 后台宽限期用完：停止读取但保留 .part，回到前台后可续传。
+    func pauseForBackground() {
+        lock.lock()
+        cancelled = true
+        pausedForBackground = true
+        lock.unlock()
+    }
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    var wasPausedForBackground: Bool {
+        lock.lock(); defer { lock.unlock() }; return pausedForBackground
+    }
+}
+
+/// 大文件下载/续传的本地错误，和远端 SMB 错误分开提示。
+enum SmbDownloadError: LocalizedError {
+    case incomplete(received: Int64, expected: Int64)
+    case localIO(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .incomplete(received, expected):
+            let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+            let want = ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
+            return "连接提前结束：收到 \(got) / \(want)，重新点「下载」可继续。"
+        case let .localIO(message):
+            return "写入本机存储失败：\(message)"
+        }
+    }
+}
+
+/// 断点续传元数据：远端大小/修改时间对不上就丢弃旧 .part，避免把旧内容拼进新文件。
+private struct SmbPartialMeta: Codable {
+    var size: Int64
+    var modified: TimeInterval?
+
+    func matches(_ entry: SmbEntry) -> Bool {
+        guard size == entry.size else { return false }
+        switch (modified, entry.modified) {
+        case let (a?, b?):
+            return abs(a - b.timeIntervalSince1970) < 1
+        case (nil, nil):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// 半成品存放目录：藏 Application Support，不进「文件」App；完成后原子移动到 Documents。
+enum SmbPartialStore {
+    private static let folderName = "SmbDownloads"
+
+    static func directory() throws -> URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let dir = base.appendingPathComponent(folderName, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        if !fm.fileExists(atPath: dir.path, isDirectory: &isDirectory) {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    /// 按连接身份 + 远端路径生成稳定键；SHA256 跨启动稳定（不能用 Hasher）。
+    static func identityKey(host: String, port: Int, domain: String,
+                            username: String, anonymous: Bool,
+                            share: String, path: String) -> String {
+        let raw = [
+            host, String(port), domain, username, String(anonymous), share, path,
+        ].joined(separator: "\u{1f}")
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.map { String(format: "%02x", Int($0)) }.joined()
+    }
+
+    /// 校验旧半成品并返回起始偏移；元数据不符/文件损坏时清理后从 0 开始。
+    static func preparePartial(key: String, entry: SmbEntry) throws
+        -> (partURL: URL, metaURL: URL, startOffset: Int64)
+    {
+        let fm = FileManager.default
+        let dir = try directory()
+        let partURL = dir.appendingPathComponent(key + ".part")
+        let metaURL = dir.appendingPathComponent(key + ".json")
+        let newMeta = SmbPartialMeta(
+            size: entry.size, modified: entry.modified?.timeIntervalSince1970)
+
+        var start: Int64 = 0
+        if let data = try? Data(contentsOf: metaURL),
+           let existing = try? JSONDecoder().decode(SmbPartialMeta.self, from: data),
+           existing.matches(entry),
+           let attrs = try? fm.attributesOfItem(atPath: partURL.path),
+           let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+           fileSize >= 0, fileSize <= entry.size {
+            start = fileSize
+        } else {
+            // 内部清理：旧半成品已无法安全续传，删掉重下。
+            try? fm.removeItem(at: partURL)
+            try? fm.removeItem(at: metaURL)
+        }
+
+        let metaData = try JSONEncoder().encode(newMeta)
+        try metaData.write(to: metaURL, options: .atomic)
+        if !fm.fileExists(atPath: partURL.path) {
+            guard fm.createFile(atPath: partURL.path, contents: nil) else {
+                throw SmbDownloadError.localIO("无法创建临时下载文件")
+            }
+        }
+        return (partURL, metaURL, start)
+    }
+}
+
+/// AMSMB2 `contents(atPath:offset:fetchedData:)` 的写盘回调目标。
+/// 回调在 AMSMB2 队列上串行执行，仍然加锁方便主线程读字节数/错误。
+final class SmbPartSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: FileHandle?
+    private var _bytes: Int64
+    private var _total: Int64 = 0
+    private var _error: Error?
+
+    init(url: URL, startOffset: Int64) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seek(toOffset: UInt64(startOffset))
+        self.handle = handle
+        self._bytes = startOffset
+    }
+
+    var bytes: Int64 {
+        lock.lock(); defer { lock.unlock() }; return _bytes
+    }
+
+    var total: Int64 {
+        lock.lock(); defer { lock.unlock() }; return _total
+    }
+
+    var error: Error? {
+        lock.lock(); defer { lock.unlock() }; return _error
+    }
+
+    func noteTotal(_ value: Int64) {
+        guard value > 0 else { return }
+        lock.lock()
+        if _total != value { _total = value }
+        lock.unlock()
+    }
+
+    func append(_ data: Data) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle else {
+            throw SmbDownloadError.localIO("临时下载文件已关闭")
+        }
+        try handle.write(contentsOf: data)
+        _bytes += Int64(data.count)
+    }
+
+    func fail(_ error: Error) {
+        lock.lock()
+        if _error == nil { _error = error }
+        lock.unlock()
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let handle {
+            try? handle.close()
+            self.handle = nil
+        }
+    }
+}
+
+/// 用 AMSMB2 的块回调流式读远端文件，从指定 offset 续读，不把整个文件放进内存。
+enum SmbStreamReader {
+    static func read(
+        manager: SMB2Manager,
+        path: String,
+        offset: Int64,
+        sink: SmbPartSink,
+        cancel: SmbCancelBox,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            manager.contents(
+                atPath: path,
+                offset: offset,
+                fetchedData: { _, total, data in
+                    if cancel.isCancelled { return false }
+                    sink.noteTotal(total)
+                    do {
+                        try sink.append(data)
+                    } catch {
+                        sink.fail(SmbDownloadError.localIO(error.localizedDescription))
+                        return false
+                    }
+                    onProgress(sink.bytes, total)
+                    return !cancel.isCancelled
+                },
+                completionHandler: { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let writeError = sink.error {
+                        continuation.resume(throwing: writeError)
+                    } else {
+                        continuation.resume(returning: ())
+                    }
+                }
+            )
+        }
+    }
 }
 
 /// 进度回调节流：避免大文件下载时高频回调刷爆 MainActor。
@@ -389,8 +606,12 @@ final class SmbStore: ObservableObject {
     // 下载
     @Published var downloadingName: String?
     @Published var downloadProgress: Double = 0
+    @Published var downloadBytesDone: Int64 = 0
+    @Published var downloadBytesTotal: Int64 = 0
+    @Published var downloadResumed = false
     private var downloadBox: SmbCancelBox?
     private var downloadTask: Task<URL?, Never>?
+    private var downloadBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     // 文件夹打包下载
     @Published var packProgress: SmbPackProgress?
@@ -415,6 +636,31 @@ final class SmbStore: ObservableObject {
     private var directoryGeneration = 0
     private static let recentsKey = "smb.recents.v1"
     private static let favoritesKey = "smb.favorites.v1"
+    /// 连接阶段保持 10 秒快速失败；下载/打包阶段放宽单个 SMB 请求的等待上限，
+    /// 否则 929MB 这类大文件在慢链路上按块读取时容易触发超时。
+    private static let connectTimeout: TimeInterval = 10
+    private static let transferTimeout: TimeInterval = 120
+
+    /// 后台宽限期：iOS 不允许第三方 SMB socket 长期后台运行，
+    /// 这里在系统允许的时间内继续下，到期暂停并保留 .part 供回前台续传。
+    private func beginDownloadBackgroundTask(box: SmbCancelBox) {
+        endDownloadBackgroundTask()
+        downloadBackgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "SMB 下载"
+        ) { [weak self, box] in
+            box.pauseForBackground()
+            Task { @MainActor [weak self] in
+                self?.endDownloadBackgroundTask()
+            }
+        }
+    }
+
+    private func endDownloadBackgroundTask() {
+        guard downloadBackgroundTask != .invalid else { return }
+        let task = downloadBackgroundTask
+        downloadBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.recentsKey),
@@ -859,7 +1105,7 @@ final class SmbStore: ObservableObject {
                 error = SmbErrorInfo(title: "无法初始化 SMB 客户端", detail: host)
                 return false
             }
-            candidate.timeout = 10
+            candidate.timeout = Self.connectTimeout
             do {
                 if !shareName.isEmpty {
                     // 指定共享名时直接连共享，绕过禁止 IPC$ 枚举的服务器。
@@ -961,6 +1207,7 @@ final class SmbStore: ObservableObject {
     func cancelAll() {
         cancelConnect()
         downloadBox?.cancel()
+        endDownloadBackgroundTask()
         packBox?.cancel()
         pendingPack = nil
     }
@@ -1153,47 +1400,153 @@ final class SmbStore: ObservableObject {
         return (String(decoding: data, as: UTF8.self), truncated)
     }
 
-    /// 下载到 Documents（重名加后缀），带进度与取消。返回落盘 URL，取消/失败返回 nil。
+    /// 下载到 Documents（重名加后缀）。流式写入 Application Support 的 .part，
+    /// 支持进度、取消、断点续传；完成后原子移入 Documents。
     func download(entry: SmbEntry) async -> URL? {
         // 防重入：与打包/另一下载并发会互相覆盖取消标记和进度。
         guard let manager, downloadingName == nil, packProgress == nil,
               !packing else { return nil }
-        let docs = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask)[0]
-        let dest = Self.uniqueFileURL(in: docs, name: entry.name, ext: "")
+        let path = childPath(of: entry)
+        let conn = connected
+        let share = activeShare ?? conn?.share ?? ""
+        let key = SmbPartialStore.identityKey(
+            host: conn?.host ?? "", port: conn?.port ?? 445,
+            domain: conn?.domain ?? "", username: conn?.username ?? "",
+            anonymous: conn?.anonymous ?? false, share: share, path: path)
+        let prepared: (partURL: URL, metaURL: URL, startOffset: Int64)
+        do {
+            prepared = try SmbPartialStore.preparePartial(key: key, entry: entry)
+        } catch {
+            let detail = (error as? SmbDownloadError)?.errorDescription
+                ?? error.localizedDescription
+            self.error = SmbErrorInfo(title: "下载 \(entry.name)失败", detail: detail)
+            return nil
+        }
         let box = SmbCancelBox()
+        let throttle = SmbThrottleBox()
+        let previousTimeout = manager.timeout
+        let previousIdle = UIApplication.shared.isIdleTimerDisabled
         downloadBox = box
         downloadingName = entry.name
-        downloadProgress = 0
+        downloadResumed = prepared.startOffset > 0
+        downloadBytesDone = prepared.startOffset
+        downloadBytesTotal = entry.size
+        downloadProgress = entry.size > 0
+            ? min(1, Double(prepared.startOffset) / Double(entry.size)) : 0
+        UIApplication.shared.isIdleTimerDisabled = true
+        beginDownloadBackgroundTask(box: box)
         defer {
+            endDownloadBackgroundTask()
+            UIApplication.shared.isIdleTimerDisabled = previousIdle
+            manager.timeout = previousTimeout
             downloadingName = nil
             downloadBox = nil
             downloadTask = nil
+            downloadResumed = false
         }
-        let path = childPath(of: entry)
-        let task = Task<URL?, Never> { [weak self] in
+        let task = Task<URL?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            let sink: SmbPartSink
             do {
-                let knownSize = entry.size
-                try await manager.downloadItem(atPath: path, to: dest) { bytes, total in
-                    if box.isCancelled { return false }
-                    let denominator = total > 0 ? total : knownSize
-                    if denominator > 0 {
-                        let p = min(1, Double(bytes) / Double(denominator))
-                        Task { @MainActor [weak self] in
-                            guard let self, self.downloadBox === box else { return }
-                            self.downloadProgress = p
-                        }
-                    }
-                    return true
-                }
-                return box.isCancelled ? nil : dest
+                sink = try SmbPartSink(
+                    url: prepared.partURL, startOffset: prepared.startOffset)
             } catch {
-                if !box.isCancelled {
-                    let info = Self.classify(error, context: "下载 \(entry.name)",
-                                             anonymous: connected?.anonymous ?? false)
-                    await MainActor.run { [weak self] in self?.error = info }
+                self.error = SmbErrorInfo(
+                    title: "下载 \(entry.name)失败",
+                    detail: SmbDownloadError.localIO(error.localizedDescription)
+                        .errorDescription ?? error.localizedDescription)
+                return nil
+            }
+            defer { sink.close() }
+            do {
+                if box.isCancelled { return nil }
+                // 上一次失败可能已经断开底层连接，下载前先确认共享在线（必要时重连）。
+                if !share.isEmpty {
+                    try await manager.connectShare(name: share)
                 }
-                try? FileManager.default.removeItem(at: dest)
+                if box.isCancelled {
+                    if box.wasPausedForBackground {
+                        self.error = SmbErrorInfo(
+                            title: "下载已暂停",
+                            detail: "App 在后台的系统时间用完了，已下载部分已保存。回到前台后再点「下载」会从断点继续。")
+                    }
+                    return nil
+                }
+                manager.timeout = Self.transferTimeout
+                let expected = entry.size
+                let alreadyComplete = expected > 0 && prepared.startOffset >= expected
+                if !alreadyComplete {
+                    try await SmbStreamReader.read(
+                        manager: manager, path: path, offset: prepared.startOffset,
+                        sink: sink, cancel: box,
+                        onProgress: { [weak self] done, total in
+                            let denom = total > 0 ? total : expected
+                            guard denom > 0 else { return }
+                            let p = min(1, Double(done) / Double(denom))
+                            if throttle.shouldEmit() || done >= denom {
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.downloadBox === box else { return }
+                                    self.downloadBytesDone = done
+                                    self.downloadBytesTotal = denom
+                                    self.downloadProgress = p
+                                }
+                            }
+                        }
+                    )
+                }
+                if box.wasPausedForBackground {
+                    self.error = SmbErrorInfo(
+                        title: "下载已暂停",
+                        detail: "App 在后台的系统时间用完了，已下载部分已保存。回到前台后再点「下载」会从断点继续。")
+                    return nil
+                }
+                if box.isCancelled { return nil }
+                let expectedTotal = sink.total > 0 ? sink.total : expected
+                let got = sink.bytes
+                if expectedTotal > 0 && got < expectedTotal {
+                    throw SmbDownloadError.incomplete(received: got, expected: expectedTotal)
+                }
+                sink.close()
+                let fm = FileManager.default
+                let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let dest = Self.uniqueFileURL(in: docs, name: entry.name, ext: "")
+                try fm.moveItem(at: prepared.partURL, to: dest)
+                try? fm.removeItem(at: prepared.metaURL)
+                return dest
+            } catch {
+                sink.close()
+                if box.wasPausedForBackground {
+                    self.error = SmbErrorInfo(
+                        title: "下载已暂停",
+                        detail: "App 在后台的系统时间用完了，已下载部分已保存。回到前台后再点「下载」会从断点继续。")
+                    return nil
+                }
+                if !box.isCancelled {
+                    let info: SmbErrorInfo
+                    if let downloadError = error as? SmbDownloadError {
+                        info = SmbErrorInfo(
+                            title: "下载 \(entry.name)失败",
+                            detail: downloadError.errorDescription ?? "下载未完成。")
+                    } else {
+                        info = SmbStore.classify(
+                            error, context: "下载 \(entry.name)",
+                            anonymous: conn?.anonymous ?? false)
+                    }
+                    let saved = sink.bytes
+                    if saved > 0 {
+                        let sizeText = ByteCountFormatter.string(
+                            fromByteCount: saved, countStyle: .file)
+                        self.error = SmbErrorInfo(
+                            title: info.title,
+                            detail: info.detail + "\n已保存 \(sizeText)，重新点「下载」会从断点继续。",
+                            requiresCredentials: info.requiresCredentials)
+                    } else {
+                        self.error = info
+                        // 内部清理：一个字节都没拿到，删掉空占位让下次从头开始。
+                        try? FileManager.default.removeItem(at: prepared.partURL)
+                        try? FileManager.default.removeItem(at: prepared.metaURL)
+                    }
+                }
                 return nil
             }
         }
@@ -1203,6 +1556,7 @@ final class SmbStore: ObservableObject {
 
     func cancelDownload() {
         downloadBox?.cancel()
+        endDownloadBackgroundTask()
     }
 
     // MARK: 文件夹打包下载
@@ -1386,6 +1740,8 @@ final class SmbStore: ObservableObject {
             Self.sanitizedFileName(plan.title), isDirectory: true)
         let box = SmbCancelBox()
         let throttle = SmbThrottleBox()
+        let previousTimeout = manager.timeout
+        manager.timeout = Self.transferTimeout
         packing = true
         packBox = box
         var progress = SmbPackProgress(
@@ -1393,6 +1749,7 @@ final class SmbStore: ObservableObject {
             filesTotal: plan.items.count, bytesTotal: plan.totalBytes)
         packProgress = progress
         defer {
+            manager.timeout = previousTimeout
             packing = false
             packBox = nil
             packProgress = nil
