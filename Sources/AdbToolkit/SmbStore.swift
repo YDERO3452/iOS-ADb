@@ -17,17 +17,21 @@ struct SmbDiscoveredHost: Identifiable, Hashable {
 
     var id: String { address.isEmpty ? "name:\(name.lowercased())" : address }
     var connectHost: String { address.isEmpty ? name : address }
+    var hasName: Bool { !name.isEmpty && name != address }
+    var displayName: String { name.isEmpty ? address : name }
     var subtitle: String {
-        if !address.isEmpty, address != name { return address }
-        return isBonjour ? "自动发现" : "扫描发现"
+        if hasName, !address.isEmpty { return address }
+        return isBonjour ? "Bonjour 发现" : "文件共享"
     }
 }
 
-/// 浏览 _smb._tcp 并顺带解析出 IPv4，用来和 /24 端口扫描结果合并去重。
+/// 浏览 mDNS 的 _smb._tcp / _workstation._tcp 并解析 IPv4，
+/// 用来和 WS-Discovery / NetBIOS / 445 扫描结果按 IP 合并去重。
 final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private let browser = NetServiceBrowser()
-    private var services: [NetService] = []
-    private var found: [String: String] = [:]
+    private static let serviceTypes = ["_smb._tcp.", "_workstation._tcp."]
+    private var browsers: [NetServiceBrowser] = []
+    private var services: [String: NetService] = [:]
+    private var found: [String: (name: String, address: String)] = [:]
     private var stopped = false
     private let onUpdate: ([SmbDiscoveredHost]) -> Void
 
@@ -37,28 +41,44 @@ final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
     }
 
     func start() {
-        browser.delegate = self
-        browser.searchForServices(ofType: "_smb._tcp.", inDomain: "local.")
+        for type in Self.serviceTypes {
+            let browser = NetServiceBrowser()
+            browser.delegate = self
+            browser.searchForServices(ofType: type, inDomain: "local.")
+            browsers.append(browser)
+        }
     }
 
     func stop() {
         guard !stopped else { return }
         stopped = true
-        browser.stop()
-        browser.delegate = nil
-        services.forEach { $0.stop() }
+        browsers.forEach { $0.stop() }
+        browsers.forEach { $0.delegate = nil }
+        browsers.removeAll()
+        services.values.forEach { $0.stop() }
         services.removeAll()
         found.removeAll()
+    }
+
+    private static func normalizedType(_ raw: String) -> String {
+        var value = raw.lowercased()
+        while value.hasSuffix(".") { value.removeLast() }
+        return value
+    }
+
+    private static func key(for service: NetService) -> String {
+        "\(normalizedType(service.type))|\(service.name.lowercased())"
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService,
                            moreComing: Bool) {
         guard !stopped else { return }
-        if found[service.name] == nil {
-            found[service.name] = ""
+        let key = Self.key(for: service)
+        if found[key] == nil {
+            found[key] = (service.name, "")
             service.delegate = self
-            services.append(service)
-            service.resolve(withTimeout: 1.5)
+            services[key] = service
+            service.resolve(withTimeout: 1.6)
             emit()
         }
     }
@@ -66,17 +86,25 @@ final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService,
                            moreComing: Bool) {
         guard !stopped else { return }
-        if found.removeValue(forKey: service.name) != nil { emit() }
+        let key = Self.key(for: service)
+        if found.removeValue(forKey: key) != nil {
+            services[key]?.stop()
+            services.removeValue(forKey: key)
+            emit()
+        }
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
-        // 本地网络权限被拒或广播失败：/24 端口扫描仍会继续，不在这里中断。
+        // 本地网络权限被拒或广播失败：其他发现方式仍会继续，不在这里中断。
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard !stopped, let dataList = sender.addresses else { return }
         guard let ip = dataList.compactMap({ BonjourHarvest.ipv4(from: $0) }).first else { return }
-        found[sender.name] = ip
+        let key = Self.key(for: sender)
+        guard var entry = found[key] else { return }
+        entry.address = ip
+        found[key] = entry
         emit()
     }
 
@@ -86,8 +114,8 @@ final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
 
     private func emit() {
         guard !stopped else { return }
-        let hosts = found.map {
-            SmbDiscoveredHost(name: $0.key, address: $0.value, isBonjour: true)
+        let hosts = found.values.map {
+            SmbDiscoveredHost(name: $0.name, address: $0.address, isBonjour: true)
         }
         onUpdate(hosts)
     }
@@ -337,6 +365,8 @@ final class SmbStore: ObservableObject {
     @Published var connecting = false
     @Published var connectingHost: String?
     @Published var connected: SmbRecent?
+    /// 连接到的电脑显示名（Windows 网络列表里看到的名字），没有则回落到 IP。
+    @Published var connectedTitle: String?
     @Published var shares: [SmbShare] = []
     @Published var activeShare: String?
     @Published var currentPath = "/"
@@ -363,6 +393,10 @@ final class SmbStore: ObservableObject {
     private var bonjourScan: SmbBonjourScan?
     private var bonjourFound: [SmbDiscoveredHost] = []
     private var subnetFound: [String] = []
+    private var netbiosNames: [String: String] = [:]
+    private var wsdNames: [String: String] = [:]
+    private var llmnrNames: [String: String] = [:]
+    private var dnsNames: [String: String] = [:]
     private var connectGeneration = GenerationCounter()
     private var connectCancel: SmbCancelBox?
     /// 目录加载代次：快速切换目录时旧请求晚返回不能覆盖新目录。
@@ -381,7 +415,14 @@ final class SmbStore: ObservableObject {
         }
     }
 
-    // MARK: 发现（Bonjour + 本机 /24 TCP 445）
+    // MARK: 发现（WS-Discovery + NetBIOS + LLMNR + Bonjour/mDNS + 网段 445 并发扫描）
+
+    private enum ScanUpdate: Sendable {
+        case subnet([String])
+        case netbios([String: String])
+        case wsd([String: String])
+        case llmnr([String: String])
+    }
 
     func startScan() {
         stopScan()
@@ -393,6 +434,10 @@ final class SmbStore: ObservableObject {
         scanMessage = nil
         bonjourFound = []
         subnetFound = []
+        netbiosNames = [:]
+        wsdNames = [:]
+        llmnrNames = [:]
+        dnsNames = [:]
         scanning = true
         let generation = scanGeneration.next()
         let cancel = SmbCancelBox()
@@ -409,22 +454,7 @@ final class SmbStore: ObservableObject {
         bonjour.start()
 
         scanTask = Task { [weak self] in
-            guard let self else { return }
-            let subnetTask = Task {
-                await self.scanSubnet(generation: generation, cancel: cancel)
-            }
-            // Bonjour 没有“扫完”事件，给 3 秒发现窗口后收掉；子网扫描并发跑。
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if Task.isCancelled || !self.scanGeneration.isCurrent(generation) {
-                cancel.cancel()
-                subnetTask.cancel()
-                return
-            }
-            self.bonjourScan?.stop()
-            self.bonjourScan = nil
-            await subnetTask.value
-            if Task.isCancelled || !self.scanGeneration.isCurrent(generation) { return }
-            self.finishScan(generation: generation)
+            await self?.runScan(generation: generation, cancel: cancel)
         }
     }
 
@@ -444,45 +474,111 @@ final class SmbStore: ObservableObject {
         }
     }
 
-    private func scanSubnet(generation: Int, cancel: SmbCancelBox) async {
+    private func runScan(generation: Int, cancel: SmbCancelBox) async {
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
         guard let iface = NetworkInfo.wifi() else {
             if scanGeneration.isCurrent(generation) {
                 scanMessage = "未连接 Wi-Fi，无法扫描局域网"
+                bonjourScan?.stop()
+                bonjourScan = nil
+                finishScan(generation: generation)
             }
             return
         }
-        let parts = iface.ip.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else {
-            if scanGeneration.isCurrent(generation) {
-                scanMessage = "没有拿到本机局域网地址"
-            }
-            return
-        }
-        let base = "\(parts[0]).\(parts[1]).\(parts[2])"
-        let own = parts[3]
-        let hosts = (1...254).filter { $0 != own }.map { "\(base).\($0)" }
+        let hosts = NetworkInfo.hosts(for: iface, cap: 1022)
+        let broadcasts = NetBIOSResolver.broadcastAddresses(ip: iface.ip, mask: iface.mask)
         if scanGeneration.isCurrent(generation) {
             scanTotal = hosts.count
         }
 
-        let open = await PortProbe.scanPort(
-            hosts: hosts,
-            port: 445,
-            timeout: 0.8,
-            concurrency: 48,
-            progress: { [weak self] done, total in
-                Task { @MainActor [weak self] in
-                    guard let self, self.scanGeneration.isCurrent(generation) else { return }
-                    self.scanScanned = done
-                    self.scanProgress = total > 0 ? Double(done) / Double(total) : 0
-                }
-            },
-            isCancelled: { cancel.isCancelled })
+        await withTaskGroup(of: ScanUpdate.self) { group in
+            group.addTask {
+                let open = await PortProbe.scanPort(
+                    hosts: hosts,
+                    port: 445,
+                    timeout: 1.2,
+                    concurrency: 96,
+                    progress: { [weak self] done, total in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.scanGeneration.isCurrent(generation) else { return }
+                            self.scanScanned = done
+                            self.scanProgress = total > 0 ? Double(done) / Double(total) : 0
+                        }
+                    },
+                    isCancelled: { cancel.isCancelled })
+                return .subnet(open)
+            }
+            group.addTask {
+                let names = await Self.queryNetBIOS(hosts: hosts, broadcasts: broadcasts,
+                                                    interfaceIP: iface.ip, cancel: cancel)
+                return .netbios(names)
+            }
+            group.addTask {
+                let names = await WSDiscovery.discover(
+                    hosts: hosts, interfaceIP: iface.ip, broadcasts: broadcasts,
+                    timeout: 1.8, isCancelled: { cancel.isCancelled })
+                return .wsd(names)
+            }
+            group.addTask {
+                let names = await LLMNR.listenAsync(
+                    interfaceIP: iface.ip, timeout: 1.6,
+                    isCancelled: { cancel.isCancelled })
+                return .llmnr(names)
+            }
 
-        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
-        subnetFound = open
-        mergeDiscovered()
+            for await update in group {
+                guard !Task.isCancelled, scanGeneration.isCurrent(generation),
+                      !cancel.isCancelled else {
+                    group.cancelAll()
+                    break
+                }
+                switch update {
+                case .subnet(let open): subnetFound = open
+                case .netbios(let names): netbiosNames = names
+                case .wsd(let names): wsdNames = names
+                case .llmnr(let names): llmnrNames = names
+                }
+                mergeDiscovered()
+            }
+        }
+        guard !Task.isCancelled, scanGeneration.isCurrent(generation),
+              !cancel.isCancelled else { return }
+
+        // 反向 DNS 只查已经露头的 IP，避免 254 台全查拖慢收尾。
+        let known = Set(subnetFound)
+            .union(netbiosNames.keys)
+            .union(wsdNames.keys)
+            .union(llmnrNames.keys)
+            .union(bonjourFound.compactMap { $0.address.isEmpty ? nil : $0.address })
+        let lookupHosts = Array(known).filter { $0 != iface.ip }
+        if !lookupHosts.isEmpty {
+            let dns = await ReverseDNS.lookup(
+                hosts: lookupHosts, timeout: 0.45, concurrency: 16,
+                isCancelled: { cancel.isCancelled })
+            guard !Task.isCancelled, scanGeneration.isCurrent(generation),
+                  !cancel.isCancelled else { return }
+            dnsNames = dns
+            mergeDiscovered()
+        }
+
+        bonjourScan?.stop()
+        bonjourScan = nil
+        finishScan(generation: generation)
+    }
+
+    nonisolated private static func queryNetBIOS(hosts: [String],
+                                                 broadcasts: [String],
+                                                 interfaceIP: String,
+                                                 cancel: SmbCancelBox) async -> [String: String] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let names = NetBIOSResolver.queryNames(
+                    hosts: hosts, broadcastAddresses: broadcasts,
+                    interfaceIP: interfaceIP, timeout: 1.6,
+                    isCancelled: { cancel.isCancelled })
+                continuation.resume(returning: names)
+            }
+        }
     }
 
     private func finishScan(generation: Int) {
@@ -493,27 +589,55 @@ final class SmbStore: ObservableObject {
         if scanTotal > 0 { scanScanned = scanTotal }
     }
 
-    /// Bonjour 名称 + /24 开放 445 的主机按 IP 去重合并，有名字的排前面。
-    private func mergeDiscovered() {
-        var merged: [String: SmbDiscoveredHost] = [:]
-        for host in bonjourFound {
-            let key = host.address.isEmpty ? "bonjour:\(host.name.lowercased())" : host.address
-            merged[key] = host
-        }
-        for ip in subnetFound {
-            if var existing = merged[ip] {
-                if existing.address.isEmpty { existing.address = ip }
-                existing.isBonjour = true
-                merged[ip] = existing
-            } else {
-                merged[ip] = SmbDiscoveredHost(name: ip, address: ip, isBonjour: false)
+    /// 名称来源优先级：WS-Discovery 元数据 > NetBIOS 工作站名 > mDNS > LLMNR > 反向 DNS。
+    private func bestName(for ip: String, bonjour: String?) -> String? {
+        let candidates: [String?] = [
+            wsdNames[ip], netbiosNames[ip], bonjour, llmnrNames[ip], dnsNames[ip],
+        ]
+        for candidate in candidates {
+            if let candidate, let cleaned = SmbDiscoveredName.clean(candidate) {
+                return cleaned
             }
         }
+        return nil
+    }
+
+    /// 各发现方式的名称 + 445 结果按 IP 合并，有电脑名的排前面。
+    private func mergeDiscovered() {
+        var addresses = Set(subnetFound)
+        addresses.formUnion(netbiosNames.keys)
+        addresses.formUnion(wsdNames.keys)
+        addresses.formUnion(llmnrNames.keys)
+        addresses.formUnion(dnsNames.keys)
+        var bonjourByIP: [String: SmbDiscoveredHost] = [:]
+        var bonjourResolved: Set<String> = []
+        var bonjourUnresolved: [SmbDiscoveredHost] = []
+        for host in bonjourFound {
+            if host.address.isEmpty {
+                bonjourUnresolved.append(host)
+            } else {
+                bonjourByIP[host.address] = host
+                bonjourResolved.insert(host.address)
+                addresses.insert(host.address)
+            }
+        }
+
+        var merged: [String: SmbDiscoveredHost] = [:]
+        for ip in addresses {
+            let name = bestName(for: ip, bonjour: bonjourByIP[ip]?.name)
+            let isBonjour = bonjourResolved.contains(ip)
+            merged[ip] = SmbDiscoveredHost(
+                name: name ?? ip, address: ip, isBonjour: isBonjour)
+        }
+        for host in bonjourUnresolved {
+            let key = "bonjour:\(host.name.lowercased())"
+            if merged[key] == nil { merged[key] = host }
+        }
         discovered = merged.values.sorted { lhs, rhs in
-            let lhsNamed = lhs.isBonjour && lhs.name != lhs.address
-            let rhsNamed = rhs.isBonjour && rhs.name != rhs.address
-            if lhsNamed != rhsNamed { return lhsNamed }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            if lhs.hasName != rhs.hasName { return lhs.hasName }
+            let order = lhs.displayName.localizedStandardCompare(rhs.displayName)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.address.localizedStandardCompare(rhs.address) == .orderedAscending
         }
     }
 
@@ -609,22 +733,23 @@ final class SmbStore: ObservableObject {
         }
     }
 
+    @discardableResult
     func connect(host rawHost: String, port: Int = 445, username rawUsername: String,
                  password: String, domain rawDomain: String, anonymous: Bool,
-                 shareName rawShare: String = "") async {
-        guard !connecting else { return }
+                 shareName rawShare: String = "", hostName: String = "") async -> Bool {
+        guard !connecting else { return false }
         let username = rawUsername.trimmingCharacters(in: .whitespaces)
         let domain = rawDomain.trimmingCharacters(in: .whitespaces)
         let shareName = rawShare.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if shareName.contains("/") {
             error = SmbErrorInfo(title: "共享名无效", detail: "共享名里不能包含 /。只填共享名，如 Users 或 D$。")
-            return
+            return false
         }
-        let (host, realPort) = Self.parseHost(rawHost, port: port)
+        var (host, realPort) = Self.parseHost(rawHost, port: port)
         guard !host.isEmpty else {
-            error = SmbErrorInfo(title: "主机为空", detail: "请输入 IP 或主机名。")
-            return
+            error = SmbErrorInfo(title: "主机为空", detail: "请输入 IP 或电脑名。")
+            return false
         }
         let generation = connectGeneration.next()
         let cancel = SmbCancelBox()
@@ -639,8 +764,21 @@ final class SmbStore: ObservableObject {
                 connectCancel = nil
             }
         }
-        guard !cancel.isCancelled else { return }
+        guard !cancel.isCancelled else { return false }
 
+        // 用户手填单标签电脑名（Y30296）时，系统 DNS 不认识，先用 LLMNR 解析成 IP。
+        if !Self.isIPv4Literal(host), !host.contains(".") {
+            let knownTargets = discovered.compactMap { $0.address.isEmpty ? nil : $0.address }
+            if let resolved = await LLMNR.resolveAsync(
+                name: host, interfaceIP: NetworkInfo.wifi()?.ip,
+                unicastTargets: knownTargets, timeout: 0.8,
+                isCancelled: { cancel.isCancelled }) {
+                guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
+                    return false
+                }
+                host = resolved
+            }
+        }
         let started = Date()
         let totalTimeout: TimeInterval = 10
 
@@ -648,7 +786,7 @@ final class SmbStore: ObservableObject {
         if Self.isIPv4Literal(host), let port16 = UInt16(exactly: realPort) {
             let preflightTimeout = totalTimeout
             let outcome = await PortProbe.check(host: host, port: port16, timeout: preflightTimeout)
-            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return }
+            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return false }
             switch outcome {
             case .open:
                 break
@@ -656,17 +794,17 @@ final class SmbStore: ObservableObject {
                 self.error = SmbErrorInfo(
                     title: "连接被拒绝",
                     detail: "\(host):\(realPort) 拒绝了连接。确认电脑已开启文件共享，且防火墙允许文件共享。")
-                return
+                return false
             case .timeout:
                 self.error = SmbErrorInfo(
                     title: "连接超时",
                     detail: "\(host) 在 \(Int(preflightTimeout)) 秒内没有响应。确认电脑已开机，并与手机连接同一个 Wi-Fi。")
-                return
+                return false
             case .unreachable:
                 self.error = SmbErrorInfo(
                     title: "主机不可达",
                     detail: "无法访问 \(host)。确认 IP 没有写错，手机和电脑在同一个局域网。")
-                return
+                return false
             case .failed:
                 break
             }
@@ -680,7 +818,7 @@ final class SmbStore: ObservableObject {
         components.path = "/"
         guard let url = components.url else {
             error = SmbErrorInfo(title: "主机地址无效", detail: host)
-            return
+            return false
         }
         // 匿名传 nil：AMSMB2 会以 guest + NULL 密码走 libsmb2 的匿名握手。
         // 不能传 user:"guest", password:""：旧版 AMSMB2 会把 "" 设成非空字符串，
@@ -690,7 +828,7 @@ final class SmbStore: ObservableObject {
             : URLCredential(user: username, password: password, persistence: .none)
         guard let mgr = SMB2Manager(url: url, domain: domain, credential: credential) else {
             error = SmbErrorInfo(title: "无法初始化 SMB 客户端", detail: host)
-            return
+            return false
         }
         mgr.timeout = 10
         do {
@@ -702,7 +840,7 @@ final class SmbStore: ObservableObject {
                 }
                 guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
                     Task { try? await mgr.disconnectShare(gracefully: true) }
-                    return
+                    return false
                 }
                 // 不要在这里再调 listShares：AMSMB2 内部会把 client 切到 IPC$ 并在结束时断开，
                 // 刚刚连上的共享会被踢掉。共享列表留空，返回共享页时仍可手动输入共享名。
@@ -713,7 +851,7 @@ final class SmbStore: ObservableObject {
             }
             guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
                 Task { try? await mgr.disconnectShare(gracefully: true) }
-                return
+                return false
             }
             let old = manager
             manager = mgr
@@ -722,6 +860,11 @@ final class SmbStore: ObservableObject {
                                    domain: domain, anonymous: anonymous,
                                    share: shareName.isEmpty ? nil : shareName)
             connected = recent
+            let matched = discovered.first {
+                $0.address == host || $0.connectHost == host || $0.name == host
+            }
+            let trimmedTitle = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            connectedTitle = !trimmedTitle.isEmpty ? trimmedTitle : (matched?.displayName ?? host)
             shares = list.map { SmbShare(name: $0.name, comment: $0.comment) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             activeShare = shareName.isEmpty ? nil : shareName
@@ -739,12 +882,14 @@ final class SmbStore: ObservableObject {
             if !shareName.isEmpty {
                 await loadDirectory(path: "/")
             }
+            return true
         } catch {
             Task { try? await mgr.disconnectShare(gracefully: true) }
-            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return }
-            if let failure = error as? SmbConnectFailure, failure == .cancelled { return }
+            guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return false }
+            if let failure = error as? SmbConnectFailure, failure == .cancelled { return false }
             manager = nil
             connected = nil
+            connectedTitle = nil
             shares = []
             activeShare = nil
             entries = []
@@ -753,6 +898,7 @@ final class SmbStore: ObservableObject {
                 ? "登录 \(host)"
                 : "打开共享 \(shareName)"
             self.error = Self.classify(error, context: context, anonymous: anonymous)
+            return false
         }
     }
 
@@ -781,6 +927,7 @@ final class SmbStore: ObservableObject {
         let mgr = manager
         manager = nil
         connected = nil
+        connectedTitle = nil
         shares = []
         activeShare = nil
         entries = []
@@ -868,7 +1015,8 @@ final class SmbStore: ObservableObject {
             await loadDirectory(path: "/")
         } catch {
             guard generation == directoryGeneration else { return }
-            self.error = Self.classify(error, context: "打开共享 \(share.name)")
+            self.error = Self.classify(error, context: "打开共享 \(share.name)",
+                                        anonymous: connected?.anonymous ?? false)
         }
     }
 
@@ -903,7 +1051,8 @@ final class SmbStore: ObservableObject {
         } catch {
             guard generation == directoryGeneration else { return }
             // 失败时保留旧目录列表与路径一致，不要伪装成空目录。
-            self.error = Self.classify(error, context: "读取目录 \(path)")
+            self.error = Self.classify(error, context: "读取目录 \(path)",
+                                        anonymous: connected?.anonymous ?? false)
         }
     }
 
@@ -996,7 +1145,8 @@ final class SmbStore: ObservableObject {
                 return box.isCancelled ? nil : dest
             } catch {
                 if !box.isCancelled {
-                    let info = Self.classify(error, context: "下载 \(entry.name)")
+                    let info = Self.classify(error, context: "下载 \(entry.name)",
+                                             anonymous: connected?.anonymous ?? false)
                     await MainActor.run { [weak self] in self?.error = info }
                 }
                 try? FileManager.default.removeItem(at: dest)
@@ -1139,7 +1289,8 @@ final class SmbStore: ObservableObject {
             }
         } catch {
             if !box.isCancelled {
-                self.error = Self.classify(error, context: "扫描 \(title)")
+                self.error = Self.classify(error, context: "扫描 \(title)",
+                                            anonymous: connected?.anonymous ?? false)
             }
             return nil
         }
@@ -1312,7 +1463,7 @@ final class SmbStore: ObservableObject {
         let code = ns.code
 
         func make(_ title: String, _ detail: String) -> SmbErrorInfo {
-            SmbErrorInfo(title: title, detail: "\(detail)\n\n原始错误：\(raw)")
+            SmbErrorInfo(title: title, detail: detail)
         }
 
         // 1. 先按 libsmb2 文本里的 NTSTATUS 精确分类（不同 NTSTATUS 可能映射到同一个 errno）。
@@ -1320,68 +1471,68 @@ final class SmbStore: ObservableObject {
             || lower.contains("status_wrong_password") || lower.contains("0xc000006a")
             || lower.contains("status_no_such_user") || lower.contains("0xc0000064") {
             return make("\(context)失败：账号或密码不对",
-                        "检查用户名和密码（注意大小写、输入法状态）。NAS 账号可能需要填写域/工作组；Windows 本地账号可尝试 主机名\\用户名。")
+                        "检查用户名和密码（注意大小写）。Windows 本地账号可尝试填写 电脑名\\用户名；NAS 账号可能需要填写工作组。")
         }
         if lower.contains("status_account_disabled") || lower.contains("0xc0000072")
             || lower.contains("status_account_restriction") || lower.contains("0xc000006e")
             || lower.contains("status_password_expired") || lower.contains("0xc0000071")
             || lower.contains("status_password_must_change") || lower.contains("0xc0000224") {
-            return make("\(context)失败：账号被限制或已禁用",
-                        "这个账号当前不能登录（被禁用、密码过期或不允许从网络访问）。换一个有权限的账号，或先在电脑上解除限制。")
+            return make("\(context)失败：账号被禁用或限制",
+                        "这个账号现在不能登录（被禁用、密码过期或不允许从网络访问）。换一个账号，或先在电脑上解除限制。")
         }
         if lower.contains("status_bad_network_name") || lower.contains("0xc00000cc")
             || lower.contains("status_object_name_not_found") || lower.contains("0xc0000034")
             || lower.contains("status_no_such_file") || lower.contains("0xc000000f") {
             if isOpenShare {
                 return make("\(context)失败：共享不存在",
-                            "服务器上没有这个共享名。核对共享名称（隐藏共享如 D$、Users$、IPC$ 也要写完整）；也可返回共享列表重选。")
+                            "这台电脑上没有这个共享名。核对名称（隐藏共享如 D$、Users$ 要写完整），也可以返回共享列表重选。")
             }
-            return make("\(context)失败：文件或目录不存在",
-                        "路径可能已改名或被删除，返回上一级刷新后再试。")
+            return make("\(context)失败：文件或文件夹不存在",
+                        "可能已改名或被删除，返回上一级刷新后再试。")
         }
         if lower.contains("status_access_denied") || lower.contains("0xc0000022")
             || lower.contains("status_network_access_denied") || lower.contains("0xc00000c3") {
             if (isLogin || isOpenShare), anonymous {
-                return make("匿名登录被拒绝",
-                            "这台电脑/NAS 不允许匿名（Guest）访问，常见于 Windows 10/11 默认关闭「不安全的来宾登录」，或 NAS 未启用 Guest 账号。请关闭匿名、改填这台电脑的账号和密码；若必须匿名，需在电脑上启用 Guest 并在组策略/注册表允许不安全的来宾登录。")
+                return make("匿名 / Guest 进不去",
+                            "这台电脑没有开启免密共享（Windows 默认关闭 Guest 访问）。填写这台电脑的账号和密码再试。")
             }
             if isLogin {
                 return make("\(context)失败：账号无权限或密码不对",
-                            "服务器拒绝了登录。先核对账号密码和域；确认无误仍失败，可能是该账号没有网络登录权限、Guest 被禁用，或服务器限制了 SMB 共享枚举（IPC$）。可在下方「共享名」直接填写共享名（如 Users、D$）再试。")
+                            "电脑拒绝了登录。先核对账号密码和域；如果密码没错，可能是这个账号没有网络访问权限，或电脑不允许列出共享。可以在「共享名」里直接填共享名（如 Users、D$）再试。")
             }
-            return make("\(context)失败：无权限访问",
-                        "这个账号不能访问该共享或文件。换有权限的账号，或在电脑上给账号添加共享/文件夹权限。")
+            return make("\(context)失败：没有权限",
+                        "这个账号不能访问该共享或文件。换一个账号，或在电脑上给它添加共享权限。")
         }
         if lower.contains("status_sharing_violation") || lower.contains("0xc0000043") {
             return make("\(context)失败：文件正在被占用",
-                        "共享上的文件正被其他程序打开。请先在电脑上关闭占用它的程序再试。")
+                        "共享上的文件正被电脑上的其他程序打开，关掉那个程序再试。")
         }
         if lower.contains("status_disk_full") || lower.contains("0xc000007f") {
-            return make("\(context)失败：对方磁盘空间不足", "清理电脑/NAS 上的磁盘空间后重试。")
+            return make("\(context)失败：电脑磁盘空间不足", "清理电脑/NAS 的磁盘空间后重试。")
         }
         if lower.contains("status_invalid_parameter") || lower.contains("0xc000000d")
             || lower.contains("status_object_name_invalid") || lower.contains("0xc0000033") {
-            return make("\(context)失败：路径或参数不对",
-                        "文件名/路径含服务器不接受的字符，或共享名写法不对。返回上一级并用短文件名重试。")
+            return make("\(context)失败：路径或名称不对",
+                        "文件名或共享名里有电脑不接受的字符，返回上一级用短一点的名称重试。")
         }
         if lower.contains("status_io_timeout") || lower.contains("0xc00000b5") {
             return make("\(context)失败：连接超时",
-                        "服务器长时间没有响应。确认电脑在线、Wi-Fi 信号稳定，且休眠/节能没有断开网络。")
+                        "电脑长时间没有响应。确认电脑在线、Wi-Fi 信号稳定，且没有休眠。")
         }
         if lower.contains("status_cancelled") || lower.contains("0xc0000120") {
             return make("\(context)已取消", "操作已取消。")
         }
         if lower.contains("status_not_supported") || lower.contains("0xc00000bb")
             || lower.contains("status_not_implemented") || lower.contains("0xc0000002") {
-            return make("\(context)失败：服务器不支持该操作",
-                        "这台设备可能只支持旧版 SMB1 或限制了此功能。确认电脑已启用 SMB2/3 文件共享。")
+            return make("\(context)失败：电脑不支持这个操作",
+                        "这台设备可能关闭了 SMB2/3 文件共享，或只支持旧版 SMB1。请在电脑上确认已开启文件共享。")
         }
 
         // 2. 再看 POSIX errno / 系统描述。Darwin 上 ETIMEDOUT=60，ECONNREFUSED=61，EACCES=13，EPERM=1。
         if lower.contains("timed out") || lower.contains("timeout")
             || code == 60 || code == 110 {
             return make("\(context)失败：连接超时",
-                        "主机没有在限定时间内响应。确认电脑已开机、文件和打印机共享已开启，手机和电脑在同一 Wi-Fi。")
+                        "电脑没有在限定时间内响应。确认电脑已开机、文件共享已开启，手机和电脑在同一个 Wi-Fi。")
         }
         if lower.contains("logon") || lower.contains("password") || lower.contains("authentication") {
             return make("\(context)失败：账号或密码不对",
@@ -1389,62 +1540,63 @@ final class SmbStore: ObservableObject {
         }
         if code == 13 || code == -13 || lower.contains("permission denied") {
             if isLogin, anonymous {
-                return make("匿名登录被拒绝",
-                            "这台电脑/NAS 不允许匿名（Guest）访问。关闭匿名开关，改填电脑账号和密码；或在电脑上启用 Guest 并允许不安全的来宾登录。")
+                return make("匿名 / Guest 进不去",
+                            "这台电脑没有开启免密共享（Windows 默认关闭 Guest 访问）。填写这台电脑的账号和密码再试。")
             }
             return make("\(context)失败：账号无权限或密码不对",
-                        "核对账号密码；若确认无误，可能是共享权限或服务器限制了共享枚举，可填写共享名直接连接。")
+                        "核对账号密码；如果密码没错，可能是电脑不允许列出共享，可以在「共享名」里直接填共享名试试。")
         }
         if code == 1 || lower.contains("operation not permitted") {
             if (isLogin || isOpenShare), anonymous {
-                return make("匿名登录被拒绝",
-                            "这台电脑/NAS 不允许匿名（Guest）访问（Windows 默认禁用不安全的来宾登录，NAS 通常默认关闭 Guest）。请关闭匿名，改填这台电脑的账号和密码；或在电脑上启用 Guest。")
+                return make("匿名 / Guest 进不去",
+                            "这台电脑没有开启免密共享（Windows 默认关闭 Guest 访问）。填写这台电脑的账号和密码再试。")
             }
             if isLogin {
                 return make("\(context)失败：账号无权限或密码不对",
-                            "服务器拒绝了登录（ACCESS_DENIED / EPERM）。核对账号密码；若确认无误，可能是账号无网络登录权限或服务器不允许枚举共享，可在「共享名」填写共享名后重试。")
+                            "电脑拒绝了登录。核对账号密码；如果密码没错，可能是账号没有网络访问权限，或电脑不允许列出共享，可在「共享名」里填共享名再试。")
             }
-            return make("\(context)失败：无权限访问",
-                        "账号对该共享/文件没有权限。换有权限的账号，或在电脑上调整共享与 NTFS 权限。")
+            return make("\(context)失败：没有权限",
+                        "这个账号对该共享或文件没有权限。换一个账号，或在电脑上调整共享权限。")
         }
         if lower.contains("bad_network_name") || (isOpenShare && (code == 2 || code == -2))
             || lower.contains("no such file or directory") {
             if isOpenShare {
                 return make("\(context)失败：共享不存在",
-                            "服务器上没有这个共享名。核对拼写；隐藏共享需带 $（如 D$、Users$）。")
+                            "这台电脑上没有这个共享名。核对拼写；隐藏共享要带 $（如 D$、Users$）。")
             }
-            return make("\(context)失败：文件或目录不存在",
-                        "路径可能已改名或被删除。返回上一级刷新后再试。")
+            return make("\(context)失败：文件或文件夹不存在",
+                        "可能已改名或被删除，返回上一级刷新后再试。")
         }
         if lower.contains("refused") || code == 61 {
             if isLogin {
                 return make("\(context)失败：账号或密码不对",
-                            "服务器在登录阶段拒绝了连接（SMB 的 STATUS_LOGON_FAILURE 会被 libsmb2 映射成 ECONNREFUSED）。检查用户名、密码和域。")
+                            "电脑拒绝了登录，多半是用户名或密码不对。检查用户名、密码和域。")
             }
             return make("\(context)失败：连接被拒绝",
-                        "主机在线但拒绝了连接。确认电脑已开启 SMB 文件共享，防火墙允许 445 端口。")
+                        "电脑在线但拒绝了连接。确认电脑已开启文件共享，防火墙允许文件共享。")
         }
         if lower.contains("unreachable") || lower.contains("no route")
             || lower.contains("network is down") || code == 51 || code == 64 || code == 65 || code == 50 {
-            return make("\(context)失败：主机不可达",
-                        "检查 IP 是否写错、手机和电脑是否在同一 Wi-Fi/网段，以及路由器是否开启了 AP 隔离。")
+            return make("\(context)失败：连不上这台电脑",
+                        "确认电脑已开机、IP 没写错、手机和电脑在同一个 Wi-Fi，且路由器没有开启设备隔离。")
         }
         if code == 57 || lower.contains("not connected") {
-            return make("\(context)失败：连接已断开", "连接已失效，返回重新连接主机。")
+            return make("\(context)失败：连接已断开", "连接失效了，返回重新连接电脑。")
         }
         if code == 52 || code == 53 || code == 54 || lower.contains("connection reset")
             || lower.contains("socket not connected") || lower.contains("network dropped") {
-            return make("\(context)失败：连接被服务器断开",
+            return make("\(context)失败：连接被电脑断开",
                         "电脑可能休眠、重启或 Wi-Fi 抖动。确认电脑仍在线后重试。")
         }
         if code == 22 || code == -22 || lower.contains("invalid argument") {
-            return make("\(context)失败：请求参数不对",
-                        "共享名、路径或文件名可能不符合服务器要求。检查后重试。")
+            return make("\(context)失败：填写的内容不对",
+                        "共享名、路径或文件名不符合电脑要求。检查后重试。")
         }
         if lower.contains("access denied") || lower.contains("permission") {
-            return make("\(context)失败：无权限访问", "当前账号没有访问该共享或文件的权限。")
+            return make("\(context)失败：没有权限", "当前账号没有访问该共享或文件的权限。")
         }
-        return make("\(context)失败", "SMB 操作没有完成。请重试；若仍失败，把下面的原始错误发给开发者排查。")
+        return SmbErrorInfo(title: "\(context)失败",
+                            detail: "SMB 操作没有完成，请重试。若仍失败，错误信息：\(raw)")
     }
 }
 

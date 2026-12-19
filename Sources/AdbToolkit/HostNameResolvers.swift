@@ -15,11 +15,12 @@ enum NetBIOSResolver {
     /// 广播地址会补发一轮，发送失败或没有应答都直接忽略。
     static func queryNames(hosts: [String],
                            broadcastAddresses: [String] = [],
+                           interfaceIP: String? = nil,
                            timeout: TimeInterval = 1.0,
                            isCancelled: @Sendable () -> Bool = { false }) -> [String: String] {
         let uniqueHosts = Array(Set(hosts)).filter { !$0.isEmpty }.sorted()
         let uniqueBroadcasts = Array(Set(broadcastAddresses)).filter { !$0.isEmpty }.sorted()
-        guard !uniqueHosts.isEmpty else { return [:] }
+        guard !uniqueHosts.isEmpty || !uniqueBroadcasts.isEmpty else { return [:] }
 
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return [:] }
@@ -29,13 +30,20 @@ enum NetBIOSResolver {
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var broadcast: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+        var recvBuffer: Int32 = 256 * 1024
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &recvBuffer, socklen_t(MemoryLayout<Int32>.size))
 
         // 绑定临时端口即可；不能绑 137，普通 App 没有低端口权限，也没必要。
+        // 指定 Wi-Fi 接口地址，避免广播/单播从蜂窝接口发出。
         var local = sockaddr_in()
         local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         local.sin_family = sa_family_t(AF_INET)
         local.sin_port = 0
         local.sin_addr.s_addr = INADDR_ANY
+        if let interfaceIP, !interfaceIP.isEmpty {
+            let parsed = inet_addr(interfaceIP)
+            if parsed != INADDR_ANY { local.sin_addr.s_addr = parsed }
+        }
         let bound: Int32 = withUnsafePointer(to: &local) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -47,7 +55,7 @@ enum NetBIOSResolver {
         let targets = uniqueHosts + uniqueBroadcasts
         let start = Date()
         let deadline = start.addingTimeInterval(max(timeout, 0.1))
-        let resendInterval = max(0.15, min(0.4, timeout * 0.4))
+        let resendInterval = max(0.2, min(0.5, timeout * 0.35))
         var rounds = 0
         var nextSend = start
         var names: [String: String] = [:]
@@ -55,7 +63,7 @@ enum NetBIOSResolver {
 
         while Date() < deadline, !isCancelled() {
             let now = Date()
-            if rounds < 2, now >= nextSend {
+            if rounds < 3, now >= nextSend {
                 send(packet: packet, targets: targets, fd: fd)
                 rounds += 1
                 nextSend = now.addingTimeInterval(resendInterval)
@@ -183,18 +191,25 @@ enum NetBIOSResolver {
         let count = Int(data[offset])
         var unique: String?
         var any: String?
+        var serverFallback: String?
         for index in 0..<count {
             let base = offset + 1 + index * 18
             guard base + 18 <= end else { break }
             let nameFlags = readUInt16(data, base + 16) ?? 0
             let suffix = data[base + 15]
             guard let name = decodeName(Array(data[base..<(base + 15)])) else { continue }
-            guard suffix == 0x00 else { continue }
-            if any == nil { any = name }
-            if (nameFlags & 0x8000) == 0, unique == nil {
-                unique = name
+            if suffix == 0x00 {
+                if any == nil { any = name }
+                if (nameFlags & 0x8000) == 0, unique == nil {
+                    unique = name
+                }
+            } else if suffix == 0x20, serverFallback == nil {
+                // 有些机器没有 0x00 工作站记录时，0x20 服务器服务名同样是电脑名。
+                serverFallback = name
             }
         }
+        if unique == nil { unique = serverFallback }
+        if any == nil { any = serverFallback }
         guard unique != nil || any != nil else { return nil }
         return (unique, any)
     }
