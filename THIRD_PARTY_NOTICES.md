@@ -51,14 +51,28 @@ remaining components link to their upstream license text.
 
 ## AMSMB2 (SMB2/3 client)
 - Source: https://github.com/amosavian/AMSMB2 (revision
-  `8d8e19ebeaf71cca1f66b3689034b58ba333c44f`, SwiftPM)
-- License: MIT; wraps libsmb2 (https://github.com/sahlberg/libsmb2),
-  licensed LGPL-2.1-or-later — see upstream repositories for license texts.
+  `8d8e19ebeaf71cca1f66b3689034b58ba333c44f`) with libsmb2
+  (https://github.com/sahlberg/libsmb2) at `aedafb2c8742c83188e27841e270fdaad6035d41`,
+  vendored under `ThirdParty/AMSMB2` (`AMSMB2/` and
+  `Dependencies/libsmb2/{lib,include}`).
+- License: MIT for AMSMB2 — see `LICENSE-AMSMB2.txt`; libsmb2 LGPL-2.1-or-later
+  — see `LICENSE-libsmb2.txt`. The package keeps a dynamic library product as
+  required by LGPL.
 - Used for: SMB2/3 LAN file browsing, text preview and download
-  (`SmbStore.swift`, `SmbView.swift`). The revision includes
-  `fix: empty password handling` (497ce6e), which passes a NULL password to
-  libsmb2 so guest/anonymous authentication works on Windows/NAS; 4.0.3
-  passed an empty C string and failed anonymous login with POSIX errno 1.
+  (`SmbStore.swift`, `SmbView.swift`).
+- Local patches: preserve the difference between NULL password (anonymous) and
+  empty-string password (Guest + empty password) instead of converting all
+  empty passwords to NULL; guest/unauthenticated attempts offer SMB dialects
+  up to 3.0.2 and disable session signing per MS-SMB2 3.2.5.3.1 (ported from
+  libsmb2 PR #563), so Windows guest sharing does not fail on signing or the
+  mandatory signed TreeConnect of SMB 3.1.1. Login flow tries Guest first,
+  then anonymous. Upstream `fix: empty password handling` (497ce6e) remains
+  included.
+- Additional local API (`SMB2ShareKind` / `SMB2ShareInfo`,
+  `listShareInfos(enumerateHidden:)`): exposes the MS-SRVS `SHARE_INFO_1`
+  share type already parsed by AMSMB2 so the printer page can list SMB
+  printer queues. `ShareProperties.type` is now optional instead of force
+  unwrapped.
 
 ## Citadel (SSH client)
 - Source: https://github.com/orlandos-nl/Citadel (exact 0.12.1, SwiftPM)
@@ -104,6 +118,15 @@ remaining components link to their upstream license text.
   domain) is not used on Apple platforms and is omitted from the vendored
   manifest; `LICENSE-Cstb.txt` is retained for reference.
 
+## IEEE OUI data (MAC vendor lookup)
+- Source: https://github.com/silverwind/oui-data (BSD-2-Clause)
+- License: BSD-2-Clause, Copyright (c) silverwind — see `LICENSE-OUI.txt`.
+- Used for: NetBIOS NBSTAT MAC vendor lookup on the LAN scanner page. The
+  MA-L (6 hex digit) subset is generated into
+  `Sources/AdbToolkit/Resources/oui.txt` by `scripts/update-oui.py`
+  (40,275 prefixes, prefix + vendor name only). Data derived from the public
+  IEEE OUI registry; no code imported.
+
 ## CryptoSwift (RoyalVNCKit dependency)
 - Source: https://github.com/krzyzanowskim/CryptoSwift (exact 1.10.0, SwiftPM)
 - License: zlib-style license, Copyright (C) 2014-3099 Marcin Krzyżanowski
@@ -118,7 +141,9 @@ remaining components link to their upstream license text.
 - Used for: RDP negotiation, TLS / CredSSP (NLA via NTLM), RDPGFX and bitmap
   decoding, Display Control, clipboard text, keyboard/pointer input
   (`RDPSession.swift`). Pure Swift; no FreeRDP or C RDP core. Standard RDP
-  Security is not supported.
+  Security is not supported. CredSSP below version 5 is refused by default;
+  after user confirmation `RDPLegacyCredSSPConsent` allows it for that one
+  connection only (not for redirection targets).
 - Transitive: swift-nio (also pinned above);
   swift-nio-ssl https://github.com/apple/swift-nio-ssl 2.37.5 (Apache-2.0 —
   see `LICENSE-swift-nio-ssl.txt`; embeds
@@ -226,5 +251,7 @@ Swift / iOS 没有成熟的 WS-Discovery / NetBIOS 现成库，调研过但**未
 Bonjour 浏览、SSDP、端口探测、SMB/打印机的 WS-Discovery / NetBIOS / LLMNR 均使用本项目已有或自行按规范实现的代码；摄像头 ONVIF 发现与取流使用 swift2rtc（见上）。
 
 iOS 组播需要 multicast entitlement，自签安装大概率没有，因此发现以单播探测 + mDNS（Bonjour）+
-TCP 端口扫描兜底。SMB 共享列表接口（AMSMB2 / libsmb2）只返回共享名和备注，不暴露 Printer
-共享类型，暂不识别/列出 Windows 共享打印机。
+TCP 端口扫描兜底。SMB 共享枚举接口在 5.3.3 暴露了 MS-SRVS 共享类型，打印页会列出 SMB
+Printer 打印队列；iOS 系统打印面板仍不能直接向 SMB 队列出纸，只做展示并提示改用 AirPrint。
+SMB 替代库对比评估见 `docs/5.3.3-research.md`：结论是继续使用 libsmb2（AMSMB2 vendored
+封装），不引入纯 Swift SMB2-only 库。5.3.3 的局域网扫描/打印机调研也记录在同一文档。

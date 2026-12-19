@@ -55,6 +55,15 @@ struct RemoteDesktopSheet: View {
             actions: certificateActions
         )
         .md3Dialog(
+            title: legacyCredSSPTitle,
+            message: legacyCredSSPMessage,
+            isPresented: Binding(
+                get: { store.legacyCredSSPReview != nil },
+                set: { if !$0 { store.cancelLegacyCredSSPReview() } }
+            ),
+            actions: legacyCredSSPActions
+        )
+        .md3Dialog(
             title: store.error?.title ?? "提示",
             message: store.error?.detail ?? "",
             isPresented: Binding(
@@ -86,6 +95,25 @@ struct RemoteDesktopSheet: View {
             MDDialogAction(title: review.isChange ? "信任新证书并连接" : "信任并连接",
                            destructive: review.isChange) {
                 store.trustCertificate(review)
+            },
+        ]
+    }
+
+    private var legacyCredSSPTitle: String {
+        "CredSSP 版本过旧"
+    }
+
+    private var legacyCredSSPMessage: String {
+        guard let review = store.legacyCredSSPReview else { return "" }
+        return "\(review.host):\(review.port) 要求 CredSSP v\(review.version)（旧版，存在安全风险）。仅本次允许连接？"
+    }
+
+    private var legacyCredSSPActions: [MDDialogAction] {
+        guard let review = store.legacyCredSSPReview else { return [] }
+        return [
+            MDDialogAction(title: "取消") { store.cancelLegacyCredSSPReview() },
+            MDDialogAction(title: "仍要连接", destructive: true) {
+                store.allowLegacyCredSSP(review)
             },
         ]
     }

@@ -212,10 +212,25 @@ struct RemoteCertificateReview: Identifiable {
     let request: RemoteConnectionRequest
 }
 
+struct RemoteLegacyCredSSPPrompt: Equatable, Sendable {
+    var host: String
+    var port: UInt16
+    var version: Int
+}
+
+struct RemoteLegacyCredSSPReview: Identifiable {
+    let id = UUID()
+    let host: String
+    let port: UInt16
+    let version: Int
+    let request: RemoteConnectionRequest
+}
+
 enum RemoteBackendEvent {
     case connected
     case ended(RemoteErrorInfo?)
     case certificateReview(RemoteCertificatePrompt)
+    case legacyCredSSPReview(RemoteLegacyCredSSPPrompt)
     case clipboardText(String)
 }
 

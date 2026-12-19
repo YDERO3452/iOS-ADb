@@ -100,9 +100,9 @@ private struct SmbConnectView: View {
     private var hostFooter: String? {
         guard !store.scanning, store.scanFinished, !store.discovered.isEmpty else { return nil }
         if store.scanDenied {
-            return "本地网络权限被拒绝，mDNS 结果可能缺失；上面是端口扫描/单播探测找到的 \(store.discovered.count) 台，请到系统设置允许「本地网络」。"
+            return "本地网络权限被拒，mDNS 结果可能缺失；上面是端口扫描找到的 \(store.discovered.count) 台。"
         }
-        return "扫描结束，共发现 \(store.discovered.count) 台电脑，点电脑直接免密进入共享"
+        return "共发现 \(store.discovered.count) 台电脑，点电脑直接进入"
     }
 
     var body: some View {
@@ -250,7 +250,7 @@ private struct SmbConnectView: View {
                     .buttonStyle(.plain)
                     .disabled(store.connecting)
                     .accessibilityLabel("\(found.displayName)，\(found.subtitle)")
-                    .accessibilityHint("直接匿名进入共享，需要账号时再填写")
+                    .accessibilityHint("直接进入，需要账号时再填")
                 }
                 if store.scanning {
                     MDDivider()
@@ -321,10 +321,10 @@ private struct SmbConnectView: View {
 
     private var emptyHostsDetail: String {
         if store.scanDenied {
-            return "本地网络权限被拒绝：系统不会返回 mDNS 等局域网扫描结果。请到系统设置里允许 Adb Toolkit 访问「本地网络」，或在下面手动输入 IP 或电脑名连接。"
+            return "请到系统设置允许 Adb Toolkit 访问「本地网络」，或在下面手动填 IP。"
         }
         return store.scanMessage
-            ?? "确认电脑和手机连着同一个 Wi-Fi，电脑已开启文件共享；也可以在下面手动输入 IP 或电脑名。"
+            ?? "检查电脑和手机是否同一 Wi-Fi、电脑是否开启文件共享；也可在下面手动填 IP。"
     }
 
     private func hostRow(_ found: SmbDiscoveredHost) -> some View {
@@ -367,8 +367,8 @@ private struct SmbConnectView: View {
     // MARK: 账号展开 / 手动连接
 
     private var accountSection: some View {
-        MDSection("填写账号进入",
-                  footer: "这台电脑没有开启免密共享时再填账号；密码只保存在本机。") {
+        MDSection("填写账号",
+                  footer: "需要账号时填写；密码只保存在本机。") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle")
@@ -382,7 +382,7 @@ private struct SmbConnectView: View {
                             .foregroundStyle(Color.md3OnSurface)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("匿名 / Guest 被拒绝，改填电脑账号")
+                        Text("这台电脑需要账号密码")
                             .font(MDType.labelSmall)
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                     }
@@ -396,7 +396,7 @@ private struct SmbConnectView: View {
                               text: $password, secure: true)
                 MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
                               text: $domain)
-                MDFilledField(label: "共享名（可空）", placeholder: "留空先列出共享；如 Users、D$",
+                MDFilledField(label: "共享名（可空）", placeholder: "留空列出共享，或填 Users、D$",
                               text: $shareName)
 
                 connectingIndicator
@@ -419,13 +419,13 @@ private struct SmbConnectView: View {
 
     private var manualSection: some View {
         MDSection("手动连接",
-                  footer: "电脑名可填 Y30296 这类，或直接填 IP；默认端口 445，可写成 192.168.1.10:445。") {
+                  footer: "填电脑名或 IP；端口默认 445，可写 IP:端口。") {
             VStack(alignment: .leading, spacing: 12) {
                 MDFilledField(label: "电脑名或 IP", placeholder: "192.168.1.10 或 Y30296",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
                 connectingIndicator
                 HStack(spacing: 12) {
-                    MDButton(title: store.connecting ? "进入中…" : "直接进入（匿名 / Guest）",
+                    MDButton(title: store.connecting ? "进入中…" : "直接进入",
                              symbol: "network", style: .filled) {
                         connectAnonymouslyFromManual()
                     }
@@ -433,7 +433,7 @@ private struct SmbConnectView: View {
                     Spacer(minLength: 0)
                 }
                 if !showAccount {
-                    MDTextAction("匿名进不去？用账号密码", tint: Color.md3Primary) {
+                    MDTextAction("用账号密码", tint: Color.md3Primary) {
                         withAnimation { showAccount = true }
                     }
                 }
@@ -475,7 +475,7 @@ private struct SmbConnectView: View {
                                          password: "", domain: "",
                                          anonymous: true, hostName: title)
             connectingRow = nil
-            if !ok, store.error != nil {
+            if !ok, store.error?.requiresCredentials == true {
                 username = ""
                 password = ""
                 domain = ""
@@ -492,7 +492,7 @@ private struct SmbConnectView: View {
         Task {
             let ok = await store.connect(host: hostValue, username: "", password: "",
                                          domain: "", anonymous: true, shareName: shareValue)
-            if !ok, store.error != nil {
+            if !ok, store.error?.requiresCredentials == true {
                 withAnimation { showAccount = true }
             }
         }
@@ -533,7 +533,7 @@ private struct SmbConnectView: View {
                 let ok = await store.connect(host: hostValue, username: userValue,
                                              password: passValue, domain: domainValue,
                                              anonymous: anonymousValue, shareName: shareValue)
-                if !ok, store.error != nil {
+                if !ok, store.error?.requiresCredentials == true {
                     withAnimation { showAccount = true }
                 }
             }
@@ -571,7 +571,7 @@ private struct SmbSharesView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Text(conn.anonymous
-                                 ? "匿名 / Guest · \(conn.host)"
+                                 ? "Guest · \(conn.host)"
                                  : "\(conn.username)@\(conn.host)")
                                 .font(MDType.labelSmall)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
@@ -584,8 +584,8 @@ private struct SmbSharesView: View {
                 }
                 MDSection("共享文件夹",
                           footer: store.shares.isEmpty
-                            ? "这台电脑没有列出共享文件夹。可能是电脑不允许列出共享，或共享是隐藏的（如 D$）；在下面直接填共享名也能打开。"
-                            : "点文件夹进入，长按文件可下载或分享。") {
+                            ? "没有列出共享。可在下面填共享名（隐藏共享带 $）。"
+                            : "点文件夹进入。") {
                     if store.shares.isEmpty {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.badge.questionmark")
@@ -593,7 +593,7 @@ private struct SmbSharesView: View {
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .frame(width: 32)
                                 .accessibilityHidden(true)
-                            Text("这台电脑没有列出共享文件夹")
+                            Text("没有列出共享")
                                 .font(MDType.body)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                             Spacer(minLength: 0)
@@ -646,7 +646,7 @@ private struct SmbSharesView: View {
                         }
                     }
                 }
-                MDSection("手动打开共享", footer: "只填共享名，不要带 smb:// 或电脑名；隐藏共享需带 $。") {
+                MDSection("手动打开共享", footer: "只填共享名；隐藏共享带 $。") {
                     VStack(alignment: .leading, spacing: 12) {
                         MDFilledField(label: "共享名", placeholder: "Users 或 D$", text: $manualShare)
                         HStack {

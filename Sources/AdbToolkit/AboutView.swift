@@ -49,11 +49,15 @@ struct AboutView: View {
         Component("AMSMB2", license: "MIT",
                   url: "https://github.com/amosavian/AMSMB2",
                   use: "SMB2/3 局域网文件访问",
-                  note: "固定提交 8d8e19e（含匿名空密码修复）；封装 libsmb2"),
+                  note: "vendored 到 ThirdParty/AMSMB2（上游 8d8e19e + libsmb2 aedafb2）；本地补丁：区分 Guest 空密码与匿名、免密最高协商 SMB 3.0.2、Guest/匿名关闭签名、暴露共享类型筛选 SMB 打印队列"),
         Component("libsmb2", license: "LGPL-2.1+",
                   url: "https://github.com/sahlberg/libsmb2",
-                  use: "AMSMB2 内置的 SMB2/3 协议实现",
-                  note: "随 AMSMB2 传递引入"),
+                  use: "AMSMB2 内置的 SMB2/3 协议实现（5.3.3 评估后继续使用）",
+                  note: "随 AMSMB2 vendored；本地补丁：Guest/匿名会话不签名（参考上游 PR #563）、3.0.2 上限；替代库对比见 docs/5.3.3-research.md"),
+        Component("IEEE OUI 数据 (silverwind/oui-data)", license: "BSD-2-Clause",
+                  url: "https://github.com/silverwind/oui-data",
+                  use: "NetBIOS 返回的 MAC 厂商识别（MA-L 6 位前缀表）",
+                  note: "生成到 Sources/AdbToolkit/Resources/oui.txt（见 scripts/update-oui.py 与 LICENSE-OUI.txt）"),
         Component("SwiftTorrent", license: "MIT",
                   url: "https://github.com/warppipe/swift-torrent",
                   use: "磁力 / 种子下载引擎（BEP-3/9/10/15，纯 Swift）",
@@ -98,7 +102,7 @@ struct AboutView: View {
         Component("RDPKit", license: "MIT",
                   url: "https://github.com/steelbrain/RDPKit",
                   use: "RDP 协议、CredSSP/NLA、图形解码与剪贴板",
-                  note: "锁定 0.10.0"),
+                  note: "锁定 0.10.0；CredSSP 低于 v5 默认拒绝，用户确认后仅本次允许"),
         Component("SwiftNIO SSL", license: "Apache 2.0",
                   url: "https://github.com/apple/swift-nio-ssl",
                   use: "RDP 的 TLS 传输（传递依赖）",
@@ -156,6 +160,10 @@ struct AboutView: View {
                   url: "https://github.com/TimOliver/TOSMBClient",
                   use: "SMB / 打印机与局域网发现方案调研",
                   note: "项目老旧，且 SMB 本体已用 AMSMB2（libsmb2）；未复用代码，不作为依赖"),
+        Component("kishikawakatsumi/SMBClient", license: "MIT",
+                  url: "https://github.com/kishikawakatsumi/SMBClient",
+                  use: "SMB 替代库对比评估",
+                  note: "纯 Swift，默认仅协商 SMB 2.0.2/2.1、无 SMB3 加密；未替换 libsmb2，详见 docs/5.3.3-research.md"),
         Component("mDNSShark", license: "Apache 2.0",
                   url: "https://github.com/Shapehaven-Innovations/mDNSShark",
                   use: "局域网扫描按 IP 归并主机思路参考",
@@ -190,7 +198,7 @@ struct AboutView: View {
                     }
 
                     MDSection("局域网发现与打印",
-                              footer: "以上均为调研结论与思路参考；未复制参考项目代码。摄像头 ONVIF 发现/取流使用上方开源组件 swift2rtc（vendored），SMB / 打印机 / 局域网扫描未新增第三方依赖。") {
+                              footer: "以上均为调研结论与思路参考；未复制参考项目代码。摄像头 ONVIF 发现/取流使用上方开源组件 swift2rtc（vendored），SMB / 打印机 / 局域网扫描未新增第三方代码依赖（OUI 前缀表为 BSD-2 数据）。详细调研见 docs/5.3.3-research.md。") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("为什么用系统网络接口实现")
                                 .font(MDType.bodyStrong)
@@ -202,7 +210,7 @@ struct AboutView: View {
                             Text("多路发现与名称优先级")
                                 .font(MDType.bodyStrong)
                                 .foregroundStyle(Color.md3OnSurface)
-                            Text("借鉴 Android 版 Network Scanner（GPL-3.0）的多路发现归并与名称优先级思路：电脑合并 WS-Discovery、NetBIOS、LLMNR、mDNS 与 445 端口扫描；打印机合并 WS-Discovery 单播 Probe（WSD 打印机类型 wprt:PrintDeviceType）、Bonjour（_ipp/_ipps/_printer/_pdl-datastream）与 631 端口扫描，按 IP 归并，名称优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。只借思路不抄代码，不引入其 GPL 代码。")
+                            Text("借鉴 Android 版 Network Scanner（GPL-3.0）的多路发现归并与名称优先级思路：扫描页合并 Bonjour（读取 TXT 补型号/类型）、SSDP、WSD 单播 Probe、LLMNR TCP 单播 PTR 与子网端口扫描；NetBIOS NBSTAT 保留网卡 MAC 并按 IEEE MA-L OUI 表识别厂商。打印机页合并 Bonjour、WSD 单播 Probe（wprt:PrintDeviceType）、631/9100/515 端口扫描和 SMB 共享打印队列（MS-SRVS 共享类型），按 IP 归并，名称优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。只借思路不抄代码，不引入其 GPL 代码。")
                                 .font(MDType.labelSmall)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -220,10 +228,17 @@ struct AboutView: View {
                                 .font(MDType.labelSmall)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Windows 共享打印机")
+                            Text("Windows 共享打印机与 SMB 库评估")
                                 .font(MDType.bodyStrong)
                                 .foregroundStyle(Color.md3OnSurface)
-                            Text("SMB 共享列表接口（AMSMB2 / libsmb2）只返回共享名和备注，不暴露 Printer 共享类型，无法可靠区分打印队列与普通文件夹，因此暂不列入打印列表。")
+                            Text("SMB 共享枚举已保留 MS-SRVS 共享类型（磁盘/打印队列/IPC）：打印页对 445 开放主机按 Guest 空密码→匿名枚举，筛出 Printer 打印队列列出。iOS 系统打印面板不能直接向 SMB 队列出纸，因此只展示并提示改用 AirPrint 队列。SMB 替代库对比后继续使用 libsmb2（AMSMB2 封装），不换纯 Swift SMB2-only 实现；详见 docs/5.3.3-research.md。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("SMB 免密与 RDP 旧版 CredSSP")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("点电脑先试 Guest 空密码、再试匿名，免密连接最高用 SMB 3.0.2 且不签名；需要账号才展开表单。RDP 服务器 CredSSP 低于 v5 时先确认，仅本次允许连接。")
                                 .font(MDType.labelSmall)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .fixedSize(horizontal: false, vertical: true)

@@ -93,6 +93,7 @@ private final class RDPCertificateGate: @unchecked Sendable {
 final class RDPSessionBackend {
     private let request: RemoteConnectionRequest
     private let password: String
+    private let allowLegacyCredSSP: Bool
     private let state = RDPSharedState()
     private var liveSession: RDPLiveSession?
     private var cancelled = false
@@ -102,9 +103,11 @@ final class RDPSessionBackend {
     var onEvent: (@MainActor (RemoteBackendEvent) -> Void)?
     var onFrame: (@MainActor (RDPDecodedFramePresentation) -> Void)?
 
-    init(request: RemoteConnectionRequest, password: String) {
+    init(request: RemoteConnectionRequest, password: String,
+         allowLegacyCredSSP: Bool = false) {
         self.request = request
         self.password = password
+        self.allowLegacyCredSSP = allowLegacyCredSSP
     }
 
     func start(onEvent: @escaping @MainActor (RemoteBackendEvent) -> Void,
@@ -133,6 +136,7 @@ final class RDPSessionBackend {
             clientName: "AdbToolkit"
         )
         configuration.legacyRSAKeyExchange = .fallback
+        configuration.legacyCredSSP = allowLegacyCredSSP
 
         let gate = RDPCertificateGate(
             host: request.host,
@@ -224,6 +228,15 @@ final class RDPSessionBackend {
         if let failure = report.failure {
             if case .cancelled = failure {
                 onEvent?(.ended(nil))
+                return
+            }
+            // CredSSP 低于 v5 默认拒绝且未发凭据；交给用户确认，仅本次允许连接。
+            if case let .legacyCredSSPVersion(version) = failure,
+               report.redirectionDepth == 0 {
+                onEvent?(.legacyCredSSPReview(RemoteLegacyCredSSPPrompt(
+                    host: request.host,
+                    port: UInt16(clamping: request.port),
+                    version: version)))
                 return
             }
             onEvent?(.ended(Self.classify(failure, report: report,
@@ -525,8 +538,8 @@ final class RDPSessionBackend {
             )
         case .legacyCredSSPVersion(let version):
             return RemoteErrorInfo(
-                title: "服务器 CredSSP 版本过旧",
-                detail: "服务器要求 CredSSP v\(version)（低于 v5，存在 CVE-2018-0886 风险），默认拒绝且未发送密码。请更新服务器，或改用安全协议。"
+                title: "CredSSP 版本过旧",
+                detail: "服务器要求 CredSSP v\(version)，且来自重定向目标，未允许连接。请更新服务器。"
             )
         case .credentialsRequired:
             return RemoteErrorInfo(

@@ -27,10 +27,13 @@ let package = Package(
         // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
         // SMB2/3 客户端：包装 libsmb2（LGPL-2.1），不自研 SMB 协议。
-        // 4.0.3 的匿名登录把空密码传成 "" 而不是 NULL，libsmb2 因此不做匿名/guest 握手，
-        // Windows 上直接报 NSPOSIXErrorDomain 1；固定到含 fix: empty password handling（497ce6e）
-        // 之后的 master 提交（8d8e19e），API 与 4.0.3 一致。
-        .package(url: "https://github.com/amosavian/AMSMB2.git", revision: "8d8e19ebeaf71cca1f66b3689034b58ba333c44f"),
+        // 上游 8d8e19e（含 fix: empty password handling）把空密码一律转成 NULL，
+        // 只能发匿名会话；Windows 免密共享需要 Guest 账号 + 空密码（非 NULL），
+        // 且 Guest/匿名会话不能签名、不能用要求签名的 SMB 3.1.1。
+        // 因此按提交 8d8e19e + libsmb2 aedafb2 vendored 到 ThirdParty/AMSMB2：
+        // 保留 NULL/空密码语义、区分 Guest 与匿名、免密连接最高协商到 SMB 3.0.2、
+        // Guest/匿名会话关闭签名（参考 libsmb2 PR #563）。LGPL 要求动态链接。
+        .package(path: "ThirdParty/AMSMB2"),
         // SSH 终端：Citadel（MIT）封装 NIOSSH，提供密码/密钥认证、PTY 与 OpenSSH 私钥解析；
         // 不手写 SSH 协议。锁定 0.12.1，其 Manifest 指定 Wellz26/swift-nio-ssh fork，这里一并锁版本。
         .package(url: "https://github.com/orlandos-nl/Citadel.git", exact: "0.12.1"),
@@ -116,6 +119,8 @@ let package = Package(
             path: "Sources/AdbToolkit",
             resources: [
                 .copy("Resources/scrcpy-server"),
+                // IEEE MA-L OUI 前缀表（BSD-2-Clause，见 LICENSE-OUI.txt）
+                .copy("Resources/oui.txt"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)

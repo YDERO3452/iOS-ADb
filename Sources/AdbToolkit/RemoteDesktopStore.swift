@@ -7,6 +7,7 @@ enum RemoteSessionEvent {
     case connected
     case ended(RemoteErrorInfo?)
     case certificateReview(RemoteCertificatePrompt)
+    case legacyCredSSPReview(RemoteLegacyCredSSPPrompt)
 }
 
 /// 一次远程桌面会话的 UI 状态与输入入口，内部只保留当前协议的后端。
@@ -34,7 +35,8 @@ final class RemoteSession: ObservableObject {
         self.clipboardEnabled = clipboardEnabled
     }
 
-    func start(request: RemoteConnectionRequest, password: String) {
+    func start(request: RemoteConnectionRequest, password: String,
+               allowLegacyCredSSP: Bool = false) {
         switch request.kind {
         case .vnc:
             let backend = VNCSessionBackend(request: request, password: password)
@@ -50,7 +52,8 @@ final class RemoteSession: ObservableObject {
                 }
             )
         case .rdp:
-            let backend = RDPSessionBackend(request: request, password: password)
+            let backend = RDPSessionBackend(request: request, password: password,
+                                            allowLegacyCredSSP: allowLegacyCredSSP)
             rdp = backend
             backend.start(
                 onEvent: { [weak self] event in
@@ -83,6 +86,12 @@ final class RemoteSession: ObservableObject {
             status = "等待确认证书"
             canvas.clear()
             onEvent?(.certificateReview(prompt))
+        case .legacyCredSSPReview(let prompt):
+            closed = true
+            isConnected = false
+            status = "等待确认 CredSSP"
+            canvas.clear()
+            onEvent?(.legacyCredSSPReview(prompt))
         case .clipboardText(let text):
             guard clipboardEnabled, !text.isEmpty else { return }
             UIPasteboard.general.string = text
@@ -192,9 +201,11 @@ final class RemoteDesktopStore: ObservableObject {
     @Published private(set) var connecting = false
     @Published var error: RemoteErrorInfo?
     @Published var certificateReview: RemoteCertificateReview?
+    @Published var legacyCredSSPReview: RemoteLegacyCredSSPReview?
 
     private var connectGeneration = GenerationCounter()
     private var timeoutTask: Task<Void, Never>?
+    private var legacyConsent = RDPLegacyCredSSPConsent()
 
     init() {
         hosts = RemoteHostsStore.load()
@@ -271,6 +282,18 @@ final class RemoteDesktopStore: ObservableObject {
             }
         }
 
+        var allowLegacyCredSSP = false
+        if normalized.kind == .rdp {
+            if let target = try? RDPConnectionTarget(
+                host: normalized.host, port: UInt16(clamping: normalized.port)) {
+                allowLegacyCredSSP = legacyConsent.connect(to: target)
+            } else {
+                legacyConsent.reset()
+            }
+        } else {
+            legacyConsent.reset()
+        }
+
         let label: String
         lastRequest = normalized
         if normalized.username.isEmpty {
@@ -298,7 +321,9 @@ final class RemoteDesktopStore: ObservableObject {
         connecting = true
         error = nil
         certificateReview = nil
-        newSession.start(request: normalized, password: password)
+        legacyCredSSPReview = nil
+        newSession.start(request: normalized, password: password,
+                         allowLegacyCredSSP: allowLegacyCredSSP)
 
         let seconds = Self.connectTimeout
         let timeoutDetail = "\(Int(seconds)) 秒内没有完成 \(normalized.kind.title) 连接。确认 \(host):\(normalized.port) 在线、\(normalized.kind.serviceName) 服务已启动，且手机与服务器在同一个网络。"
@@ -312,6 +337,7 @@ final class RemoteDesktopStore: ObservableObject {
             self.session = nil
             self.connecting = false
             self.timeoutTask = nil
+            self.legacyConsent.reset()
             self.error = RemoteErrorInfo(title: "连接超时", detail: timeoutDetail)
         }
     }
@@ -347,6 +373,26 @@ final class RemoteDesktopStore: ObservableObject {
                 isChange: prompt.isChange,
                 oldFingerprint: prompt.oldFingerprint,
                 newFingerprint: prompt.newFingerprint,
+                request: request
+            )
+        case .legacyCredSSPReview(let prompt):
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            session = nil
+            connecting = false
+            connectGeneration.invalidate()
+            guard let target = try? RDPConnectionTarget(host: prompt.host, port: prompt.port) else {
+                return
+            }
+            legacyConsent.connectionEnded(
+                target,
+                failure: .legacyCredSSPVersion(version: prompt.version),
+                redirectionDepth: 0)
+            guard legacyConsent.offer != nil else { return }
+            legacyCredSSPReview = RemoteLegacyCredSSPReview(
+                host: prompt.host,
+                port: prompt.port,
+                version: prompt.version,
                 request: request
             )
         }
@@ -418,6 +464,8 @@ final class RemoteDesktopStore: ObservableObject {
         disconnectSession()
         error = nil
         certificateReview = nil
+        legacyCredSSPReview = nil
+        legacyConsent.reset()
         lastRequest = nil
     }
 
@@ -427,6 +475,29 @@ final class RemoteDesktopStore: ObservableObject {
 
     func cancelCertificateReview() {
         certificateReview = nil
+    }
+
+    func cancelLegacyCredSSPReview() {
+        legacyCredSSPReview = nil
+        legacyConsent.reset()
+    }
+
+    func allowLegacyCredSSP(_ review: RemoteLegacyCredSSPReview) {
+        legacyCredSSPReview = nil
+        guard let target = try? RDPConnectionTarget(host: review.host, port: review.port) else {
+            error = RemoteErrorInfo(title: "地址无效", detail: "\(review.host):\(review.port)")
+            return
+        }
+        legacyConsent.reset()
+        legacyConsent.connectionEnded(
+            target,
+            failure: .legacyCredSSPVersion(version: review.version),
+            redirectionDepth: 0)
+        guard legacyConsent.allow() else {
+            error = RemoteErrorInfo(title: "确认已失效", detail: "请重新连接。")
+            return
+        }
+        connect(review.request)
     }
 
     func trustCertificate(_ review: RemoteCertificateReview) {
