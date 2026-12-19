@@ -573,7 +573,7 @@ final class SmbStore: ObservableObject {
         return cleaned.isEmpty ? "SMB" : cleaned
     }
 
-    static func isIPv4Literal(_ host: String) -> Bool {
+    nonisolated static func isIPv4Literal(_ host: String) -> Bool {
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return false }
         return parts.allSatisfy { part in

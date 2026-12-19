@@ -537,7 +537,7 @@ final class HomeAssistantStore: ObservableObject {
         lastStateAt = Date()
     }
 
-    private static func decodeWebSocketMessage(
+    nonisolated private static func decodeWebSocketMessage(
         _ message: URLSessionWebSocketTask.Message
     ) throws -> String {
         switch message {

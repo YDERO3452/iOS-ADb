@@ -424,7 +424,7 @@ final class RTSPPlayerModel: ObservableObject {
                 }
             }
         }
-        p.playURL(urlString, onCanvas: canvas, timeout: timeout)
+        p.playURL(urlString, on: canvas, timeout: timeout)
     }
 
     func stop() {
