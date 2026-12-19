@@ -300,6 +300,10 @@ struct AdbView: View {
                                 smbCard
                                 sshCard
                                 remoteDesktopCard
+                                printCard
+                                cameraCard
+                                homeAssistantCard
+                                torrentCard
                             }
                         }
                         // 已连接时整个未连接区块都不渲染，灰字不会残留
@@ -328,6 +332,10 @@ struct AdbView: View {
             .sheet(isPresented: $adb.showSmb) { SmbSheet() }
             .fullScreenCover(isPresented: $adb.showSSH) { SSHSheet() }
             .fullScreenCover(isPresented: $adb.showRemoteDesktop) { RemoteDesktopSheet() }
+            .sheet(isPresented: $adb.showPrint) { PrintSheet() }
+            .sheet(isPresented: $adb.showCameras) { CameraSheet() }
+            .sheet(isPresented: $adb.showHomeAssistant) { HomeAssistantSheet() }
+            .sheet(isPresented: $adb.showTorrents) { TorrentSheet() }
             .sheet(isPresented: $adb.showDownloadShare) {
                 // 下载完成后直接给出口：存到「文件」、存相册、发送到别处
                 if let url = adb.downloadResult {
@@ -736,6 +744,89 @@ struct AdbView: View {
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("远程桌面")
         .accessibilityHint("打开远程桌面，使用 VNC 或 RDP 连接电脑桌面，不需要连接 ADB 设备")
+    }
+
+    /// 未连接控制台首页的功能卡片通用模板（MD3 容器 + 状态层）。
+    private func homeToolCard(title: String, subtitle: String, symbol: String,
+                              hint: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.md3PrimaryContainer)
+                    Image(systemName: symbol)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(MDType.title)
+                        .foregroundStyle(Color.md3OnSurface)
+                    Text(subtitle)
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.md3Outline)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.md3ContainerLow))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+                                       shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
+    }
+
+    private var printCard: some View {
+        homeToolCard(title: "打印",
+                     subtitle: "发现局域网打印机，AirPrint 打印 PDF / 图片 / 文本",
+                     symbol: "printer",
+                     hint: "打开 AirPrint 打印，不需要连接 ADB 设备") {
+            adb.showPrint = true
+        }
+    }
+
+    private var cameraCard: some View {
+        homeToolCard(title: "RTSP 监控",
+                     subtitle: "海康/大华/TP-Link 等摄像头自动拼地址，子码流预览",
+                     symbol: "video",
+                     hint: "打开 RTSP 摄像头监控，不需要连接 ADB 设备") {
+            adb.showCameras = true
+        }
+    }
+
+    private var homeAssistantCard: some View {
+        homeToolCard(title: "Home Assistant",
+                     subtitle: "官方 REST + WebSocket API：实体状态与开关控制",
+                     symbol: "house.fill",
+                     hint: "连接 Home Assistant，查看和控制智能家居实体") {
+            adb.showHomeAssistant = true
+        }
+    }
+
+    private var torrentCard: some View {
+        homeToolCard(title: "磁力 / 种子下载",
+                     subtitle: "粘贴磁力或选择 .torrent，下载到 App 文件区（前台运行）",
+                     symbol: "arrow.down.circle",
+                     hint: "打开磁力与种子下载器，保存到 App 文件区") {
+            adb.showTorrents = true
+        }
     }
 
     /// 唯一的状态来源：只报结果，不解释协议，也不再和下面的空状态卡片说同一件事

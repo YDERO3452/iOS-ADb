@@ -112,10 +112,10 @@ enum LANServiceKind: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// SMB / SSH / 远程桌面可以直接跳到对应的连接页
+    /// SMB / SSH / 远程桌面 / RTSP 摄像头 / 打印机可以跳到对应功能页
     var isConnectable: Bool {
         switch self {
-        case .smb, .ssh, .vnc, .rdp: return true
+        case .smb, .ssh, .vnc, .rdp, .rtsp, .ipp, .printer: return true
         default: return false
         }
     }
@@ -149,6 +149,7 @@ enum LANServiceKind: String, CaseIterable, Hashable, Sendable {
         case 443: return .https
         case 80, 5000, 8000, 8080: return .http
         case 554: return .rtsp
+        case 88: return .rtsp // Foscam 常用 RTSP 端口
         case 631: return .ipp
         case 9100: return .printer
         case 5555: return .adb
@@ -216,7 +217,7 @@ enum LANServiceKind: String, CaseIterable, Hashable, Sendable {
 /// 子网端口探测列表：文件共享 / 终端 / 远程桌面 / 网页 / 摄像头 / 打印 / ADB。
 enum LANPortCatalog {
     static let probePorts: [UInt16] = [
-        445, 22, 5900, 3389, 80, 443, 554, 631, 9100, 8080, 8000, 5000, 5555,
+        445, 22, 5900, 3389, 80, 443, 554, 88, 631, 9100, 8080, 8000, 5000, 5555,
     ]
 }
 
@@ -376,7 +377,7 @@ enum LANNameInference {
 
 struct LANConnectRequest: Identifiable, Hashable {
     enum Kind: String, Hashable {
-        case smb, ssh, vnc, rdp
+        case smb, ssh, vnc, rdp, rtsp, print
     }
 
     var kind: Kind
@@ -384,6 +385,10 @@ struct LANConnectRequest: Identifiable, Hashable {
     var port: Int
 
     var id: String { "\(kind.rawValue)|\(host)|\(port)" }
+
+    var actionTitle: String {
+        kind == .print ? "打印" : "连接"
+    }
 
     static func make(service: LANService, host: String) -> LANConnectRequest? {
         guard let port = service.port ?? service.kind.defaultPort,
@@ -397,6 +402,10 @@ struct LANConnectRequest: Identifiable, Hashable {
             return LANConnectRequest(kind: .vnc, host: host, port: intPort)
         case .rdp:
             return LANConnectRequest(kind: .rdp, host: host, port: intPort)
+        case .rtsp:
+            return LANConnectRequest(kind: .rtsp, host: host, port: intPort)
+        case .ipp, .printer:
+            return LANConnectRequest(kind: .print, host: host, port: intPort)
         default:
             return nil
         }

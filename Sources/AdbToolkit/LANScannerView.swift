@@ -373,8 +373,8 @@ private struct LANHostDetailView: View {
 
     private var servicesFooter: String {
         host.hasConnectableService
-            ? "SMB、SSH、VNC/RDP 会预填地址和端口；账号密码仍由各自页面处理并存入 Keychain。"
-            : "这里只展示发现结果；未发现可直接连接的 SMB / SSH / 远程桌面服务。"
+            ? "SMB、SSH、VNC/RDP、打印机、RTSP 摄像头会预填地址和端口；账号密码仍由各自页面处理并存入 Keychain。"
+            : "这里只展示发现结果；未发现可直接连接的 SMB / SSH / 远程桌面 / 打印机 / RTSP 摄像头服务。"
     }
 
     private var headerCard: some View {
@@ -505,7 +505,7 @@ private struct LANHostDetailView: View {
     @ViewBuilder
     private func actionButton(for service: LANService) -> some View {
         if let request = LANConnectRequest.make(service: service, host: host.ip) {
-            MDTextAction("连接") { connectTarget = request }
+            MDTextAction(request.actionTitle) { connectTarget = request }
         } else if service.kind.isWeb, let url = webURL(for: service) {
             MDTextAction("打开") { openURL(url) }
         }
@@ -522,6 +522,10 @@ private struct LANHostDetailView: View {
             RemoteDesktopSheet(initialHost: target.host,
                                initialPort: target.port,
                                initialKind: target.kind == .vnc ? .vnc : .rdp)
+        case .rtsp:
+            CameraSheet(initialHost: target.host, initialPort: target.port)
+        case .print:
+            PrintSheet(initialHost: target.host, initialPort: target.port)
         }
     }
 

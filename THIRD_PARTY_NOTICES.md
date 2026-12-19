@@ -33,11 +33,15 @@ remaining components link to their upstream license text.
   (HTTP/1.1, Range / 206, HEAD, content types).
 
 ## AMSMB2 (SMB2/3 client)
-- Source: https://github.com/amosavian/AMSMB2 (exact 4.0.3, SwiftPM)
+- Source: https://github.com/amosavian/AMSMB2 (revision
+  `8d8e19ebeaf71cca1f66b3689034b58ba333c44f`, SwiftPM)
 - License: MIT; wraps libsmb2 (https://github.com/sahlberg/libsmb2),
   licensed LGPL-2.1-or-later — see upstream repositories for license texts.
 - Used for: SMB2/3 LAN file browsing, text preview and download
-  (`SmbStore.swift`, `SmbView.swift`).
+  (`SmbStore.swift`, `SmbView.swift`). The revision includes
+  `fix: empty password handling` (497ce6e), which passes a NULL password to
+  libsmb2 so guest/anonymous authentication works on Windows/NAS; 4.0.3
+  passed an empty C string and failed anonymous login with POSIX errno 1.
 
 ## Citadel (SSH client)
 - Source: https://github.com/orlandos-nl/Citadel (exact 0.12.1, SwiftPM)
@@ -108,6 +112,40 @@ remaining components link to their upstream license text.
   is referenced only by swift-nio-ssl's tests, pinned to stay compatible with
   swift-crypto 3.15.1).
 
+## SwiftTorrent (BitTorrent engine)
+- Source: https://github.com/warppipe/swift-torrent (commit
+  `79ab342c50621d69bce0d6f61228fcaf70c4ae48`), vendored under
+  `ThirdParty/SwiftTorrent`.
+- License: MIT (declared in the upstream README's "License" section; the
+  repository does not ship a separate LICENSE file at this revision — see
+  `LICENSE-SwiftTorrent.txt` for the MIT text included for compliance).
+- Local patches in `ThirdParty/SwiftTorrent/Sources/SwiftTorrent`:
+  `TorrentHandle.pause()` now closes peer connections and clears scheduler
+  state; torrent paths from `.torrent` and BEP-9 metadata are validated
+  against traversal/absolute paths (plus a defensive check in `DiskIO`);
+  verified downloaded bytes/rate are tracked for the UI; and
+  `Session.removeTorrent(deleteFiles:)` only deletes that torrent's files
+  instead of the whole session save root.
+- Used for: magnet / `.torrent` download engine (`TorrentStore.swift`,
+  `TorrentView.swift`). Tracker-based peer discovery and BEP-9 metadata
+  exchange; the app adds a small public tracker list when a magnet has no
+  `tr=` entry. The app does not use libtorrent (no usable iOS 17 SwiftPM
+  package at the time of writing).
+- Transitive: swift-nio-extras
+  https://github.com/apple/swift-nio-extras (exact 1.32.1, Apache-2.0),
+  plus the already-listed swift-nio 2.106.1 and swift-crypto 3.15.1 versions.
+
+## System frameworks / official APIs (no third-party code)
+- Apple AirPrint (`UIPrintInteractionController`) for the system print panel
+  and printer selection (`PrintStore.swift`, `PrintView.swift`).
+- Home Assistant official REST + WebSocket API via `URLSession`
+  (`HomeAssistantStore.swift`, `HomeAssistantView.swift`); long-lived token
+  is stored in the iOS Keychain.
+- RTSP playback uses the already-listed FFmpeg libraries through the
+  Objective-C++/C glue in `Sources/ScrcpyBridge/RTSPPlayer.m`
+  (`Libavformat` RTSP demux -> `libavcodec`/VideoToolbox -> CoreVideo).
+  Brand RTSP path templates are UI presets, not third-party code.
+
 ## scrcpy-mobile (live mirroring)
 - Source: https://github.com/wsvn53/scrcpy-mobile
 - License: MIT, Copyright (c) 2022 Ethan — see `LICENSE-scrcpy-mobile.txt`
@@ -137,7 +175,8 @@ remaining components link to their upstream license text.
 - Source: https://ffmpeg.org/releases/ffmpeg-n8.1.1.tar.xz
 - License: LGPL-2.1-or-later — see `LICENSE-FFmpeg.txt`
 - Used for: H.264 stream parsing and hardware-accelerated decoding through
-  VideoToolbox. Built without GPL or non-free components; the upstream build
+  VideoToolbox; also RTSP demuxing/decoding for the camera monitor
+  (`RTSPPlayer.m`). Built without GPL or non-free components; the upstream build
   patch for VideoToolbox colour-space handling is retained.
 
 静态链接说明：iOS App 把 `libavcodec.a`、`libavformat.a`、`libavutil.a`、

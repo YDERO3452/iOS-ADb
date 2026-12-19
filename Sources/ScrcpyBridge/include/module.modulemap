@@ -4,5 +4,6 @@ module ScrcpyBridge {
     header "ScrcpyCommon.h"
     header "ScrcpyClientWrapper.h"
     header "SDLUIKitDelegate+Extend.h"
+    header "RTSPPlayer.h"
     export *
 }

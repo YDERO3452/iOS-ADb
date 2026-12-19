@@ -74,6 +74,7 @@ private struct SmbConnectView: View {
     @State private var password = ""
     @State private var domain = ""
     @State private var anonymous = false
+    @State private var shareName = ""
     @State private var pendingForget: SmbRecent?
 
     init(store: SmbStore, initialHost: String = "", initialPort: Int = 445) {
@@ -100,6 +101,7 @@ private struct SmbConnectView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
+                if !store.favorites.isEmpty { favoritesSection }
                 if !store.recents.isEmpty { recentsSection }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -129,32 +131,65 @@ private struct SmbConnectView: View {
         }
     }
 
-    // MARK: 最近连接
+    // MARK: 收藏 / 最近连接
 
-    private var recentsSection: some View {
-        MDSection("最近连接", footer: "长按可删除已保存的凭据") {
-            ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
+    private var favoritesSection: some View {
+        MDSection("收藏", footer: "点星标取消收藏；长按可删除已保存的凭据") {
+            ForEach(Array(store.favorites.enumerated()), id: \.element.id) { index, recent in
                 if index > 0 { MDDivider() }
-                Button {
-                    fill(recent)
-                } label: {
-                    recentRow(recent)
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button(role: .destructive) {
-                        pendingForget = recent
-                    } label: {
-                        Label("删除凭据", systemImage: "trash")
-                    }
-                }
+                connectionRow(recent, symbol: "star.fill")
             }
         }
     }
 
-    private func recentRow(_ recent: SmbRecent) -> some View {
+    private var recentsSection: some View {
+        MDSection("最近连接", footer: "点星标加入收藏；长按可删除已保存的凭据") {
+            ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
+                if index > 0 { MDDivider() }
+                connectionRow(recent, symbol: "clock.arrow.circlepath")
+            }
+        }
+    }
+
+    private func connectionRow(_ recent: SmbRecent, symbol: String) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                fill(recent)
+            } label: {
+                recentRow(recent, symbol: symbol)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    store.toggleFavorite(recent)
+                } label: {
+                    Label(store.isFavorite(recent) ? "取消收藏" : "收藏",
+                          systemImage: store.isFavorite(recent) ? "star.slash" : "star")
+                }
+                Button(role: .destructive) {
+                    pendingForget = recent
+                } label: {
+                    Label("删除凭据", systemImage: "trash")
+                }
+            }
+            Button {
+                store.toggleFavorite(recent)
+            } label: {
+                Image(systemName: store.isFavorite(recent) ? "star.fill" : "star")
+                    .font(.system(size: 18))
+                    .foregroundStyle(store.isFavorite(recent)
+                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                    .frame(width: 44, height: 56)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.isFavorite(recent) ? "取消收藏 \(recent.label)" : "收藏 \(recent.label)")
+        }
+    }
+
+    private func recentRow(_ recent: SmbRecent, symbol: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "clock.arrow.circlepath")
+            Image(systemName: symbol)
                 .font(.system(size: 22))
                 .foregroundStyle(Color.md3Primary)
                 .frame(width: 28)
@@ -175,7 +210,8 @@ private struct SmbConnectView: View {
                 .foregroundStyle(Color.md3OnSurfaceVariant)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
         .frame(minHeight: 56)
         .contentShape(Rectangle())
     }
@@ -292,10 +328,12 @@ private struct SmbConnectView: View {
     // MARK: 手动连接
 
     private var manualSection: some View {
-        MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只保存在本机。") {
+        MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只保存在本机。服务器不允许匿名或不允许列出共享时，可在「共享名」直接填写共享名（如 Users、D$）绕过共享枚举。") {
             VStack(alignment: .leading, spacing: 12) {
                 MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
+                MDFilledField(label: "共享名（可空）", placeholder: "留空先列出共享；如 Users、D$",
+                              text: $shareName)
 
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle")
@@ -360,10 +398,11 @@ private struct SmbConnectView: View {
         let passValue = password
         let domainValue = domain
         let anonymousValue = anonymous
+        let shareValue = shareName
         Task {
             await store.connect(host: hostValue, username: userValue,
                                 password: passValue, domain: domainValue,
-                                anonymous: anonymousValue)
+                                anonymous: anonymousValue, shareName: shareValue)
         }
     }
 
@@ -372,6 +411,7 @@ private struct SmbConnectView: View {
         username = recent.username
         domain = recent.domain
         anonymous = recent.anonymous
+        shareName = recent.share ?? ""
         password = store.savedPassword(for: recent) ?? ""
         if recent.anonymous || !password.isEmpty {
             connect()
@@ -383,6 +423,12 @@ private struct SmbConnectView: View {
 
 private struct SmbSharesView: View {
     @ObservedObject var store: SmbStore
+    @State private var manualShare = ""
+
+    private var trimmedManualShare: String {
+        manualShare.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
 
     var body: some View {
         ScrollView {
@@ -393,7 +439,10 @@ private struct SmbSharesView: View {
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .padding(.leading, 4)
                 }
-                MDSection("共享文件夹") {
+                MDSection("共享文件夹",
+                          footer: store.shares.isEmpty
+                            ? "没有列出共享：可能是服务器禁止枚举 IPC$，或共享是隐藏的（如 D$）。在下面手动填写共享名即可直接打开。"
+                            : nil) {
                     if store.shares.isEmpty {
                         MDRow("这个主机没有可访问的共享", symbol: "folder") { EmptyView() }
                     } else {
@@ -416,6 +465,23 @@ private struct SmbSharesView: View {
                             .disabled(store.loadingDirectory)
                         }
                     }
+                }
+                MDSection("手动打开共享", footer: "只填共享名，不要带 smb:// 或主机名；隐藏共享需带 $。") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        MDFilledField(label: "共享名", placeholder: "Users 或 D$", text: $manualShare)
+                        HStack {
+                            MDButton(title: store.loadingDirectory ? "打开中…" : "打开共享",
+                                     symbol: "folder", style: .filled) {
+                                let name = trimmedManualShare
+                                guard !name.isEmpty else { return }
+                                manualShare = ""
+                                Task { await store.openShare(SmbShare(name: name, comment: "")) }
+                            }
+                            .disabled(trimmedManualShare.isEmpty || store.loadingDirectory)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .padding(16)
                 }
             }
             .padding(16)

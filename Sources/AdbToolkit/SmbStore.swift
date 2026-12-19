@@ -99,9 +99,13 @@ struct SmbRecent: Codable, Identifiable, Hashable {
     var username: String
     var domain: String
     var anonymous: Bool
-    var id: String { "\(host):\(port)/\(username)" }
+    /// 用户直接填写的共享名（服务器不允许枚举共享或隐藏共享时用）；nil 表示走共享列表。
+    var share: String? = nil
+    var id: String { "\(host):\(port)/\(username)/\(share ?? "")" }
     var label: String {
-        anonymous ? "\(host)（匿名）" : "\(username)@\(host)"
+        let base = anonymous ? "\(host)（匿名）" : "\(username)@\(host)"
+        if let share, !share.isEmpty { return "\(base)/\(share)" }
+        return base
     }
 }
 
@@ -327,6 +331,7 @@ final class SmbStore: ObservableObject {
     @Published var scanTotal = 0
     @Published var scanMessage: String?
     @Published var recents: [SmbRecent] = []
+    @Published var favorites: [SmbRecent] = []
 
     // 连接
     @Published var connecting = false
@@ -363,11 +368,16 @@ final class SmbStore: ObservableObject {
     /// 目录加载代次：快速切换目录时旧请求晚返回不能覆盖新目录。
     private var directoryGeneration = 0
     private static let recentsKey = "smb.recents.v1"
+    private static let favoritesKey = "smb.favorites.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.recentsKey),
            let list = try? JSONDecoder().decode([SmbRecent].self, from: data) {
             recents = list
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.favoritesKey),
+           let list = try? JSONDecoder().decode([SmbRecent].self, from: data) {
+            favorites = list
         }
     }
 
@@ -600,10 +610,17 @@ final class SmbStore: ObservableObject {
     }
 
     func connect(host rawHost: String, port: Int = 445, username rawUsername: String,
-                 password: String, domain rawDomain: String, anonymous: Bool) async {
+                 password: String, domain rawDomain: String, anonymous: Bool,
+                 shareName rawShare: String = "") async {
         guard !connecting else { return }
         let username = rawUsername.trimmingCharacters(in: .whitespaces)
         let domain = rawDomain.trimmingCharacters(in: .whitespaces)
+        let shareName = rawShare.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if shareName.contains("/") {
+            error = SmbErrorInfo(title: "共享名无效", detail: "共享名里不能包含 /。只填共享名，如 Users 或 D$。")
+            return
+        }
         let (host, realPort) = Self.parseHost(rawHost, port: port)
         guard !host.isEmpty else {
             error = SmbErrorInfo(title: "主机为空", detail: "请输入 IP 或主机名。")
@@ -665,6 +682,9 @@ final class SmbStore: ObservableObject {
             error = SmbErrorInfo(title: "主机地址无效", detail: host)
             return
         }
+        // 匿名传 nil：AMSMB2 会以 guest + NULL 密码走 libsmb2 的匿名握手。
+        // 不能传 user:"guest", password:""：旧版 AMSMB2 会把 "" 设成非空字符串，
+        // libsmb2 因此按普通 NTLM 登录处理，Windows 上返回 ACCESS_DENIED (NSPOSIXErrorDomain 1)。
         let credential: URLCredential? = anonymous
             ? nil
             : URLCredential(user: username, password: password, persistence: .none)
@@ -674,8 +694,22 @@ final class SmbStore: ObservableObject {
         }
         mgr.timeout = 10
         do {
-            let list = try await Self.runWithTimeout(seconds: remaining, cancel: cancel) {
-                try await mgr.listShares()
+            var list: [(name: String, comment: String)] = []
+            if !shareName.isEmpty {
+                // 用户指定了共享名：直接连该共享，绕过部分 Windows/NAS 禁止枚举 IPC$ 的限制。
+                try await Self.runWithTimeout(seconds: remaining, cancel: cancel) {
+                    try await mgr.connectShare(name: shareName)
+                }
+                guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
+                    Task { try? await mgr.disconnectShare(gracefully: true) }
+                    return
+                }
+                // 不要在这里再调 listShares：AMSMB2 内部会把 client 切到 IPC$ 并在结束时断开，
+                // 刚刚连上的共享会被踢掉。共享列表留空，返回共享页时仍可手动输入共享名。
+            } else {
+                list = try await Self.runWithTimeout(seconds: remaining, cancel: cancel) {
+                    try await mgr.listShares()
+                }
             }
             guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else {
                 Task { try? await mgr.disconnectShare(gracefully: true) }
@@ -685,11 +719,12 @@ final class SmbStore: ObservableObject {
             manager = mgr
             if let old { Task { try? await old.disconnectShare(gracefully: true) } }
             let recent = SmbRecent(host: host, port: realPort, username: username,
-                                   domain: domain, anonymous: anonymous)
+                                   domain: domain, anonymous: anonymous,
+                                   share: shareName.isEmpty ? nil : shareName)
             connected = recent
             shares = list.map { SmbShare(name: $0.name, comment: $0.comment) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            activeShare = nil
+            activeShare = shareName.isEmpty ? nil : shareName
             currentPath = "/"
             entries = []
             remember(recent)
@@ -701,6 +736,9 @@ final class SmbStore: ObservableObject {
                     SmbKeychain.save(password: password, host: host, username: username)
                 }
             }
+            if !shareName.isEmpty {
+                await loadDirectory(path: "/")
+            }
         } catch {
             Task { try? await mgr.disconnectShare(gracefully: true) }
             guard !cancel.isCancelled, connectGeneration.isCurrent(generation) else { return }
@@ -711,7 +749,10 @@ final class SmbStore: ObservableObject {
             activeShare = nil
             entries = []
             currentPath = "/"
-            self.error = Self.classify(error, context: "登录 \(host)")
+            let context = shareName.isEmpty
+                ? "登录 \(host)"
+                : "打开共享 \(shareName)"
+            self.error = Self.classify(error, context: context, anonymous: anonymous)
         }
     }
 
@@ -751,16 +792,44 @@ final class SmbStore: ObservableObject {
         recents.removeAll { $0.id == recent.id }
         recents.insert(recent, at: 0)
         recents = Array(recents.prefix(10))
+        saveRecents()
+        // 收藏项同步最新账号/共享信息，但不改排序。
+        if let index = favorites.firstIndex(where: { $0.id == recent.id }) {
+            favorites[index] = recent
+            saveFavorites()
+        }
+    }
+
+    private func saveRecents() {
         if let data = try? JSONEncoder().encode(recents) {
             UserDefaults.standard.set(data, forKey: Self.recentsKey)
         }
     }
 
+    private func saveFavorites() {
+        if let data = try? JSONEncoder().encode(favorites) {
+            UserDefaults.standard.set(data, forKey: Self.favoritesKey)
+        }
+    }
+
+    func isFavorite(_ recent: SmbRecent) -> Bool {
+        favorites.contains { $0.id == recent.id }
+    }
+
+    func toggleFavorite(_ recent: SmbRecent) {
+        if let index = favorites.firstIndex(where: { $0.id == recent.id }) {
+            favorites.remove(at: index)
+        } else {
+            favorites.insert(recent, at: 0)
+        }
+        saveFavorites()
+    }
+
     func forget(_ recent: SmbRecent) {
         recents.removeAll { $0.id == recent.id }
-        if let data = try? JSONEncoder().encode(recents) {
-            UserDefaults.standard.set(data, forKey: Self.recentsKey)
-        }
+        favorites.removeAll { $0.id == recent.id }
+        saveRecents()
+        saveFavorites()
         if !recent.anonymous {
             SmbKeychain.delete(host: recent.host, username: recent.username)
         }
@@ -1215,7 +1284,10 @@ final class SmbStore: ObservableObject {
 
     // MARK: 错误分类
 
-    static func classify(_ error: Error, context: String) -> SmbErrorInfo {
+    /// 把 AMSMB2 / libsmb2 的 POSIXError 和 NTSTATUS 文本翻成用户能照做的中文提示。
+    /// 注意 libsmb2 把 STATUS_LOGON_FAILURE 映射成 ECONNREFUSED(61)，所以必须先看原始
+    /// NTSTATUS/描述文本，再看 POSIX errno，不能只按 errno 判断。
+    static func classify(_ error: Error, context: String, anonymous: Bool = false) -> SmbErrorInfo {
         if let failure = error as? SmbConnectFailure {
             switch failure {
             case .timeout:
@@ -1227,25 +1299,152 @@ final class SmbStore: ObservableObject {
             }
         }
         let ns = error as NSError
-        let raw = "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
+        let desc = [
+            ns.localizedDescription,
+            ns.localizedFailureReason ?? "",
+            (ns.userInfo[NSLocalizedDescriptionKey] as? String) ?? "",
+            (ns.userInfo[NSLocalizedFailureReasonErrorKey] as? String) ?? "",
+        ].joined(separator: " ")
+        let raw = "\(ns.domain) \(ns.code): \(desc)"
         let lower = raw.lowercased()
-        let title: String
-        if lower.contains("logon") || lower.contains("password")
-            || lower.contains("auth") || ns.code == 13 || ns.code == -13 {
-            title = "\(context)失败：账号或密码不对（或无权限）"
-        } else if lower.contains("refused") {
-            title = "\(context)失败：连接被拒绝，主机在线但文件共享没有开启"
-        } else if lower.contains("timeout") || lower.contains("timed out") {
-            title = "\(context)失败：连接超时，主机可能不在线或不在同一网段"
-        } else if lower.contains("unreachable") || lower.contains("no route")
-            || lower.contains("network is down") || lower.contains("connect") {
-            title = "\(context)失败：主机不可达，检查 IP 和 Wi-Fi 是否同网段"
-        } else if lower.contains("permission") || lower.contains("access denied") {
-            title = "\(context)失败：无权限访问"
-        } else {
-            title = "\(context)失败"
+        let isLogin = context.hasPrefix("登录")
+        let isOpenShare = context.hasPrefix("打开共享")
+        let code = ns.code
+
+        func make(_ title: String, _ detail: String) -> SmbErrorInfo {
+            SmbErrorInfo(title: title, detail: "\(detail)\n\n原始错误：\(raw)")
         }
-        return SmbErrorInfo(title: title, detail: raw)
+
+        // 1. 先按 libsmb2 文本里的 NTSTATUS 精确分类（不同 NTSTATUS 可能映射到同一个 errno）。
+        if lower.contains("status_logon_failure") || lower.contains("0xc000006d")
+            || lower.contains("status_wrong_password") || lower.contains("0xc000006a")
+            || lower.contains("status_no_such_user") || lower.contains("0xc0000064") {
+            return make("\(context)失败：账号或密码不对",
+                        "检查用户名和密码（注意大小写、输入法状态）。NAS 账号可能需要填写域/工作组；Windows 本地账号可尝试 主机名\\用户名。")
+        }
+        if lower.contains("status_account_disabled") || lower.contains("0xc0000072")
+            || lower.contains("status_account_restriction") || lower.contains("0xc000006e")
+            || lower.contains("status_password_expired") || lower.contains("0xc0000071")
+            || lower.contains("status_password_must_change") || lower.contains("0xc0000224") {
+            return make("\(context)失败：账号被限制或已禁用",
+                        "这个账号当前不能登录（被禁用、密码过期或不允许从网络访问）。换一个有权限的账号，或先在电脑上解除限制。")
+        }
+        if lower.contains("status_bad_network_name") || lower.contains("0xc00000cc")
+            || lower.contains("status_object_name_not_found") || lower.contains("0xc0000034")
+            || lower.contains("status_no_such_file") || lower.contains("0xc000000f") {
+            if isOpenShare {
+                return make("\(context)失败：共享不存在",
+                            "服务器上没有这个共享名。核对共享名称（隐藏共享如 D$、Users$、IPC$ 也要写完整）；也可返回共享列表重选。")
+            }
+            return make("\(context)失败：文件或目录不存在",
+                        "路径可能已改名或被删除，返回上一级刷新后再试。")
+        }
+        if lower.contains("status_access_denied") || lower.contains("0xc0000022")
+            || lower.contains("status_network_access_denied") || lower.contains("0xc00000c3") {
+            if (isLogin || isOpenShare), anonymous {
+                return make("匿名登录被拒绝",
+                            "这台电脑/NAS 不允许匿名（Guest）访问，常见于 Windows 10/11 默认关闭「不安全的来宾登录」，或 NAS 未启用 Guest 账号。请关闭匿名、改填这台电脑的账号和密码；若必须匿名，需在电脑上启用 Guest 并在组策略/注册表允许不安全的来宾登录。")
+            }
+            if isLogin {
+                return make("\(context)失败：账号无权限或密码不对",
+                            "服务器拒绝了登录。先核对账号密码和域；确认无误仍失败，可能是该账号没有网络登录权限、Guest 被禁用，或服务器限制了 SMB 共享枚举（IPC$）。可在下方「共享名」直接填写共享名（如 Users、D$）再试。")
+            }
+            return make("\(context)失败：无权限访问",
+                        "这个账号不能访问该共享或文件。换有权限的账号，或在电脑上给账号添加共享/文件夹权限。")
+        }
+        if lower.contains("status_sharing_violation") || lower.contains("0xc0000043") {
+            return make("\(context)失败：文件正在被占用",
+                        "共享上的文件正被其他程序打开。请先在电脑上关闭占用它的程序再试。")
+        }
+        if lower.contains("status_disk_full") || lower.contains("0xc000007f") {
+            return make("\(context)失败：对方磁盘空间不足", "清理电脑/NAS 上的磁盘空间后重试。")
+        }
+        if lower.contains("status_invalid_parameter") || lower.contains("0xc000000d")
+            || lower.contains("status_object_name_invalid") || lower.contains("0xc0000033") {
+            return make("\(context)失败：路径或参数不对",
+                        "文件名/路径含服务器不接受的字符，或共享名写法不对。返回上一级并用短文件名重试。")
+        }
+        if lower.contains("status_io_timeout") || lower.contains("0xc00000b5") {
+            return make("\(context)失败：连接超时",
+                        "服务器长时间没有响应。确认电脑在线、Wi-Fi 信号稳定，且休眠/节能没有断开网络。")
+        }
+        if lower.contains("status_cancelled") || lower.contains("0xc0000120") {
+            return make("\(context)已取消", "操作已取消。")
+        }
+        if lower.contains("status_not_supported") || lower.contains("0xc00000bb")
+            || lower.contains("status_not_implemented") || lower.contains("0xc0000002") {
+            return make("\(context)失败：服务器不支持该操作",
+                        "这台设备可能只支持旧版 SMB1 或限制了此功能。确认电脑已启用 SMB2/3 文件共享。")
+        }
+
+        // 2. 再看 POSIX errno / 系统描述。Darwin 上 ETIMEDOUT=60，ECONNREFUSED=61，EACCES=13，EPERM=1。
+        if lower.contains("timed out") || lower.contains("timeout")
+            || code == 60 || code == 110 {
+            return make("\(context)失败：连接超时",
+                        "主机没有在限定时间内响应。确认电脑已开机、文件和打印机共享已开启，手机和电脑在同一 Wi-Fi。")
+        }
+        if lower.contains("logon") || lower.contains("password") || lower.contains("authentication") {
+            return make("\(context)失败：账号或密码不对",
+                        "检查用户名和密码，以及可选的域/工作组。")
+        }
+        if code == 13 || code == -13 || lower.contains("permission denied") {
+            if isLogin, anonymous {
+                return make("匿名登录被拒绝",
+                            "这台电脑/NAS 不允许匿名（Guest）访问。关闭匿名开关，改填电脑账号和密码；或在电脑上启用 Guest 并允许不安全的来宾登录。")
+            }
+            return make("\(context)失败：账号无权限或密码不对",
+                        "核对账号密码；若确认无误，可能是共享权限或服务器限制了共享枚举，可填写共享名直接连接。")
+        }
+        if code == 1 || lower.contains("operation not permitted") {
+            if (isLogin || isOpenShare), anonymous {
+                return make("匿名登录被拒绝",
+                            "这台电脑/NAS 不允许匿名（Guest）访问（Windows 默认禁用不安全的来宾登录，NAS 通常默认关闭 Guest）。请关闭匿名，改填这台电脑的账号和密码；或在电脑上启用 Guest。")
+            }
+            if isLogin {
+                return make("\(context)失败：账号无权限或密码不对",
+                            "服务器拒绝了登录（ACCESS_DENIED / EPERM）。核对账号密码；若确认无误，可能是账号无网络登录权限或服务器不允许枚举共享，可在「共享名」填写共享名后重试。")
+            }
+            return make("\(context)失败：无权限访问",
+                        "账号对该共享/文件没有权限。换有权限的账号，或在电脑上调整共享与 NTFS 权限。")
+        }
+        if lower.contains("bad_network_name") || (isOpenShare && (code == 2 || code == -2))
+            || lower.contains("no such file or directory") {
+            if isOpenShare {
+                return make("\(context)失败：共享不存在",
+                            "服务器上没有这个共享名。核对拼写；隐藏共享需带 $（如 D$、Users$）。")
+            }
+            return make("\(context)失败：文件或目录不存在",
+                        "路径可能已改名或被删除。返回上一级刷新后再试。")
+        }
+        if lower.contains("refused") || code == 61 {
+            if isLogin {
+                return make("\(context)失败：账号或密码不对",
+                            "服务器在登录阶段拒绝了连接（SMB 的 STATUS_LOGON_FAILURE 会被 libsmb2 映射成 ECONNREFUSED）。检查用户名、密码和域。")
+            }
+            return make("\(context)失败：连接被拒绝",
+                        "主机在线但拒绝了连接。确认电脑已开启 SMB 文件共享，防火墙允许 445 端口。")
+        }
+        if lower.contains("unreachable") || lower.contains("no route")
+            || lower.contains("network is down") || code == 51 || code == 64 || code == 65 || code == 50 {
+            return make("\(context)失败：主机不可达",
+                        "检查 IP 是否写错、手机和电脑是否在同一 Wi-Fi/网段，以及路由器是否开启了 AP 隔离。")
+        }
+        if code == 57 || lower.contains("not connected") {
+            return make("\(context)失败：连接已断开", "连接已失效，返回重新连接主机。")
+        }
+        if code == 52 || code == 53 || code == 54 || lower.contains("connection reset")
+            || lower.contains("socket not connected") || lower.contains("network dropped") {
+            return make("\(context)失败：连接被服务器断开",
+                        "电脑可能休眠、重启或 Wi-Fi 抖动。确认电脑仍在线后重试。")
+        }
+        if code == 22 || code == -22 || lower.contains("invalid argument") {
+            return make("\(context)失败：请求参数不对",
+                        "共享名、路径或文件名可能不符合服务器要求。检查后重试。")
+        }
+        if lower.contains("access denied") || lower.contains("permission") {
+            return make("\(context)失败：无权限访问", "当前账号没有访问该共享或文件的权限。")
+        }
+        return make("\(context)失败", "SMB 操作没有完成。请重试；若仍失败，把下面的原始错误发给开发者排查。")
     }
 }
 

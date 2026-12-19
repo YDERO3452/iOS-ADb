@@ -26,8 +26,11 @@ let package = Package(
         .package(url: "https://github.com/CreatureSurvive/UPnPCast.git", from: "1.0.0"),
         // 本地文件服务（Range/206/HEAD）用成熟实现，不自研 HTTP 服务
         .package(url: "https://github.com/swhitty/FlyingFox.git", from: "0.27.0"),
-        // SMB2/3 客户端：包装 libsmb2（LGPL-2.1），不自研 SMB 协议；锁定当前稳定版 4.0.3
-        .package(url: "https://github.com/amosavian/AMSMB2.git", exact: "4.0.3"),
+        // SMB2/3 客户端：包装 libsmb2（LGPL-2.1），不自研 SMB 协议。
+        // 4.0.3 的匿名登录把空密码传成 "" 而不是 NULL，libsmb2 因此不做匿名/guest 握手，
+        // Windows 上直接报 NSPOSIXErrorDomain 1；固定到含 fix: empty password handling（497ce6e）
+        // 之后的 master 提交（8d8e19e），API 与 4.0.3 一致。
+        .package(url: "https://github.com/amosavian/AMSMB2.git", revision: "8d8e19ebeaf71cca1f66b3689034b58ba333c44f"),
         // SSH 终端：Citadel（MIT）封装 NIOSSH，提供密码/密钥认证、PTY 与 OpenSSH 私钥解析；
         // 不手写 SSH 协议。锁定 0.12.1，其 Manifest 指定 Wellz26/swift-nio-ssh fork，这里一并锁版本。
         .package(url: "https://github.com/orlandos-nl/Citadel.git", exact: "0.12.1"),
@@ -51,6 +54,14 @@ let package = Package(
         .package(path: "ThirdParty/RoyalVNCKit"),
         // 仅用于固定 vendored RoyalVNCKit 的传递依赖版本
         .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", exact: "1.10.0"),
+        // 磁力/种子下载：libtorrent 目前没有可用的 iOS 17 SwiftPM 包（tryAGI 最低 iOS 26.1，
+        // XITRIX/LibTorrent-Swift 是 Xcode 工程且要自编 Boost/OpenSSL，danylokos 只有 1.2.17
+        // 静态库 121MB/无 modulemap），改用纯 Swift 的 SwiftTorrent（README 声明 MIT），
+        // 源码按 main 提交 79ab342c vendored 到 ThirdParty/SwiftTorrent 并打了 4 处本地补丁
+        // （暂停断开 peer、路径穿越校验、下载速率统计、deleteFiles 只删任务文件）。
+        // 该包的清单固定 swift-nio 2.106.1 / swift-nio-extras 1.32.1 / swift-crypto 3.15.1，
+        // 与本清单其他依赖版本一致。
+        .package(path: "ThirdParty/SwiftTorrent"),
     ],
     targets: [
         .target(
@@ -95,6 +106,7 @@ let package = Package(
                 // 仅用于固定 RDPKit 传递依赖版本，App 不直接调用 NIOSSL
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "RoyalVNCKit", package: "RoyalVNCKit"),
+                .product(name: "SwiftTorrent", package: "SwiftTorrent"),
             ],
             path: "Sources/AdbToolkit",
             resources: [

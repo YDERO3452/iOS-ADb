@@ -48,6 +48,10 @@ final class AdbModel: ObservableObject {
     @Published var showSSH = false
     @Published var showRemoteDesktop = false
     @Published var showLANScanner = false
+    @Published var showPrint = false
+    @Published var showCameras = false
+    @Published var showHomeAssistant = false
+    @Published var showTorrents = false
 
     // MARK: - 设备/录屏状态
 

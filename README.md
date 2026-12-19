@@ -52,7 +52,11 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 - 预览与保存分开：行内按钮下载到「文件」，下载完弹出系统分享面板，媒体文件可一键存相册
 - 上传与下载都有进度和取消，取消上传会清掉设备端的半截文件
 - 「文件」页顶部有「本机」入口，列出 App 内所有下载 / 截图 / 录屏，可直接预览、分享、删除
-- 「文件」页顶部「SMB」入口：访问局域网电脑的 SMB 共享（Bonjour `_smb._tcp` 发现或手动 IP，匿名/账号登录，密码存 Keychain），浏览共享与目录、按配置文件扩展名过滤、文本预览（前 256KB，UTF-8/GB18030）、下载到本机并分享
+- 「文件」页顶部「SMB」入口：访问局域网电脑的 SMB 共享（Bonjour `_smb._tcp` 发现或手动 IP，匿名/账号登录，密码存 Keychain），收藏/最近连接、可填共享名绕过 IPC$ 枚举限制、按配置文件扩展名过滤、文本预览（前 256KB，UTF-8/GB18030）、下载到本机并分享
+- 控制台首页「打印」卡片（未连 ADB 也能进）：Bonjour 发现 `_ipp._tcp` / `_ipps._tcp` 打印机，选择本机文件、PDF、图片或文本，调用系统 AirPrint 面板打印
+- 控制台首页「RTSP 监控」卡片：海康/大华/乐橙/萤石/宇视/TP-Link/Reolink/Axis/Hanwha/Amcrest/VIVOTEK/Foscam/华为/雄迈等品牌自动拼 RTSP 地址（自定义路径兜底），密码存 Keychain，预览默认子码流、全屏切主码流，复用内置 FFmpeg 解码；错误区分端口/账号/路径/超时
+- 控制台首页「Home Assistant」卡片：官方 REST + WebSocket API，长期访问令牌存 Keychain，搜索/筛选实体、开关灯/插座/风扇等，状态实时刷新
+- 控制台首页「磁力 / 种子下载」卡片：粘贴磁力或选择 `.torrent`，前台下载到 App 文件区 `Torrents/`，可暂停/继续/删除（SwiftTorrent 引擎，无后台常驻）
 - 控制台首页「SSH 终端」卡片（与 SMB 同级，无需连接 ADB）：主机列表（保存/最近）、密码或 OpenSSH Ed25519 私钥登录（凭据存 Keychain，私钥支持文件导入/粘贴与口令）、10 秒连接超时与失败分类、主机指纹首次确认/变更拦截、断开/重连，复用 SwiftTerm 终端面板
 - 控制台首页「远程桌面」卡片（与 SMB/SSH 同级，无需连接 ADB）：VNC / RDP 主机列表（已保存、最近，类型区分）、密码存 Keychain、12 秒连接超时与失败分类、可断开；画面支持双指缩放/平移与适应屏幕，触控支持点按/拖动/长按右键（及右键点按模式），键盘条含 Ctrl/Alt/Shift/Win 或 ⌘ 修饰键与 Esc/Tab/方向/Home/End/PgUp/PgDn/Del/Ins/F1–F12，并支持文字输入；VNC 支持色深画质与剪贴板同步，RDP 支持 TLS/CredSSP(NLA)、自签证书指纹确认、分辨率调整、画质档位与剪贴板文本（RoyalVNCKit + RDPKit）
 - logcat 实时流、等级过滤、清空
@@ -140,6 +144,10 @@ Sources/AdbToolkit/
 ├── MediaServer.swift / MediaPrep.swift / SOAP.swift / WebDAV.swift       投屏数据链路
 ├── SmbStore.swift         SMB 客户端：发现/登录/Keychain/浏览/预览/下载
 ├── SmbView.swift          SMB 局域网文件界面
+├── PrintStore.swift / PrintView.swift               AirPrint 打印与打印机发现
+├── CameraStore.swift / CameraView.swift             RTSP 摄像头品牌表、Keychain 与播放界面
+├── HomeAssistantStore.swift / HomeAssistantView.swift  Home Assistant REST/WebSocket
+├── TorrentStore.swift / TorrentView.swift           磁力/种子下载（SwiftTorrent）
 ├── SSHStore.swift         SSH 客户端：Keychain/主机指纹/失败分类/PTY 会话
 ├── SSHView.swift          SSH 主机列表、连接表单与终端界面
 ├── RemoteDesktopModels.swift   远程桌面共享模型、Keychain 与证书信任存储
@@ -152,7 +160,7 @@ Sources/AdbToolkit/
 └── AboutView.swift        版本与开源许可
 Info.plist                  App 级 Info.plist 键（xtool.yml infoPath 合并）
 ADBKit/                     ADB 协议层独立 SwiftPM 包（iadb-ios，含本地补丁）与单元测试
-Sources/ScrcpyBridge/       scrcpy 接入层（视频层、触摸注入、剪贴板、启动参数）
+Sources/ScrcpyBridge/       scrcpy 接入层（视频层、触摸注入、剪贴板、启动参数、RTSPPlayer FFmpeg 拉流解码）
 Vendor/scrcpy-mobile/       上游静态库与头文件
 ```
 
@@ -172,6 +180,9 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | 设备描述、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 | [AMSMB2](https://github.com/amosavian/AMSMB2) | SMB2/3 局域网文件访问（封装 [libsmb2](https://github.com/sahlberg/libsmb2)） | MIT；libsmb2 LGPL-2.1+ |
+| [SwiftTorrent](https://github.com/warppipe/swift-torrent) | 磁力/种子下载引擎（纯 Swift；README 声明 MIT） | MIT |
+| [SwiftNIO Extras](https://github.com/apple/swift-nio-extras) | SwiftTorrent 的字节流编解码辅助 | Apache-2.0 |
+| Apple AirPrint / Home Assistant API | 系统打印面板 / 官方 REST+WebSocket 接口（无第三方依赖） | 系统框架 / 官方 API |
 | [Citadel](https://github.com/orlandos-nl/Citadel) | SSH 连接、认证、OpenSSH 私钥解析与 PTY | MIT |
 | [SwiftNIO SSH](https://github.com/Wellz26/swift-nio-ssh) / [SwiftNIO](https://github.com/apple/swift-nio) / [SwiftCrypto](https://github.com/apple/swift-crypto) | SSH 传输、事件循环与密码学 | Apache-2.0 |
 | [RoyalVNCKit](https://github.com/royalapplications/royalvnc) | VNC/RFB 协议、编码、认证与帧缓冲（归档仓库；vendored 到 `ThirdParty/RoyalVNCKit`，commit 090b96ed，改用 CryptoSwift 1.10.0） | MIT |
