@@ -165,7 +165,7 @@ enum WSDiscovery {
                           broadcasts: [String] = [],
                           types: String = deviceType,
                           timeout: TimeInterval,
-                          isCancelled: @Sendable () -> Bool) -> [WSDMatch] {
+                          isCancelled: @escaping @Sendable () -> Bool) -> [WSDMatch] {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return [] }
         defer { close(fd) }
@@ -294,7 +294,7 @@ enum WSDiscovery {
                          interfaceIP: String?,
                          broadcasts: [String] = [],
                          timeout: TimeInterval = 1.8,
-                         isCancelled: @Sendable () -> Bool = { false }) async -> [String: String] {
+                         isCancelled: @escaping @Sendable () -> Bool = { false }) async -> [String: String] {
         let result = await discoverResult(hosts: hosts, interfaceIP: interfaceIP,
                                           broadcasts: broadcasts, timeout: timeout,
                                           isCancelled: isCancelled)
@@ -308,7 +308,7 @@ enum WSDiscovery {
                                types: String = deviceType,
                                preferPrinterName: Bool = false,
                                timeout: TimeInterval = 1.8,
-                               isCancelled: @Sendable () -> Bool = { false }) async -> DiscoveryResult {
+                               isCancelled: @escaping @Sendable () -> Bool = { false }) async -> DiscoveryResult {
         let matches: [WSDMatch] = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = probeSync(hosts: hosts, interfaceIP: interfaceIP,
@@ -365,7 +365,7 @@ enum WSDiscovery {
     /// WS-Transfer Get 取设备元数据里的名字。打印机优先 PrinterName，电脑优先 ComputerName/FriendlyName。
     static func fetchFriendlyName(xaddr: String,
                                   preferPrinterName: Bool = false,
-                                  isCancelled: @Sendable () -> Bool) async -> String? {
+                                  isCancelled: @escaping @Sendable () -> Bool) async -> String? {
         guard !isCancelled(), let url = URL(string: xaddr), url.scheme?.lowercased() == "http" else {
             return nil
         }
@@ -520,7 +520,7 @@ enum LLMNR {
     /// 被动监听局域网里的 LLMNR 应答，收集 [IP: 名字]；没有组播权限时返回空。
     static func listen(interfaceIP: String?,
                        timeout: TimeInterval,
-                       isCancelled: @Sendable () -> Bool) -> [String: String] {
+                       isCancelled: @escaping @Sendable () -> Bool) -> [String: String] {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return [:] }
         defer { close(fd) }
@@ -588,7 +588,7 @@ enum LLMNR {
 
     static func listenAsync(interfaceIP: String?,
                             timeout: TimeInterval = 1.6,
-                            isCancelled: @Sendable () -> Bool = { false }) async -> [String: String] {
+                            isCancelled: @escaping @Sendable () -> Bool = { false }) async -> [String: String] {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let names = listen(interfaceIP: interfaceIP, timeout: timeout,
@@ -603,7 +603,7 @@ enum LLMNR {
                         interfaceIP: String?,
                         unicastTargets: [String] = [],
                         timeout: TimeInterval = 0.9,
-                        isCancelled: @Sendable () -> Bool = { false }) -> String? {
+                        isCancelled: @escaping @Sendable () -> Bool = { false }) -> String? {
         let queryName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !queryName.isEmpty else { return nil }
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -722,7 +722,7 @@ enum LLMNR {
                              interfaceIP: String?,
                              unicastTargets: [String] = [],
                              timeout: TimeInterval = 0.9,
-                             isCancelled: @Sendable () -> Bool = { false }) async -> String? {
+                             isCancelled: @escaping @Sendable () -> Bool = { false }) async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let ip = resolve(name: name, interfaceIP: interfaceIP,
