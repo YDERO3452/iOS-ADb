@@ -153,6 +153,28 @@ enum PortProbe {
         await probeAsync(host: host, port: port, timeout: timeout)
     }
 
+    /// 对多个端口做一次合并限流扫描（不依赖预热结果），返回每个端口开放的主机集合。
+    static func scanPorts(hosts: [String],
+                          ports: [UInt16],
+                          timeout: TimeInterval = 0.9,
+                          concurrency: Int = 128,
+                          isCancelled: @escaping @Sendable () -> Bool = { false }) async -> [UInt16: Set<String>] {
+        let uniqueHosts = Array(Set(hosts)).filter { !$0.isEmpty }.sorted()
+        let uniquePorts = Array(Set(ports)).sorted()
+        guard !uniqueHosts.isEmpty, !uniquePorts.isEmpty else { return [:] }
+        let pairs = uniqueHosts.flatMap { host in
+            uniquePorts.map { (host, $0) }
+        }
+        let outcome = await probeBatch(pairs: pairs, timeout: timeout,
+                                       concurrency: concurrency,
+                                       isCancelled: isCancelled)
+        var result: [UInt16: Set<String>] = [:]
+        for (host, port, status) in outcome.results where status == .open {
+            result[port, default: []].insert(host)
+        }
+        return result
+    }
+
     /// 对一批地址的同一端口做限流并发探测，只返回端口开放的主机。
     static func scanPort(hosts: [String],
                          port: UInt16,

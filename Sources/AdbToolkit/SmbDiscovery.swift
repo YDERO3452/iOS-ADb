@@ -164,6 +164,7 @@ enum WSDiscovery {
                           interfaceIP: String?,
                           broadcasts: [String] = [],
                           types: String = deviceType,
+                          extraTypes: [String] = [],
                           timeout: TimeInterval,
                           isCancelled: @escaping @Sendable () -> Bool) -> [WSDMatch] {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -215,8 +216,7 @@ enum WSDiscovery {
         _ = setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
                        socklen_t(MemoryLayout<ip_mreq>.size))
 
-        let message = probeMessage(types: types)
-        let payload = Array(message.utf8)
+        let payloads = ([types] + extraTypes).map { Array(probeMessage(types: $0).utf8) }
         let sendTargets: [String] = {
             var targets = [multicastGroup, "255.255.255.255"]
             targets.append(contentsOf: broadcasts)
@@ -233,11 +233,13 @@ enum WSDiscovery {
             destination.sin_family = sa_family_t(AF_INET)
             destination.sin_port = port.bigEndian
             destination.sin_addr = address
-            _ = payload.withUnsafeBytes { raw in
-                withUnsafePointer(to: &destination) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        sendto(fd, raw.baseAddress, raw.count, 0, sockPtr,
-                               socklen_t(MemoryLayout<sockaddr_in>.size))
+            for payload in payloads {
+                _ = payload.withUnsafeBytes { raw in
+                    withUnsafePointer(to: &destination) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                            sendto(fd, raw.baseAddress, raw.count, 0, sockPtr,
+                                   socklen_t(MemoryLayout<sockaddr_in>.size))
+                        }
                     }
                 }
             }
@@ -306,6 +308,7 @@ enum WSDiscovery {
                                interfaceIP: String?,
                                broadcasts: [String] = [],
                                types: String = deviceType,
+                               extraTypes: [String] = [],
                                preferPrinterName: Bool = false,
                                timeout: TimeInterval = 1.8,
                                isCancelled: @escaping @Sendable () -> Bool = { false }) async -> DiscoveryResult {
@@ -313,6 +316,7 @@ enum WSDiscovery {
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = probeSync(hosts: hosts, interfaceIP: interfaceIP,
                                        broadcasts: broadcasts, types: types,
+                                       extraTypes: extraTypes,
                                        timeout: timeout, isCancelled: isCancelled)
                 continuation.resume(returning: result)
             }
@@ -598,10 +602,10 @@ enum LLMNR {
         }
     }
 
-    /// 主动用 LLMNR 把单标签主机名解析成 IPv4；组播无权限时向候选主机补单播查询。
+    /// 主动用 LLMNR 把单标签主机名解析成 IPv4；组播无权限时向候选主机补 TCP 单播查询
+    /// （RFC 4795 §2.4：单播 LLMNR 查询必须走 TCP，UDP 单播会被应答方丢弃）。
     static func resolve(name: String,
                         interfaceIP: String?,
-                        unicastTargets: [String] = [],
                         timeout: TimeInterval = 0.9,
                         isCancelled: @escaping @Sendable () -> Bool = { false }) -> String? {
         let queryName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -654,7 +658,7 @@ enum LLMNR {
 
         let id = UInt16.random(in: 1...65535)
         let packet = queryPacket(name: queryName, id: id)
-        let targets = [multicastGroup, "255.255.255.255"] + unicastTargets
+        let targets = [multicastGroup, "255.255.255.255"]
         func sendQuery() {
             for target in targets {
                 var address = in_addr()
@@ -718,18 +722,330 @@ enum LLMNR {
         return nil
     }
 
+    /// DNS 名字编码（用于 PTR 反向查询与 TCP 单播 A 查询）。
+    private static func encodeName(_ name: String) -> [UInt8] {
+        var bytes: [UInt8] = []
+        for label in name.split(separator: ".", omittingEmptySubsequences: true) {
+            let part = Array(label.utf8.prefix(63))
+            guard !part.isEmpty else { continue }
+            bytes.append(UInt8(part.count))
+            bytes.append(contentsOf: part)
+        }
+        bytes.append(0)
+        return bytes
+    }
+
+    /// PTR 查询 `d.c.b.a.in-addr.arpa`，RFC 4795 §2.3 的应答方会合成该记录。
+    static func reversePTRQuery(ip: String, id: UInt16) -> [UInt8]? {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        for part in parts {
+            guard UInt8(part) != nil else { return nil }
+        }
+        var packet: [UInt8] = [
+            UInt8(id >> 8), UInt8(id & 0xFF),
+            0x00, 0x00,
+            0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ]
+        let reversedLabels = parts.reversed().map { String($0) }
+        let name = reversedLabels.joined(separator: ".") + ".in-addr.arpa"
+        packet.append(contentsOf: encodeName(name))
+        packet.append(contentsOf: [0x00, 0x0C]) // QTYPE PTR
+        packet.append(contentsOf: [0x00, 0x01]) // QCLASS IN
+        return packet
+    }
+
+    /// 解析 PTR 应答里的主机名。
+    static func parsePTRAnswers(_ data: [UInt8], id: UInt16? = nil) -> [String] {
+        guard data.count >= 12 else { return [] }
+        if let id, readUInt16(data, 0) != id { return [] }
+        let flags = readUInt16(data, 2) ?? 0
+        guard (flags & 0x8000) != 0 else { return [] }
+        guard (flags & 0x000F) == 0 else { return [] }
+        let questions = Int(readUInt16(data, 4) ?? 0)
+        let answers = Int(readUInt16(data, 6) ?? 0)
+        guard answers > 0 else { return [] }
+        var offset = 12
+        for _ in 0..<questions {
+            guard readName(data, &offset) != nil, offset + 4 <= data.count else { return [] }
+            offset += 4
+        }
+        var names: [String] = []
+        for _ in 0..<answers {
+            guard readName(data, &offset) != nil, offset + 10 <= data.count else { break }
+            let type = readUInt16(data, offset) ?? 0
+            let klass = readUInt16(data, offset + 2) ?? 0
+            let length = Int(readUInt16(data, offset + 8) ?? 0)
+            offset += 10
+            guard offset + length <= data.count else { break }
+            if type == 12, (klass & 0x7FFF) == 1 {
+                var cursor = offset
+                if let raw = readName(data, &cursor),
+                   let cleaned = SmbDiscoveredName.clean(raw) {
+                    names.append(cleaned)
+                }
+            }
+            offset += length
+        }
+        return names
+    }
+
+    /// RFC 4795 §2.4：单播 LLMNR 查询走 TCP 5355，报文前加 2 字节长度前缀。
+    private static func tcpExchange(host: String,
+                                    packet: [UInt8],
+                                    timeout: TimeInterval,
+                                    isCancelled: @escaping @Sendable () -> Bool) -> [UInt8]? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe,
+                   socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+
+        var destination = sockaddr_in()
+        destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        destination.sin_family = sa_family_t(AF_INET)
+        destination.sin_port = port.bigEndian
+        var address = in_addr()
+        guard host.withCString({ inet_pton(AF_INET, $0, &address) }) == 1 else {
+            return nil
+        }
+        destination.sin_addr = address
+        let deadline = Date().addingTimeInterval(max(timeout, 0.05))
+        let rc: Int32 = withUnsafePointer(to: &destination) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc != 0 {
+            guard errno == EINPROGRESS else { return nil }
+            guard waitFD(fd, events: Int16(POLLOUT), deadline: deadline,
+                         isCancelled: isCancelled) else { return nil }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0,
+                  soError == 0 else { return nil }
+        }
+
+        let framed = [UInt8(packet.count >> 8), UInt8(packet.count & 0xFF)] + packet
+        var sent = 0
+        while sent < framed.count {
+            if isCancelled() || Date() >= deadline { return nil }
+            let count = framed.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return send(fd, base.advanced(by: sent), framed.count - sent, 0)
+            }
+            if count > 0 {
+                sent += count
+            } else if count < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                guard waitFD(fd, events: Int16(POLLOUT), deadline: deadline,
+                             isCancelled: isCancelled) else { return nil }
+            } else if count < 0, errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+
+        guard let header = readExactly(fd, count: 2, deadline: deadline,
+                                       isCancelled: isCancelled) else { return nil }
+        let bodyLength = (Int(header[0]) << 8) | Int(header[1])
+        guard bodyLength > 0, bodyLength <= 4096 else { return nil }
+        return readExactly(fd, count: bodyLength, deadline: deadline,
+                           isCancelled: isCancelled)
+    }
+
+    private static func readExactly(_ fd: Int32,
+                                    count: Int,
+                                    deadline: Date,
+                                    isCancelled: @escaping @Sendable () -> Bool) -> [UInt8]? {
+        var result = [UInt8]()
+        result.reserveCapacity(count)
+        var buffer = [UInt8](repeating: 0, count: min(max(count, 1), 4096))
+        while result.count < count {
+            if isCancelled() || Date() >= deadline { return nil }
+            let wanted = min(buffer.count, count - result.count)
+            let received = recv(fd, &buffer, wanted, 0)
+            if received > 0 {
+                result.append(contentsOf: buffer[0..<received])
+            } else if received < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                guard waitFD(fd, events: Int16(POLLIN), deadline: deadline,
+                             isCancelled: isCancelled) else { return nil }
+            } else if received < 0, errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return result
+    }
+
+    private static func waitFD(_ fd: Int32,
+                               events: Int16,
+                               deadline: Date,
+                               isCancelled: @escaping @Sendable () -> Bool) -> Bool {
+        while !isCancelled() {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return false }
+            var pfd = pollfd(fd: fd, events: events, revents: 0)
+            let timeout = Int32(min(max(remaining * 1000, 1), 100))
+            let ready = poll(&pfd, 1, timeout)
+            if ready > 0 { return true }
+            if ready < 0, errno != EINTR { return false }
+        }
+        return false
+    }
+
+    /// 单播 PTR 查询一个主机，返回清理后的主机名。
+    static func reverseLookupOne(host: String,
+                                 timeout: TimeInterval,
+                                 isCancelled: @escaping @Sendable () -> Bool) -> String? {
+        let id = UInt16.random(in: 1...65535)
+        guard let packet = reversePTRQuery(ip: host, id: id) else { return nil }
+        guard let response = tcpExchange(host: host, packet: packet, timeout: timeout,
+                                         isCancelled: isCancelled) else { return nil }
+        return parsePTRAnswers(response, id: id).first
+    }
+
+    private static func reverseLookupAsync(host: String,
+                                           timeout: TimeInterval,
+                                           isCancelled: @escaping @Sendable () -> Bool) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: reverseLookupOne(
+                    host: host, timeout: timeout, isCancelled: isCancelled))
+            }
+        }
+    }
+
+    /// 并发对网段内主机做 LLMNR TCP 单播 PTR 反向查询，返回 [IP: 主机名]。
+    /// iOS 没有 multicast entitlement 时，这条路径不依赖组播。
+    static func reverseLookup(hosts: [String],
+                              timeout: TimeInterval = 0.7,
+                              concurrency: Int = 64,
+                              isCancelled: @escaping @Sendable () -> Bool = { false }) async -> [String: String] {
+        let unique = Array(Set(hosts)).filter { !$0.isEmpty }.sorted()
+        guard !unique.isEmpty else { return [:] }
+        var result: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            var iterator = unique.makeIterator()
+            let limit = min(max(concurrency, 1), unique.count)
+            for _ in 0..<limit {
+                guard let host = iterator.next() else { break }
+                group.addTask {
+                    (host, await reverseLookupAsync(host: host, timeout: timeout,
+                                                    isCancelled: isCancelled))
+                }
+            }
+            while let (host, name) = await group.next() {
+                if isCancelled() {
+                    group.cancelAll()
+                    break
+                }
+                if let name, !name.isEmpty { result[host] = name }
+                if let next = iterator.next() {
+                    group.addTask {
+                        (next, await reverseLookupAsync(host: next, timeout: timeout,
+                                                        isCancelled: isCancelled))
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func unicastResolveOne(name: String,
+                                          host: String,
+                                          timeout: TimeInterval,
+                                          isCancelled: @escaping @Sendable () -> Bool) -> String? {
+        let id = UInt16.random(in: 1...65535)
+        let packet = queryPacket(name: name, id: id)
+        guard let response = tcpExchange(host: host, packet: packet, timeout: timeout,
+                                         isCancelled: isCancelled) else { return nil }
+        let wanted = name.lowercased()
+        let answers = parseAnswers(response, requireResponse: true)
+        if let exact = answers.first(where: {
+            $0.name.lowercased() == wanted || wanted.hasSuffix("." + $0.name.lowercased())
+        }) {
+            return exact.ip
+        }
+        return answers.first?.ip
+    }
+
+    private static func unicastResolveAsync(name: String,
+                                            targets: [String],
+                                            timeout: TimeInterval,
+                                            isCancelled: @escaping @Sendable () -> Bool) async -> String? {
+        let unique = Array(Set(targets)).filter { !$0.isEmpty }.sorted()
+        guard !unique.isEmpty else { return nil }
+        let perHost = max(0.15, min(timeout, 0.6))
+        return await withTaskGroup(of: String?.self) { group in
+            var iterator = unique.makeIterator()
+            let limit = min(16, unique.count)
+            for _ in 0..<limit {
+                guard let host = iterator.next() else { break }
+                group.addTask {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume(returning: unicastResolveOne(
+                                name: name, host: host, timeout: perHost,
+                                isCancelled: isCancelled))
+                        }
+                    }
+                }
+            }
+            while let ip = await group.next() {
+                if isCancelled() {
+                    group.cancelAll()
+                    break
+                }
+                if let ip, !ip.isEmpty {
+                    group.cancelAll()
+                    return ip
+                }
+                if let host = iterator.next() {
+                    group.addTask {
+                        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                continuation.resume(returning: unicastResolveOne(
+                                    name: name, host: host, timeout: perHost,
+                                    isCancelled: isCancelled))
+                            }
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
     static func resolveAsync(name: String,
                              interfaceIP: String?,
                              unicastTargets: [String] = [],
                              timeout: TimeInterval = 0.9,
                              isCancelled: @escaping @Sendable () -> Bool = { false }) async -> String? {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let ip = resolve(name: name, interfaceIP: interfaceIP,
-                                 unicastTargets: unicastTargets, timeout: timeout,
-                                 isCancelled: isCancelled)
-                continuation.resume(returning: ip)
+        let uniqueTargets = Array(Set(unicastTargets)).filter { !$0.isEmpty }
+        let multicastResult = Task<String?, Never> {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let ip = resolve(name: name, interfaceIP: interfaceIP,
+                                     timeout: timeout, isCancelled: isCancelled)
+                    continuation.resume(returning: ip)
+                }
             }
         }
+        if uniqueTargets.isEmpty {
+            return await multicastResult.value
+        }
+        let unicastResult = Task<String?, Never> {
+            await unicastResolveAsync(name: name, targets: uniqueTargets,
+                                      timeout: timeout, isCancelled: isCancelled)
+        }
+        let tcp = await unicastResult.value
+        let multicast = await multicastResult.value
+        return tcp ?? multicast
     }
 }

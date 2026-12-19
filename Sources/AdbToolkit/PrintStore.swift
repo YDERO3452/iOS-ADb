@@ -17,19 +17,28 @@ struct AirPrintPrinter: Identifiable, Hashable {
     let port: Int
     let type: String
     let detail: String
+    /// 非 nil 表示这是通过 SMB 共享类型枚举到的打印队列（不是 AirPrint 队列）。
+    var smbShare: String? = nil
 
     var endpoint: String {
         guard !ip.isEmpty else { return "地址未解析" }
+        if let smbShare { return "\(ip):445 · \(smbShare)" }
         return port > 0 ? "\(ip):\(port)" : ip
     }
 
     var kindLabel: String {
+        if smbShare != nil { return "SMB 共享打印机" }
         let lower = type.lowercased()
         if lower.contains("_ipps") { return "AirPrint / IPPS" }
         if lower.contains("_ipp") { return "AirPrint / IPP" }
-        if lower.contains("_pdl-datastream") { return "PDL / 9100" }
+        if lower.contains("_pdl-datastream") || lower.contains("tcp 9100") {
+            return "RAW / 9100"
+        }
+        if lower.contains("_printer") || lower.contains("tcp 515") {
+            return "LPD / 515"
+        }
         if lower.contains("wsd") { return "WSD 打印机" }
-        if lower.contains("631") { return "IPP / 631" }
+        if lower.contains("tcp 631") || lower.contains("631") { return "IPP / 631" }
         return "打印服务"
     }
 }
@@ -103,10 +112,16 @@ final class PrintStore: ObservableObject {
         var bonjourPort = 0
         var reverseName: String?
         var has631 = false
+        var has9100 = false
+        var has515 = false
         var sources: [String] = []
 
         mutating func addSource(_ source: String) {
             if !sources.contains(source) { sources.append(source) }
+        }
+
+        mutating func addSources(_ values: [String]) {
+            for value in values { addSource(value) }
         }
     }
 
@@ -157,25 +172,41 @@ final class PrintStore: ObservableObject {
             hosts: hosts, interfaceIP: iface.ip, broadcasts: broadcasts,
             types: WSDiscovery.printerType, preferPrinterName: true,
             timeout: 1.8, isCancelled: { cancel.isCancelled })
-        async let portTask = PortProbe.scanPort(
-            hosts: hosts, port: 631, timeout: 0.9, concurrency: 128,
+        async let portScanTask = PortProbe.scanPorts(
+            hosts: hosts, ports: [631, 9100, 515, 445],
+            timeout: 0.85, concurrency: 128,
             isCancelled: { cancel.isCancelled })
+
+        // 445 扫完就开始枚举 SMB 打印队列，和 Bonjour 收尾并行。
+        let portScan = await portScanTask
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        let port445 = (portScan[445] ?? []).sorted()
+        let smbTask = Task {
+            await SmbPrinterFinder.findPrinters(
+                hosts: port445, timeout: 2.0, concurrency: 6,
+                isCancelled: { cancel.isCancelled })
+        }
 
         let bonjour = await bonjourTask
         let wsd = await wsdTask
-        let port631 = await portTask
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        let port631 = (portScan[631] ?? []).sorted()
+        let port9100 = (portScan[9100] ?? []).sorted()
+        let port515 = (portScan[515] ?? []).sorted()
 
         var entries: [String: MergeEntry] = [:]
         var unresolved: [AirPrintPrinter] = []
 
         for record in bonjour.services {
+            let txtModel = BonjourTXT.model(from: record.txt)
             let name = PrinterDisplayName.clean(record.name)
+                ?? txtModel.flatMap { PrinterDisplayName.clean($0) }
             let ips = record.addresses.filter { SmbDiscoveredName.isIPv4($0) }
             if ips.isEmpty {
                 let display = name ?? "未命名打印机"
                 let key = "bonjour:\(record.type.lowercased())|\(display.lowercased())|\(record.port)"
-                let detail = [record.type, "地址未解析"].joined(separator: " · ")
+                let detail = ([record.type, "地址未解析"] + BonjourTXT.summary(from: record.txt))
+                    .joined(separator: " · ")
                 unresolved.append(AirPrintPrinter(
                     id: key, name: display, ip: "", port: record.port,
                     type: record.type, detail: detail))
@@ -186,6 +217,7 @@ final class PrintStore: ObservableObject {
                 if entry.bonjourName == nil, let name { entry.bonjourName = name }
                 if entry.bonjourPort == 0, record.port > 0 { entry.bonjourPort = record.port }
                 entry.addSource("Bonjour \(record.type)")
+                entry.addSources(BonjourTXT.summary(from: record.txt))
                 entries[ip] = entry
             }
         }
@@ -204,6 +236,18 @@ final class PrintStore: ObservableObject {
             var entry = entries[ip] ?? MergeEntry()
             entry.has631 = true
             entry.addSource("TCP 631")
+            entries[ip] = entry
+        }
+        for ip in port9100 where SmbDiscoveredName.isIPv4(ip) {
+            var entry = entries[ip] ?? MergeEntry()
+            entry.has9100 = true
+            entry.addSource("TCP 9100")
+            entries[ip] = entry
+        }
+        for ip in port515 where SmbDiscoveredName.isIPv4(ip) {
+            var entry = entries[ip] ?? MergeEntry()
+            entry.has515 = true
+            entry.addSource("TCP 515")
             entries[ip] = entry
         }
 
@@ -229,7 +273,18 @@ final class PrintStore: ObservableObject {
             let name = [entry.wsdName, entry.bonjourName, entry.reverseName]
                 .compactMap { $0 }
                 .first ?? ip
-            let port = entry.bonjourPort > 0 ? entry.bonjourPort : (entry.has631 ? 631 : 0)
+            let port: Int
+            if entry.bonjourPort > 0 {
+                port = entry.bonjourPort
+            } else if entry.has631 {
+                port = 631
+            } else if entry.has9100 {
+                port = 9100
+            } else if entry.has515 {
+                port = 515
+            } else {
+                port = 0
+            }
             let type = entry.sources.isEmpty ? "打印机" : entry.sources.joined(separator: " · ")
             let endpoint = port > 0 ? "\(ip):\(port)" : ip
             let detail = [type, endpoint].joined(separator: " · ")
@@ -237,6 +292,23 @@ final class PrintStore: ObservableObject {
                 id: ip, name: name.isEmpty ? ip : name, ip: ip,
                 port: port, type: type, detail: detail))
         }
+
+        let smbPrinters = await smbTask.value
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        for share in smbPrinters {
+            let name = share.displayName
+            let type = "SMB 共享打印机"
+            let detail = [type, "\(share.host):445", share.shareName,
+                          share.comment.trimmingCharacters(in: .whitespacesAndNewlines)]
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            list.append(AirPrintPrinter(
+                id: "smb:\(share.host):\(share.shareName.lowercased())",
+                name: name.isEmpty ? share.shareName : name,
+                ip: share.host, port: 445, type: type, detail: detail,
+                smbShare: share.shareName))
+        }
+
         list.sort { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             if order != .orderedSame { return order == .orderedAscending }
@@ -263,7 +335,7 @@ final class PrintStore: ObservableObject {
         if denied {
             scanMessage = "本地网络权限被拒绝，无法自动发现打印机；仍可在系统打印面板里手动查找。"
         } else if list.isEmpty {
-            scanMessage = "没有发现局域网打印机（已试 Bonjour、WSD 单播探测和 631 端口扫描）；系统打印面板仍可手动查找。"
+            scanMessage = "没有发现局域网打印机（已试 Bonjour、WSD 单播探测、631/9100/515 端口扫描和 SMB 共享打印机枚举）；系统打印面板仍可手动查找。"
         } else {
             scanMessage = nil
         }
@@ -372,6 +444,12 @@ final class PrintStore: ObservableObject {
     func choosePrinter(_ printer: AirPrintPrinter, completion: @escaping (String) -> Void) {
         selectedPrinterID = printer.id
         notice = nil
+        if printer.smbShare != nil {
+            let message = "已列出 SMB 共享打印机 \(printer.name)（\(printer.ip)），但 iOS 系统打印面板不能直接向 SMB 打印队列出纸；请在电脑端发布 AirPrint 队列后再从系统面板选择。"
+            notice = message
+            completion(message)
+            return
+        }
         guard selectedURL != nil else {
             notice = "已选 \(printer.name)（\(printer.endpoint)）；请先在上面选择要打印的文件"
             return

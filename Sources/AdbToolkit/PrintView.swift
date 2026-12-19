@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 // MARK: - 打印入口（MD3）
 //
-// 局域网打印机发现（Bonjour）+ 本机/文件 App 选文件 + 系统 AirPrint 面板。
+// 局域网打印机发现（Bonjour + WSD + 631/9100/515 端口 + SMB 共享打印队列）
+// + 本机/文件 App 选文件 + 系统 AirPrint 面板。
 
 struct PrintSheet: View {
     @StateObject private var store = PrintStore()
@@ -223,7 +224,7 @@ struct PrintSheet: View {
 
     private var printerFooter: String {
         if let message = store.scanMessage { return message }
-        return "Bonjour、WS-Discovery 单播探测、子网 631 端口扫描三路按 IP 合并；名字优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。点打印机直接打印已选文件（系统面板里再确认打印机）。Windows 共享打印机（SMB Printer 类型）暂不列出：当前 SMB 库只返回共享名/备注，不提供共享类型。"
+        return "Bonjour（读取 TXT）、WS-Discovery 单播探测、子网 631/9100/515 端口扫描与 SMB 共享打印队列枚举四路按 IP 合并；名字优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。点 AirPrint/IPP 打印机直接打开系统打印面板出纸；9100（RAW）/515（LPD）和 SMB 共享打印机只列出信息，iOS 系统面板不直接向它们出纸。"
     }
 
     private var emptyPrinterTitle: String {
@@ -243,7 +244,7 @@ struct PrintSheet: View {
                         Text("正在查找局域网打印机…")
                             .font(MDType.body)
                             .foregroundStyle(Color.md3OnSurface)
-                        Text("Bonjour 广播 + WSD 单播探测 + 631 端口扫描")
+                        Text("Bonjour 广播 + WSD 单播探测 + 631/9100/515 端口扫描 + SMB 共享打印机")
                             .font(MDType.labelSmall)
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                     }

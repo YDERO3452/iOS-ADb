@@ -1,9 +1,12 @@
 import Foundation
 
-/// 局域网扫描的三路来源：Bonjour 服务、SSDP/UPnP、子网 TCP 端口探测。
+/// 局域网扫描的发现来源：Bonjour、SSDP/UPnP、WS-Discovery、LLMNR 反向查询、NetBIOS、子网 TCP 端口探测。
 enum LANDiscoverySource: String, CaseIterable, Hashable, Sendable {
     case bonjour = "Bonjour"
     case ssdp = "SSDP"
+    case wsd = "WSD"
+    case llmnr = "LLMNR"
+    case netbios = "NetBIOS"
     case port = "端口探测"
 
     var title: String { rawValue }
@@ -12,9 +15,11 @@ enum LANDiscoverySource: String, CaseIterable, Hashable, Sendable {
 /// 主机名称来源，数值越小优先级越高；后到的高优先级来源可以覆盖低优先级推断，
 /// 同级或更低优先级不会覆盖已有好名字。
 enum LANNameSource: String, CaseIterable, Hashable, Sendable {
+    case wsd = "WS-Discovery"
     case bonjour = "Bonjour"
     case ssdp = "SSDP"
     case netbios = "NetBIOS"
+    case llmnr = "LLMNR"
     case dns = "DNS"
     case inferred = "推断"
 
@@ -22,11 +27,13 @@ enum LANNameSource: String, CaseIterable, Hashable, Sendable {
 
     var priority: Int {
         switch self {
-        case .bonjour: return 0
-        case .ssdp: return 1
-        case .netbios: return 2
-        case .dns: return 3
-        case .inferred: return 4
+        case .wsd: return 0
+        case .bonjour: return 1
+        case .ssdp: return 2
+        case .netbios: return 3
+        case .llmnr: return 4
+        case .dns: return 5
+        case .inferred: return 6
         }
     }
 }
@@ -151,42 +158,48 @@ enum LANServiceKind: String, CaseIterable, Hashable, Sendable {
         case 554: return .rtsp
         case 88: return .rtsp // Foscam 常用 RTSP 端口
         case 631: return .ipp
-        case 9100: return .printer
+        case 515, 9100: return .printer
         case 5555: return .adb
         default: return nil
         }
     }
 
-    static func bonjourKind(forType type: String) -> LANServiceKind {
+    static func bonjourKind(forType type: String, txt: [String: String] = [:]) -> LANServiceKind {
         let normalized = normalizeBonjourType(type)
+        let base: LANServiceKind
         switch normalized {
         case "_smb._tcp", "_workstation._tcp":
-            return .smb
+            base = .smb
         case "_ssh._tcp", "_sftp-ssh._tcp":
-            return .ssh
+            base = .ssh
         case "_vnc._tcp", "_rfb._tcp":
-            return .vnc
+            base = .vnc
         case "_rdp._tcp":
-            return .rdp
+            base = .rdp
         case "_http._tcp":
-            return .http
+            base = .http
         case "_https._tcp":
-            return .https
+            base = .https
         case "_ipp._tcp", "_ipps._tcp":
-            return .ipp
+            base = .ipp
         case "_printer._tcp", "_pdl-datastream._tcp", "_scanner._tcp":
-            return .printer
+            base = .printer
         case "_adb._tcp", "_adb-tls-connect._tcp":
-            return .adb
+            base = .adb
         case "_airplay._tcp", "_raop._tcp", "_googlecast._tcp",
              "_spotify-connect._tcp", "_dial._tcp", "_amzn-wplay._tcp", "_viziocast._tcp":
-            return .media
+            base = .media
         case "_upnp._tcp", "_dlna._tcp", "_media._tcp",
              "_mediarenderer._tcp", "_avtransport._tcp":
-            return .upnp
+            base = .upnp
         default:
-            return .other
+            base = .other
         }
+        // 未知/通用 Bonjour 类型（例如 _http._tcp）可由 TXT 里的 pdl/rp/ty 补成打印机。
+        if base == .other || base == .http || base == .https {
+            if BonjourTXT.impliesPrinter(txt) { return .printer }
+        }
+        return base
     }
 
     /// 同一 IP 有多条 Bonjour 记录时，用更可靠的名字来源先填主机名
@@ -217,7 +230,7 @@ enum LANServiceKind: String, CaseIterable, Hashable, Sendable {
 /// 子网端口探测列表：文件共享 / 终端 / 远程桌面 / 网页 / 摄像头 / 打印 / ADB。
 enum LANPortCatalog {
     static let probePorts: [UInt16] = [
-        445, 22, 5900, 3389, 80, 443, 554, 88, 631, 9100, 8080, 8000, 5000, 5555,
+        445, 22, 5900, 3389, 80, 443, 554, 88, 631, 9100, 515, 8080, 8000, 5000, 5555,
     ]
 }
 
@@ -259,6 +272,9 @@ struct LANHost: Identifiable, Hashable, Sendable {
     var name: String = ""
     var nameSource: LANNameSource?
     var model: String = ""
+    /// NetBIOS NBSTAT 返回的网卡 MAC 与 OUI 厂商；其他发现方式拿不到。
+    var mac: String = ""
+    var vendor: String = ""
     var services: [LANService] = []
     var sources: Set<LANDiscoverySource> = []
 

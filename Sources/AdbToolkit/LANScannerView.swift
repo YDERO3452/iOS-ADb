@@ -151,7 +151,7 @@ struct LANScannerSheet: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Color.md3Error)
                 .accessibilityHidden(true)
-            Text("本地网络权限被拒绝，Bonjour 与 SSDP 可能为空；请到系统设置里允许 Adb Toolkit 访问本地网络。")
+            Text("本地网络权限被拒绝，Bonjour / WSD / SSDP 结果可能为空；请到系统设置里允许 Adb Toolkit 访问本地网络。")
                 .font(MDType.label)
                 .foregroundStyle(Color.md3OnErrorContainer)
                 .fixedSize(horizontal: false, vertical: true)
@@ -172,7 +172,7 @@ struct LANScannerSheet: View {
                 Text(store.stage.isEmpty ? "正在扫描局域网…" : store.stage)
                     .font(MDType.body)
                     .foregroundStyle(Color.md3OnSurface)
-                Text("Bonjour 服务、SSDP 设备和子网端口同时探测，结果按 IP 合并。")
+                Text("Bonjour（含 TXT）、SSDP、WSD 单播、LLMNR 反向查询和子网端口同时探测，结果按 IP 合并。")
                     .font(MDType.labelSmall)
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
@@ -262,6 +262,12 @@ struct LANScannerSheet: View {
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                    } else if !host.vendor.isEmpty {
+                        Text(host.vendor)
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
                 HStack(spacing: 6) {
@@ -318,7 +324,11 @@ struct LANScannerSheet: View {
         } else {
             services = "服务：" + host.tagKinds.map(\.tag).joined(separator: "、")
         }
-        return "\(host.displayName)，\(host.ip)，\(services)"
+        var parts = [host.displayName, host.ip, services]
+        if !host.model.isEmpty { parts.append(host.model) }
+        if !host.vendor.isEmpty { parts.append("厂商 \(host.vendor)") }
+        if !host.mac.isEmpty { parts.append("MAC \(host.mac)") }
+        return parts.joined(separator: "，")
     }
 
     private var scanningFooter: some View {
@@ -373,7 +383,7 @@ private struct LANHostDetailView: View {
 
     private var servicesFooter: String {
         host.hasConnectableService
-            ? "SMB、SSH、VNC/RDP、打印机、RTSP 摄像头会预填地址和端口；账号密码仍由各自页面处理并存入 Keychain。"
+            ? "SMB、SSH、VNC/RDP、打印机（631/9100/515）、RTSP 摄像头会预填地址和端口；账号密码仍由各自页面处理并存入 Keychain。"
             : "这里只展示发现结果；未发现可直接连接的 SMB / SSH / 远程桌面 / 打印机 / RTSP 摄像头服务。"
     }
 
@@ -408,6 +418,13 @@ private struct LANHostDetailView: View {
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                             .lineLimit(2)
                     }
+                    if !host.vendor.isEmpty || !host.mac.isEmpty {
+                        Text([host.vendor, host.mac].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     HStack(spacing: 4) {
                         Text("名称来源")
                             .font(MDType.labelSmall)
@@ -423,11 +440,12 @@ private struct LANHostDetailView: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 6) {
-                ForEach(Array(host.sortedSources), id: \.self) { source in
-                    sourceChip(source)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(host.sortedSources), id: \.self) { source in
+                        sourceChip(source)
+                    }
                 }
-                Spacer(minLength: 0)
             }
         }
         .padding(16)

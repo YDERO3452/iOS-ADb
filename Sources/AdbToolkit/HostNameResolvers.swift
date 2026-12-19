@@ -11,13 +11,30 @@ import Darwin
 ///   best-effort 补发，结果不依赖它：主机列表已由 Bonjour / SSDP / TCP 探测得到。
 enum NetBIOSResolver {
 
+    /// NBSTAT 应答里除了工作站名，还带目标网卡的 6 字节 MAC，可用于 OUI 厂商识别。
+    struct Record: Sendable, Equatable {
+        var name: String
+        var mac: String?
+        var vendor: String?
+    }
+
     /// 对目标主机逐个发送 NBSTAT 通配符查询，返回 [IP: 主机名]。
-    /// 广播地址会补发一轮，发送失败或没有应答都直接忽略。
     static func queryNames(hosts: [String],
                            broadcastAddresses: [String] = [],
                            interfaceIP: String? = nil,
                            timeout: TimeInterval = 1.0,
                            isCancelled: @Sendable () -> Bool = { false }) -> [String: String] {
+        queryRecords(hosts: hosts, broadcastAddresses: broadcastAddresses,
+                     interfaceIP: interfaceIP, timeout: timeout,
+                     isCancelled: isCancelled).mapValues(\.name)
+    }
+
+    /// 返回名字、MAC 与厂商；广播地址会补发一轮，发送失败或没有应答都直接忽略。
+    static func queryRecords(hosts: [String],
+                             broadcastAddresses: [String] = [],
+                             interfaceIP: String? = nil,
+                             timeout: TimeInterval = 1.0,
+                             isCancelled: @Sendable () -> Bool = { false }) -> [String: Record] {
         let uniqueHosts = Array(Set(hosts)).filter { !$0.isEmpty }.sorted()
         let uniqueBroadcasts = Array(Set(broadcastAddresses)).filter { !$0.isEmpty }.sorted()
         guard !uniqueHosts.isEmpty || !uniqueBroadcasts.isEmpty else { return [:] }
@@ -58,7 +75,7 @@ enum NetBIOSResolver {
         let resendInterval = max(0.2, min(0.5, timeout * 0.35))
         var rounds = 0
         var nextSend = start
-        var names: [String: String] = [:]
+        var records: [String: Record] = [:]
         var buffer = [UInt8](repeating: 0, count: 1024)
 
         while Date() < deadline, !isCancelled() {
@@ -85,11 +102,11 @@ enum NetBIOSResolver {
             let senderIP = ipv4String(from: sender)
             guard !senderIP.isEmpty else { continue }
             let data = Array(buffer[0..<min(received, buffer.count)])
-            if let name = parseNodeStatusResponse(data) {
-                names[senderIP] = name
+            if let record = parseNodeStatusResponse(data) {
+                records[senderIP] = record
             }
         }
-        return names
+        return records
     }
 
     /// 从本机 IP 与掩码算广播地址，供广播补发使用；始终包含受限广播地址。
@@ -150,8 +167,8 @@ enum NetBIOSResolver {
         return packet
     }
 
-    /// 解析 Node Status Response，优先取唯一的 0x00 后缀工作站名。
-    static func parseNodeStatusResponse(_ data: [UInt8]) -> String? {
+    /// 解析 Node Status Response，优先取唯一的 0x00 后缀工作站名，并保留网卡 MAC。
+    static func parseNodeStatusResponse(_ data: [UInt8]) -> Record? {
         guard data.count >= 12 else { return nil }
         let flags = readUInt16(data, 2) ?? 0
         guard (flags & 0x8000) != 0 else { return nil } // QR: response
@@ -166,7 +183,7 @@ enum NetBIOSResolver {
             offset += 4
         }
 
-        var fallback: String?
+        var fallback: Record?
         for _ in 0..<answers {
             guard skipName(data, &offset), offset + 10 <= data.count else { return nil }
             let type = readUInt16(data, offset) ?? 0
@@ -175,8 +192,13 @@ enum NetBIOSResolver {
             guard offset + length <= data.count else { return nil }
             if type == 0x0021,
                let parsed = parseNodeStatusBody(data, offset: offset, length: length) {
-                if let unique = parsed.unique { return unique }
-                if fallback == nil { fallback = parsed.any }
+                let name = parsed.unique ?? parsed.any
+                if let name {
+                    let record = Record(name: name, mac: parsed.mac,
+                                        vendor: parsed.mac.flatMap { OUIVendor.vendor(forMAC: $0) })
+                    if parsed.unique != nil { return record }
+                    if fallback == nil { fallback = record }
+                }
             }
             offset += length
         }
@@ -185,7 +207,7 @@ enum NetBIOSResolver {
 
     private static func parseNodeStatusBody(_ data: [UInt8],
                                             offset: Int,
-                                            length: Int) -> (unique: String?, any: String?)? {
+                                            length: Int) -> (unique: String?, any: String?, mac: String?)? {
         guard length >= 1, offset < data.count else { return nil }
         let end = min(offset + length, data.count)
         let count = Int(data[offset])
@@ -210,8 +232,18 @@ enum NetBIOSResolver {
         }
         if unique == nil { unique = serverFallback }
         if any == nil { any = serverFallback }
-        guard unique != nil || any != nil else { return nil }
-        return (unique, any)
+        let mac = parseMAC(data, offset: offset + 1 + count * 18, end: end)
+        guard unique != nil || any != nil || mac != nil else { return nil }
+        return (unique, any, mac)
+    }
+
+    /// NBSTAT 应答在名字列表后紧跟 6 字节网卡地址；全 0 / 广播地址视为无效。
+    private static func parseMAC(_ data: [UInt8], offset: Int, end: Int) -> String? {
+        guard offset >= 1, offset + 6 <= end else { return nil }
+        let bytes = Array(data[offset..<(offset + 6)])
+        if bytes.allSatisfy({ $0 == 0 }) { return nil }
+        if bytes.allSatisfy({ $0 == 0xFF }) { return nil }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
     private static func decodeName(_ bytes: [UInt8]) -> String? {

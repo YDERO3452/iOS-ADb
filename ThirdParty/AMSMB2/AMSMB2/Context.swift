@@ -674,12 +674,12 @@ struct ShareProperties: RawRepresentable {
     }
 
     var kind: SMB2ShareKind {
-        switch type {
-        case .diskTree: return .disk
-        case .printQueue: return .printer
-        case .device: return .device
-        case .ipc: return .ipc
-        case nil: return .unknown
+        switch rawValue & 0x0fff_ffff {
+        case 0: return .disk
+        case 1: return .printer
+        case 2: return .device
+        case 3: return .ipc
+        default: return .unknown
         }
     }
 

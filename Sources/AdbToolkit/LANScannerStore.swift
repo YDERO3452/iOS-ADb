@@ -97,8 +97,9 @@ final class LANScannerStore: ObservableObject {
             return
         }
 
-        stage = "正在扫描 \(probeHosts.count) 个地址 · Bonjour / SSDP / 端口"
+        stage = "正在扫描 \(probeHosts.count) 个地址 · Bonjour / SSDP / WSD / LLMNR / 端口"
         let ports = LANPortCatalog.probePorts
+        let broadcasts = NetBIOSResolver.broadcastAddresses(ip: iface.ip, mask: iface.mask)
         async let bonjourTask = BonjourHarvest.scan(timeout: 2.8)
         async let ssdpTask = Self.runSSDP(hosts: probeHosts, cancel: cancel)
         async let portTask = PortProbe.scanMulti(
@@ -116,16 +117,33 @@ final class LANScannerStore: ObservableObject {
             },
             isCancelled: { cancel.isCancelled }
         )
+        // WS-Discovery 单播 Probe（设备 + 打印机类型）与 LLMNR TCP 单播 PTR 反向查询，
+        // 都不依赖 multicast entitlement，和端口扫描并行跑。
+        async let wsdTask = WSDiscovery.discoverResult(
+            hosts: probeHosts, interfaceIP: iface.ip, broadcasts: broadcasts,
+            types: WSDiscovery.deviceType, extraTypes: [WSDiscovery.printerType],
+            timeout: 1.8, isCancelled: { cancel.isCancelled })
+        async let llmnrTask = LLMNR.reverseLookup(
+            hosts: probeHosts, timeout: 0.7, concurrency: 96,
+            isCancelled: { cancel.isCancelled })
 
         let bonjour = await bonjourTask
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
         if bonjour.denied { permissionDenied = true }
         applyBonjour(bonjour)
 
-        stage = "正在汇总 SSDP 结果…"
+        stage = "正在汇总 WSD 结果…"
+        let wsd = await wsdTask
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        applyWSD(wsd)
+
+        stage = "正在汇总 SSDP / LLMNR 结果…"
         let ssdpHits = await ssdpTask
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
         let pendingNames = applySSDPHits(ssdpHits)
+        let llmnrNames = await llmnrTask
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        applyLLMNR(llmnrNames)
         if !pendingNames.isEmpty {
             Task { @MainActor [weak self] in
                 await self?.resolveSSDPNames(pendingNames, generation: generation)
@@ -198,13 +216,15 @@ final class LANScannerStore: ObservableObject {
             let ips = record.addresses.filter { isUsableIP($0) }
             guard !ips.isEmpty else { continue }
 
-            let kind = LANServiceKind.bonjourKind(forType: record.type)
+            let kind = LANServiceKind.bonjourKind(forType: record.type, txt: record.txt)
             let port = resolvedPort(record.port, kind: kind)
             let type = record.type.trimmingCharacters(in: .whitespacesAndNewlines)
             let recordName = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
             var details: [String] = []
             if !type.isEmpty { details.append(type) }
             if !recordName.isEmpty { details.append(recordName) }
+            details.append(contentsOf: BonjourTXT.summary(from: record.txt))
+            let txtModel = BonjourTXT.model(from: record.txt)
 
             let serviceID: String
             if kind.isPortService, let port {
@@ -229,10 +249,47 @@ final class LANScannerStore: ObservableObject {
                 if !recordName.isEmpty {
                     host.setName(recordName, source: .bonjour)
                 }
+                if host.model.isEmpty, let txtModel {
+                    host.model = txtModel
+                }
                 hostMap[ip] = host
             }
         }
         rebuildHosts()
+    }
+
+    /// 归并 WS-Discovery 单播 Probe：只有应答 IP 与元数据名字，不假设开放端口。
+    private func applyWSD(_ result: WSDiscovery.DiscoveryResult) {
+        guard !result.ips.isEmpty || !result.names.isEmpty else { return }
+        let addresses = result.ips.union(result.names.keys)
+        var changed = false
+        for ip in addresses where isUsableIP(ip) {
+            var host = hostMap[ip] ?? LANHost(ip: ip)
+            host.sources.insert(.wsd)
+            if let raw = result.names[ip],
+               let cleaned = SmbDiscoveredName.clean(raw, allowWhitespace: true) {
+                host.setName(cleaned, source: .wsd)
+            }
+            hostMap[ip] = host
+            changed = true
+        }
+        if changed { rebuildHosts() }
+    }
+
+    /// 归并 LLMNR TCP 单播 PTR 反向查询结果。
+    private func applyLLMNR(_ names: [String: String]) {
+        guard !names.isEmpty else { return }
+        var changed = false
+        for (ip, raw) in names where isUsableIP(ip) {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+            var host = hostMap[ip] ?? LANHost(ip: ip)
+            host.sources.insert(.llmnr)
+            host.setName(value, source: .llmnr)
+            hostMap[ip] = host
+            changed = true
+        }
+        if changed { rebuildHosts() }
     }
 
     /// 返回需要补拉 UPnP 描述拿主机名的 (ip, location)。
@@ -395,21 +452,24 @@ final class LANScannerStore: ObservableObject {
     private func resolveHostNames(iface: NetInterface,
                                   generation: Int,
                                   cancel: SmbCancelBox) async {
+        // NetBIOS 对已发现的全部主机都查：即使已有名字，也能补回 MAC 与厂商。
+        let allHosts = hostMap.keys.filter { isUsableIP($0) }
+        guard !allHosts.isEmpty else { return }
         let pending = hostMap.values
             .filter { !$0.hasExplicitName }
             .map(\.ip)
             .filter { isUsableIP($0) }
-        guard !pending.isEmpty else { return }
 
         let broadcasts = NetBIOSResolver.broadcastAddresses(ip: iface.ip, mask: iface.mask)
-        async let netbiosTask = Self.queryNetBIOS(hosts: pending,
+        async let netbiosTask = Self.queryNetBIOS(hosts: allHosts,
                                                   broadcasts: broadcasts,
+                                                  interfaceIP: iface.ip,
                                                   cancel: cancel)
         async let dnsTask = Self.queryReverseDNS(hosts: pending, cancel: cancel)
 
         let netbios = await netbiosTask
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
-        applyResolvedNames(netbios, source: .netbios)
+        applyNetBIOS(netbios)
 
         let dns = await dnsTask
         guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
@@ -418,16 +478,18 @@ final class LANScannerStore: ObservableObject {
 
     nonisolated private static func queryNetBIOS(hosts: [String],
                                                  broadcasts: [String],
-                                                 cancel: SmbCancelBox) async -> [String: String] {
+                                                 interfaceIP: String,
+                                                 cancel: SmbCancelBox) async -> [String: NetBIOSResolver.Record] {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let names = NetBIOSResolver.queryNames(
+                let records = NetBIOSResolver.queryRecords(
                     hosts: hosts,
                     broadcastAddresses: broadcasts,
+                    interfaceIP: interfaceIP,
                     timeout: 0.9,
                     isCancelled: { cancel.isCancelled }
                 )
-                continuation.resume(returning: names)
+                continuation.resume(returning: records)
             }
         }
     }
@@ -440,6 +502,28 @@ final class LANScannerStore: ObservableObject {
             concurrency: 16,
             isCancelled: { cancel.isCancelled }
         )
+    }
+
+    private func applyNetBIOS(_ records: [String: NetBIOSResolver.Record]) {
+        guard !records.isEmpty else { return }
+        var changed = false
+        for (ip, record) in records where isUsableIP(ip) {
+            var host = hostMap[ip] ?? LANHost(ip: ip)
+            host.sources.insert(.netbios)
+            let value = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty {
+                host.setName(value, source: .netbios)
+            }
+            if let mac = record.mac, !mac.isEmpty, host.mac.isEmpty {
+                host.mac = mac
+            }
+            if let vendor = record.vendor, !vendor.isEmpty, host.vendor.isEmpty {
+                host.vendor = vendor
+            }
+            hostMap[ip] = host
+            changed = true
+        }
+        if changed { rebuildHosts() }
     }
 
     private func applyResolvedNames(_ names: [String: String], source: LANNameSource) {

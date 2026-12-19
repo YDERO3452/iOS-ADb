@@ -6,13 +6,99 @@ struct BonjourSeeds: Sendable {
     var serviceCount: Int = 0
 }
 
-/// 一条解析中的 Bonjour 服务：保留类型、名称、端口和解析出的 IPv4。
+/// 一条解析中的 Bonjour 服务：保留类型、名称、端口、解析出的 IPv4 与 TXT 键值。
 /// 局域网扫描页按 IP 归并主机时需要这些信息；投屏发现只用 ips。
 struct BonjourServiceRecord: Sendable, Hashable {
     var name: String
     var type: String
     var port: Int
     var addresses: [String]
+    /// DNS-SD TXT 记录解析出的 key=value（key 统一小写）。
+    var txt: [String: String] = [:]
+}
+
+/// DNS-SD TXT 记录（RFC 6763 §6）：长度前缀字符串，每项为 key=value。
+enum BonjourTXT {
+    static func parse(_ data: Data?) -> [String: String] {
+        guard let data, !data.isEmpty else { return [:] }
+        let bytes = [UInt8](data)
+        var result: [String: String] = [:]
+        var index = 0
+        while index < bytes.count {
+            let length = Int(bytes[index])
+            index += 1
+            guard length > 0 else { continue }
+            guard index + length <= bytes.count else { break }
+            let chunk = Array(bytes[index..<(index + length)])
+            index += length
+            let text = String(bytes: chunk, encoding: .utf8)
+                ?? String(bytes: chunk, encoding: .isoLatin1) ?? ""
+            guard let eq = text.firstIndex(of: "=") else { continue }
+            let key = text[..<eq]
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let value = text[text.index(after: eq)...]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            result[key] = value
+        }
+        return result
+    }
+
+    /// 设备型号 / 产品名：model（_device-info/AirPlay）、product（AirPlay）、
+    /// usb_MDL（IPP）、ty（打印机/通用设备类型）按优先级取第一个可用值。
+    static func model(from txt: [String: String]) -> String? {
+        for key in ["model", "product", "usb_mdl", "usb_mfg", "ty"] {
+            if let raw = txt[key], let clean = cleanValue(raw) {
+                return clean
+            }
+        }
+        return nil
+    }
+
+    /// TXT 里的设备类型提示（ty），用于补充 Bonjour 类型无法表达的细分类型。
+    static func typeHint(from txt: [String: String]) -> String? {
+        cleanValue(txt["ty"])
+    }
+
+    /// 供界面展示的补充信息：TXT 能补充主机型号 / 打印机产品 / 页面描述语言。
+    static func summary(from txt: [String: String]) -> [String] {
+        guard !txt.isEmpty else { return [] }
+        var parts: [String] = []
+        let ty = typeHint(from: txt)
+        if let ty { parts.append("类型 \(ty)") }
+        if let model = model(from: txt), model != ty {
+            parts.append("型号 \(model)")
+        }
+        if let pdl = cleanValue(txt["pdl"]) {
+            parts.append("PDL \(pdl)")
+        } else if let rp = cleanValue(txt["rp"]) {
+            parts.append("队列 \(rp)")
+        }
+        return Array(parts.prefix(2))
+    }
+
+    /// TXT 中显式出现的打印机属性（IPP/LPD 的 pdl / rp，或 ty 里带 print）。
+    static func impliesPrinter(_ txt: [String: String]) -> Bool {
+        guard !txt.isEmpty else { return false }
+        if txt["pdl"] != nil || txt["rp"] != nil { return true }
+        let hints = [txt["ty"], txt["product"], txt["usb_mdl"]]
+            .compactMap { $0?.lowercased() }
+        return hints.contains { $0.contains("print") || $0.contains("printer") }
+    }
+
+    static func cleanValue(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var text = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        if text.hasPrefix("("), text.hasSuffix(")"), text.count > 2 {
+            text = String(text.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !text.isEmpty, text.count <= 96 else { return nil }
+        guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return text
+    }
 }
 
 struct BonjourScanResult: Sendable {
@@ -167,7 +253,8 @@ final class BonjourHarvest: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
         records[key] = BonjourServiceRecord(name: service.name,
                                             type: Self.normalizedType(service.type),
                                             port: service.port,
-                                            addresses: [])
+                                            addresses: [],
+                                            txt: BonjourTXT.parse(service.txtRecordData()))
         service.resolve(withTimeout: 1.4)
     }
 
@@ -188,6 +275,17 @@ final class BonjourHarvest: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
         if !ips.isEmpty {
             record.addresses = Array(Set(record.addresses + ips)).sorted()
         }
+        let txt = BonjourTXT.parse(sender.txtRecordData())
+        if !txt.isEmpty { record.txt = txt }
+        records[key] = record
+    }
+
+    func netService(_ sender: NetService, didUpdateTXTRecord data: Data) {
+        let key = Self.key(for: sender)
+        guard var record = records[key] else { return }
+        let txt = BonjourTXT.parse(data)
+        guard record.txt != txt else { return }
+        record.txt = txt
         records[key] = record
     }
 
