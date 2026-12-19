@@ -62,6 +62,10 @@ let package = Package(
         // 该包的清单固定 swift-nio 2.106.1 / swift-nio-extras 1.32.1 / swift-crypto 3.15.1，
         // 与本清单其他依赖版本一致。
         .package(path: "ThirdParty/SwiftTorrent"),
+        // ONVIF 发现与流地址解析：swift2rtc（ISC）的 Core + Onvif，按提交 1d7d8b87
+        // vendored 到 ThirdParty/Swift2RTC（上游要求 Swift 6.2，本工程保持 tools 6.0 /
+        // Swift 5 语言模式，仅适配清单与 @concurrent；不引入其 RTSP 播放器，播放仍走 FFmpeg）。
+        .package(path: "ThirdParty/Swift2RTC"),
     ],
     targets: [
         .target(
@@ -107,6 +111,7 @@ let package = Package(
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "RoyalVNCKit", package: "RoyalVNCKit"),
                 .product(name: "SwiftTorrent", package: "SwiftTorrent"),
+                .product(name: "Swift2RTCOnvif", package: "Swift2RTC"),
             ],
             path: "Sources/AdbToolkit",
             resources: [

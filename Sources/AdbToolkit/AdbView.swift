@@ -804,7 +804,7 @@ struct AdbView: View {
 
     private var cameraCard: some View {
         homeToolCard(title: "RTSP 监控",
-                     subtitle: "海康/大华/TP-Link 等摄像头自动拼地址，子码流预览",
+                     subtitle: "发现 ONVIF 摄像头免输 IP，或按品牌自动拼地址",
                      symbol: "video",
                      hint: "打开 RTSP 摄像头监控，不需要连接 ADB 设备") {
             adb.showCameras = true

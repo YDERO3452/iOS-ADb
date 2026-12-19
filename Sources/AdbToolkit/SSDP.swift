@@ -88,7 +88,7 @@ enum NetworkInfo {
             "\((value >> 24) & 0xFF).\((value >> 16) & 0xFF).\((value >> 8) & 0xFF).\(value & 0xFF)"
         }
 
-        if hostCount <= UInt32(cap) + 2 {
+        if hostCount <= cap + 2 {
             var result: [String] = []
             result.reserveCapacity(hostCount)
             for offset in 1..<hostCount {

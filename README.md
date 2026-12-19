@@ -54,7 +54,7 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 - 「文件」页顶部有「本机」入口，列出 App 内所有下载 / 截图 / 录屏，可直接预览、分享、删除
 - 「文件」页顶部「SMB」入口：访问局域网电脑的 SMB 共享（Bonjour `_smb._tcp` 发现或手动 IP，匿名/账号登录，密码存 Keychain），收藏/最近连接、可填共享名绕过 IPC$ 枚举限制、按配置文件扩展名过滤、文本预览（前 256KB，UTF-8/GB18030）、下载到本机并分享
 - 控制台首页「打印」卡片（未连 ADB 也能进）：Bonjour 发现 `_ipp._tcp` / `_ipps._tcp` 打印机，选择本机文件、PDF、图片或文本，调用系统 AirPrint 面板打印
-- 控制台首页「RTSP 监控」卡片：海康/大华/乐橙/萤石/宇视/TP-Link/Reolink/Axis/Hanwha/Amcrest/VIVOTEK/Foscam/华为/雄迈等品牌自动拼 RTSP 地址（自定义路径兜底），密码存 Keychain，预览默认子码流、全屏切主码流，复用内置 FFmpeg 解码；错误区分端口/账号/路径/超时
+- 控制台首页「RTSP 监控」卡片：ONVIF 发现摄像头免输 IP（本机网段逐 IP 并发单播 WS-Discovery Probe 为主、组播试发为辅、554/88 端口扫描兜底；名字/型号取 ONVIF Scopes，名字缺失显示 IP；点选后只填账号密码，OnvifClient 自动取 Profile 与 rtsp:// 地址，取不到可退回品牌表手动设置），也保留海康/大华/乐橙/萤石/宇视/TP-Link/Reolink/Axis/Hanwha/Amcrest/VIVOTEK/Foscam/华为/雄迈等品牌自动拼地址与自定义路径兜底；密码存 Keychain，预览默认子码流、全屏切主码流，复用内置 FFmpeg 解码；错误区分端口/账号/路径/超时；小米/米家现行机型无 ONVIF/RTSP 明说
 - 控制台首页「Home Assistant」卡片：官方 REST + WebSocket API，长期访问令牌存 Keychain，搜索/筛选实体、开关灯/插座/风扇等，状态实时刷新
 - 控制台首页「磁力 / 种子下载」卡片：粘贴磁力或选择 `.torrent`，前台下载到 App 文件区 `Torrents/`，可暂停/继续/删除（SwiftTorrent 引擎，无后台常驻）
 - 控制台首页「SSH 终端」卡片（与 SMB 同级，无需连接 ADB）：主机列表（保存/最近）、密码或 OpenSSH Ed25519 私钥登录（凭据存 Keychain，私钥支持文件导入/粘贴与口令）、10 秒连接超时与失败分类、主机指纹首次确认/变更拦截、断开/重连，复用 SwiftTerm 终端面板
@@ -177,6 +177,7 @@ Vendor/scrcpy-mobile/       上游静态库与头文件
 | [adb-mobile](https://github.com/wsvn53/adb-mobile) | 镜像用 ADB 客户端、TLS 配对、mDNS 与传输 | Apache-2.0（含 AOSP 代码） |
 | [SDL3](https://github.com/libsdl-org/SDL) | 窗口与事件 | zlib |
 | [FFmpeg](https://ffmpeg.org/) | 解码 | LGPL-2.1+（静态链接，`scripts/` 下有重建脚本） |
+| [swift2rtc](https://github.com/baby-zzz/swift2rtc) | ONVIF 发现、设备信息与 RTSP 流地址解析（vendored 到 `ThirdParty/Swift2RTC`，commit 1d7d8b87，仅 Core + Onvif） | ISC |
 | [UPnPCast](https://github.com/CreatureSurvive/UPnPCast) | 设备描述、SOAP、DIDL、AVTransport | MIT |
 | [FlyingFox](https://github.com/swhitty/FlyingFox) | 局域网 HTTP 服务 | MIT |
 | [AMSMB2](https://github.com/amosavian/AMSMB2) | SMB2/3 局域网文件访问（封装 [libsmb2](https://github.com/sahlberg/libsmb2)） | MIT；libsmb2 LGPL-2.1+ |

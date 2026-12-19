@@ -221,16 +221,32 @@ struct PrintSheet: View {
 
     // MARK: 打印机
 
+    private var printerFooter: String {
+        if let message = store.scanMessage { return message }
+        return "Bonjour、WS-Discovery 单播探测、子网 631 端口扫描三路按 IP 合并；名字优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。点打印机直接打印已选文件（系统面板里再确认打印机）。Windows 共享打印机（SMB Printer 类型）暂不列出：当前 SMB 库只返回共享名/备注，不提供共享类型。"
+    }
+
+    private var emptyPrinterTitle: String {
+        if !store.scanned { return "还没有扫描" }
+        if store.scanMessage == "扫描已停止" { return "扫描已停止" }
+        if let message = store.scanMessage, message.contains("Wi-Fi") { return "未连接 Wi-Fi" }
+        if let message = store.scanMessage, message.contains("权限") { return "无法扫描局域网" }
+        return "没有发现局域网打印机"
+    }
+
     private var printerSection: some View {
-        MDSection("局域网打印机",
-                  footer: store.scanMessage
-                    ?? "列表来自 Bonjour 广播（_ipp/_ipps/_printer/_pdl-datastream）。最终打印在系统面板里选择打印机。") {
+        MDSection("局域网打印机", footer: printerFooter) {
             if store.scanning && store.printers.isEmpty {
                 HStack(spacing: 12) {
                     ProgressView().tint(Color.md3Primary)
-                    Text("正在查找局域网打印机…")
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在查找局域网打印机…")
+                            .font(MDType.body)
+                            .foregroundStyle(Color.md3OnSurface)
+                        Text("Bonjour 广播 + WSD 单播探测 + 631 端口扫描")
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(16)
@@ -241,7 +257,7 @@ struct PrintSheet: View {
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .frame(width: 28)
                         .accessibilityHidden(true)
-                    Text(store.scanned ? "没有发现打印机" : "还没有扫描")
+                    Text(emptyPrinterTitle)
                         .font(MDType.body)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                     Spacer(minLength: 0)
@@ -250,28 +266,49 @@ struct PrintSheet: View {
             } else {
                 ForEach(Array(store.printers.enumerated()), id: \.element.id) { index, printer in
                     if index > 0 { MDDivider() }
-                    HStack(spacing: 12) {
-                        Image(systemName: "printer.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(Color.md3Primary)
-                            .frame(width: 28)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(printer.name)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text("\(printer.kindLabel) · \(printer.endpoint)")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        store.choosePrinter(printer) { _ in }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: store.selectedPrinterID == printer.id
+                                  ? "printer.fill" : "printer")
+                                .font(.system(size: 22))
+                                .foregroundStyle(Color.md3Primary)
+                                .frame(width: 28)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(printer.name)
+                                    .font(MDType.body)
+                                    .foregroundStyle(Color.md3OnSurface)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text("\(printer.kindLabel) · \(printer.endpoint)")
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                            if store.selectedPrinterID == printer.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.md3Primary)
+                                    .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: "printer")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .accessibilityHidden(true)
+                            }
                         }
-                        Spacer(minLength: 8)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 56)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 56)
+                    .buttonStyle(.plain)
+                    .disabled(store.printing)
+                    .accessibilityLabel("\(printer.name)，\(printer.endpoint)")
+                    .accessibilityHint("打印已选文件，未选文件时提示先选择文件")
                 }
             }
         }

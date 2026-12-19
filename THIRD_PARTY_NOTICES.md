@@ -26,6 +26,23 @@ remaining components link to their upstream license text.
   AVTransport and RenderingControl. SSDP discovery itself lives in
   `Sources/AdbToolkit/SSDP.swift`.
 
+## swift2rtc (ONVIF discovery / camera client)
+- Source: https://github.com/baby-zzz/swift2rtc
+- Commit: `1d7d8b87b3731d6cf6f00627f81858e94ab8b5c8`, vendored under
+  `ThirdParty/Swift2RTC` (only `Sources/Swift2RTCCore` and
+  `Sources/Swift2RTCOnvif`; upstream `Swift2RTCRTSP` player is not included).
+- License: ISC, Copyright (c) 2026 Baby Zzz's LLC — see `LICENSE-swift2rtc.txt`
+- Used for: WS-Discovery unicast/multicast probes, ONVIF SOAP client
+  (WS-Security UsernameToken + HTTP Digest fallback), media profiles and
+  stream URI resolution for camera discovery (`CameraDiscovery.swift`).
+  Playback still uses the existing Vendor FFmpeg RTSP player.
+- Local changes: manifest lowered to swift-tools-version 6.0 / Swift 5
+  language mode (upstream requires Swift 6.2); `package` access modifiers
+  changed to internal/public as needed across the two targets; `@concurrent`
+  replaced with a detached task; RTSP player target omitted; added
+  `WSDiscovery.discoverUnicast` (one UDP socket sweep using the upstream Probe
+  builder/parser) for subnet-wide unicast discovery. No protocol changes.
+
 ## FlyingFox (local HTTP)
 - Source: https://github.com/swhitty/FlyingFox
 - License: MIT, Copyright (c) 2022 Simon Whitty — see `LICENSE-FlyingFox.txt`
@@ -193,10 +210,21 @@ remaining components link to their upstream license text.
 使用者可以据此把 FFmpeg 替换成自己修改的版本并重新构建，这是 LGPL 对静态
 链接分发所要求的权利。
 
-## 设计参考（未复用代码）
+## 调研结论与设计参考（未复用代码）
 
-局域网扫描的按 IP 归并主机思路参考
-[mDNSShark](https://github.com/Shapehaven-Innovations/mDNSShark)（Apache-2.0），
-Bonjour 服务类型清单与分组展示参考
-[KozBon](https://github.com/kelvinkosbab/KozBon)（MIT）。两者均**未复制代码**、
-**未作为依赖引入**；Bonjour 浏览、SSDP、端口探测均使用本项目已有实现。
+Swift / iOS 没有成熟的 WS-Discovery / NetBIOS 现成库，调研过但**未作为依赖引入**：
+
+- [Shiny.Net.Discovery](https://github.com/shinyorg/shiny)（MIT）：.NET 库，不能直接用于 iOS Swift。
+- [flutter_local_device_discovery](https://github.com/amirsaleemahmad/flutter_local_device_discovery)（MIT）：Flutter 插件，不能直接接入原生 Swift iOS。
+- [TOSMBClient / libDSM](https://github.com/TimOliver/TOSMBClient)（MIT / LGPL-2.1）：项目老旧，且 SMB 本体已使用 AMSMB2（libsmb2）。
+- [mDNSShark](https://github.com/Shapehaven-Innovations/mDNSShark)（Apache-2.0）：不含 WS-Discovery / NetBIOS。
+
+局域网扫描的按 IP 归并主机思路参考 mDNSShark（Apache-2.0）；多路发现归并与名称优先级
+逻辑借鉴 Android 版 [Network Scanner](https://github.com/usamaiqb/network-scanner)（GPL-3.0），
+**只借思路、未复制代码、未引入其 GPL 代码**；Bonjour 服务类型清单与分组展示参考
+[KozBon](https://github.com/kelvinkosbab/KozBon)（MIT）。以上项目均**未作为依赖引入**；
+Bonjour 浏览、SSDP、端口探测、SMB/打印机的 WS-Discovery / NetBIOS / LLMNR 均使用本项目已有或自行按规范实现的代码；摄像头 ONVIF 发现与取流使用 swift2rtc（见上）。
+
+iOS 组播需要 multicast entitlement，自签安装大概率没有，因此发现以单播探测 + mDNS（Bonjour）+
+TCP 端口扫描兜底。SMB 共享列表接口（AMSMB2 / libsmb2）只返回共享名和备注，不暴露 Printer
+共享类型，暂不识别/列出 Windows 共享打印机。

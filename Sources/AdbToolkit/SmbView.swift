@@ -29,7 +29,10 @@ struct SmbSheet: View {
                 }
             }
             .background(Color.md3Surface.ignoresSafeArea())
-            .navigationTitle(store.activeShare ?? "SMB 局域网文件")
+            .navigationTitle(store.activeShare
+                             ?? (store.connected != nil
+                                 ? (store.connectedTitle ?? "共享文件夹")
+                                 : "SMB 局域网文件"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -73,8 +76,9 @@ private struct SmbConnectView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var domain = ""
-    @State private var anonymous = false
     @State private var shareName = ""
+    @State private var showAccount = false
+    @State private var connectingRow: String?
     @State private var pendingForget: SmbRecent?
 
     init(store: SmbStore, initialHost: String = "", initialPort: Int = 445) {
@@ -95,32 +99,43 @@ private struct SmbConnectView: View {
 
     private var hostFooter: String? {
         guard !store.scanning, store.scanFinished, !store.discovered.isEmpty else { return nil }
-        return "扫描结束，共发现 \(store.discovered.count) 台主机"
+        if store.scanDenied {
+            return "本地网络权限被拒绝，mDNS 结果可能缺失；上面是端口扫描/单播探测找到的 \(store.discovered.count) 台，请到系统设置允许「本地网络」。"
+        }
+        return "扫描结束，共发现 \(store.discovered.count) 台电脑，点电脑直接免密进入共享"
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 20) {
-                if !store.favorites.isEmpty { favoritesSection }
-                if !store.recents.isEmpty { recentsSection }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    hostsSection
-                    HStack {
-                        MDButton(title: store.scanning ? "停止扫描" : "扫描局域网",
-                                 symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
-                                 style: .tonal) {
-                            if store.scanning { store.stopScan() } else { store.startScan() }
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        hostsSection
+                        HStack {
+                            MDButton(title: store.scanning ? "停止扫描" : "重新扫描",
+                                     symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
+                                     style: .tonal) {
+                                if store.scanning { store.stopScan() } else { store.startScan() }
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
                     }
-                }
 
-                manualSection
+                    if showAccount { accountSection.id("accountForm") }
+                    manualSection
+                    if !store.favorites.isEmpty { favoritesSection }
+                    if !store.recents.isEmpty { recentsSection }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .onChange(of: showAccount) { _, expanded in
+                guard expanded else { return }
+                withAnimation {
+                    proxy.scrollTo("accountForm", anchor: .top)
+                }
+            }
         }
         .onAppear { store.startScan() }
         .alert(item: $pendingForget) { recent in
@@ -219,7 +234,7 @@ private struct SmbConnectView: View {
     // MARK: 局域网主机
 
     private var hostsSection: some View {
-        MDSection("局域网主机", footer: hostFooter) {
+        MDSection("网络上的电脑", footer: hostFooter) {
             if store.scanning && store.discovered.isEmpty {
                 scanningStatus
             } else if store.discovered.isEmpty {
@@ -228,13 +243,14 @@ private struct SmbConnectView: View {
                 ForEach(Array(store.discovered.enumerated()), id: \.element.id) { index, found in
                     if index > 0 { MDDivider() }
                     Button {
-                        host = found.connectHost
+                        enter(found)
                     } label: {
                         hostRow(found)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(found.name)，\(found.subtitle)")
-                    .accessibilityHint("填入下方主机地址")
+                    .disabled(store.connecting)
+                    .accessibilityLabel("\(found.displayName)，\(found.subtitle)")
+                    .accessibilityHint("直接匿名进入共享，需要账号时再填写")
                 }
                 if store.scanning {
                     MDDivider()
@@ -251,13 +267,13 @@ private struct SmbConnectView: View {
                     .tint(Color.md3Primary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.scanTotal > 0
-                         ? "正在扫描局域网 \(store.scanScanned)/\(store.scanTotal)"
-                         : "正在扫描局域网…")
+                         ? "正在查找电脑 \(store.scanScanned)/\(store.scanTotal)"
+                         : "正在查找电脑…")
                         .font(MDType.body)
                         .foregroundStyle(Color.md3OnSurface)
                     Text(store.discovered.isEmpty
-                         ? "正在查找开放文件共享的电脑"
-                         : "已发现 \(store.discovered.count) 台主机")
+                         ? "同时用 WS-Discovery、NetBIOS、mDNS 和 445 端口扫描"
+                         : "已发现 \(store.discovered.count) 台电脑")
                         .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                 }
@@ -282,11 +298,10 @@ private struct SmbConnectView: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.scanFinished ? "没有发现共享主机" : "还没有扫描")
+                Text(emptyHostsTitle)
                     .font(MDType.body)
                     .foregroundStyle(Color.md3OnSurface)
-                Text(store.scanMessage
-                     ?? "确认电脑已开启文件夹共享，并与手机连接同一个 Wi-Fi；也可以手动输入 IP。")
+                Text(emptyHostsDetail)
                     .font(MDType.labelSmall)
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
@@ -296,16 +311,34 @@ private struct SmbConnectView: View {
         .padding(16)
     }
 
+    private var emptyHostsTitle: String {
+        if store.scanDenied { return "无法扫描局域网" }
+        if !store.scanFinished { return "还没有扫描" }
+        if store.scanMessage == "扫描已停止" { return "扫描已停止" }
+        if let message = store.scanMessage, message.contains("Wi-Fi") { return "未连接 Wi-Fi" }
+        return "没有找到电脑"
+    }
+
+    private var emptyHostsDetail: String {
+        if store.scanDenied {
+            return "本地网络权限被拒绝：系统不会返回 mDNS 等局域网扫描结果。请到系统设置里允许 Adb Toolkit 访问「本地网络」，或在下面手动输入 IP 或电脑名连接。"
+        }
+        return store.scanMessage
+            ?? "确认电脑和手机连着同一个 Wi-Fi，电脑已开启文件共享；也可以在下面手动输入 IP 或电脑名。"
+    }
+
     private func hostRow(_ found: SmbDiscoveredHost) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "desktopcomputer")
-                .font(.system(size: 22))
+                .font(.system(size: 24))
                 .foregroundStyle(Color.md3Primary)
-                .frame(width: 28)
+                .frame(width: 36, height: 36)
+                .background(RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)
+                    .fill(Color.md3SecondaryContainer))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(found.name)
-                    .font(MDType.body)
+                Text(found.displayName)
+                    .font(MDType.bodyStrong)
                     .foregroundStyle(Color.md3OnSurface)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -313,28 +346,30 @@ private struct SmbConnectView: View {
                     .font(MDType.labelSmall)
                     .foregroundStyle(Color.md3OnSurfaceVariant)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
-                .accessibilityHidden(true)
+            if connectingRow == found.id {
+                ProgressView()
+                    .tint(Color.md3Primary)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 56)
+        .frame(minHeight: 60)
         .contentShape(Rectangle())
     }
 
-    // MARK: 手动连接
+    // MARK: 账号展开 / 手动连接
 
-    private var manualSection: some View {
-        MDSection("手动连接", footer: "主机可带端口，如 192.168.1.10:445，默认 445。密码只保存在本机。服务器不允许匿名或不允许列出共享时，可在「共享名」直接填写共享名（如 Users、D$）绕过共享枚举。") {
+    private var accountSection: some View {
+        MDSection("填写账号进入",
+                  footer: "这台电脑没有开启免密共享时再填账号；密码只保存在本机。") {
             VStack(alignment: .leading, spacing: 12) {
-                MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
-                              text: $host, keyboard: .numbersAndPunctuation, mono: true)
-                MDFilledField(label: "共享名（可空）", placeholder: "留空先列出共享；如 Users、D$",
-                              text: $shareName)
-
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle")
                         .font(.system(size: 22))
@@ -342,67 +377,141 @@ private struct SmbConnectView: View {
                         .frame(width: 28)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("匿名登录")
+                        Text("进入 \(host.isEmpty ? "这台电脑" : host)")
                             .font(MDType.body)
                             .foregroundStyle(Color.md3OnSurface)
-                        Text("不输入账号密码，适合公开共享")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("匿名 / Guest 被拒绝，改填电脑账号")
                             .font(MDType.labelSmall)
                             .foregroundStyle(Color.md3OnSurfaceVariant)
                     }
-                    Spacer(minLength: 8)
-                    MDSwitch(isOn: $anonymous)
+                    Spacer(minLength: 0)
                 }
 
-                if !anonymous {
-                    MDFilledField(label: "账号", placeholder: "用户名", text: $username)
-                    MDFilledField(label: "密码", placeholder: "密码",
-                                  text: $password, secure: true)
-                    MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
-                                  text: $domain)
-                }
+                MDFilledField(label: "电脑 IP / 电脑名", placeholder: "192.168.1.10 或 Y30296",
+                              text: $host, keyboard: .numbersAndPunctuation, mono: true)
+                MDFilledField(label: "账号", placeholder: "用户名", text: $username)
+                MDFilledField(label: "密码", placeholder: "密码",
+                              text: $password, secure: true)
+                MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
+                              text: $domain)
+                MDFilledField(label: "共享名（可空）", placeholder: "留空先列出共享；如 Users、D$",
+                              text: $shareName)
 
-                if store.connecting {
-                    VStack(alignment: .leading, spacing: 8) {
-                        MDIndeterminateBar()
-                        HStack(spacing: 8) {
-                            Text("正在连接 \(store.connectingHost ?? trimmedHost)…（最多 10 秒）")
-                                .font(MDType.label)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            MDTextAction("取消", tint: Color.md3Error) {
-                                store.cancelConnect()
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                }
+                connectingIndicator
 
                 HStack(spacing: 12) {
-                    MDButton(title: store.connecting ? "连接中…" : "连接",
+                    MDButton(title: store.connecting ? "连接中…" : "用账号连接",
                              symbol: "network", style: .filled) {
-                        connect()
+                        connectWithAccount()
                     }
                     .disabled(store.connecting || trimmedHost.isEmpty)
                     Spacer(minLength: 0)
+                    MDTextAction("收起", tint: Color.md3OnSurfaceVariant) {
+                        withAnimation { showAccount = false }
+                    }
                 }
             }
             .padding(16)
         }
     }
 
-    private func connect() {
+    private var manualSection: some View {
+        MDSection("手动连接",
+                  footer: "电脑名可填 Y30296 这类，或直接填 IP；默认端口 445，可写成 192.168.1.10:445。") {
+            VStack(alignment: .leading, spacing: 12) {
+                MDFilledField(label: "电脑名或 IP", placeholder: "192.168.1.10 或 Y30296",
+                              text: $host, keyboard: .numbersAndPunctuation, mono: true)
+                connectingIndicator
+                HStack(spacing: 12) {
+                    MDButton(title: store.connecting ? "进入中…" : "直接进入（匿名 / Guest）",
+                             symbol: "network", style: .filled) {
+                        connectAnonymouslyFromManual()
+                    }
+                    .disabled(store.connecting || trimmedHost.isEmpty)
+                    Spacer(minLength: 0)
+                }
+                if !showAccount {
+                    MDTextAction("匿名进不去？用账号密码", tint: Color.md3Primary) {
+                        withAnimation { showAccount = true }
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private var connectingIndicator: some View {
+        if store.connecting {
+            VStack(alignment: .leading, spacing: 8) {
+                MDIndeterminateBar()
+                HStack(spacing: 8) {
+                    Text("正在进入 \(store.connectingHost ?? trimmedHost)…（最多 10 秒）")
+                        .font(MDType.label)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    MDTextAction("取消", tint: Color.md3Error) {
+                        store.cancelConnect()
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// 点网络列表里的电脑：先匿名 / Guest 直接进，失败再展开账号表单。
+    private func enter(_ found: SmbDiscoveredHost) {
+        guard !store.connecting else { return }
+        host = found.connectHost
+        connectingRow = found.id
+        let targetHost = found.connectHost
+        let title = found.displayName
+        Task {
+            let ok = await store.connect(host: targetHost, username: "",
+                                         password: "", domain: "",
+                                         anonymous: true, hostName: title)
+            connectingRow = nil
+            if !ok, store.error != nil {
+                username = ""
+                password = ""
+                domain = ""
+                shareName = ""
+                withAnimation { showAccount = true }
+            }
+        }
+    }
+
+    private func connectAnonymouslyFromManual() {
+        guard !trimmedHost.isEmpty else { return }
+        let hostValue = host
+        let shareValue = shareName
+        Task {
+            let ok = await store.connect(host: hostValue, username: "", password: "",
+                                         domain: "", anonymous: true, shareName: shareValue)
+            if !ok, store.error != nil {
+                withAnimation { showAccount = true }
+            }
+        }
+    }
+
+    private func connectWithAccount() {
+        guard !trimmedHost.isEmpty else { return }
         let hostValue = host
         let userValue = username
         let passValue = password
         let domainValue = domain
-        let anonymousValue = anonymous
         let shareValue = shareName
         Task {
-            await store.connect(host: hostValue, username: userValue,
-                                password: passValue, domain: domainValue,
-                                anonymous: anonymousValue, shareName: shareValue)
+            let ok = await store.connect(host: hostValue, username: userValue,
+                                         password: passValue, domain: domainValue,
+                                         anonymous: false, shareName: shareValue)
+            if !ok, store.error != nil {
+                withAnimation { showAccount = true }
+            }
         }
     }
 
@@ -410,11 +519,24 @@ private struct SmbConnectView: View {
         host = recent.port == 445 ? recent.host : "\(recent.host):\(recent.port)"
         username = recent.username
         domain = recent.domain
-        anonymous = recent.anonymous
         shareName = recent.share ?? ""
         password = store.savedPassword(for: recent) ?? ""
+        showAccount = !recent.anonymous
         if recent.anonymous || !password.isEmpty {
-            connect()
+            let hostValue = host
+            let userValue = username
+            let passValue = password
+            let domainValue = domain
+            let anonymousValue = recent.anonymous
+            let shareValue = shareName
+            Task {
+                let ok = await store.connect(host: hostValue, username: userValue,
+                                             password: passValue, domain: domainValue,
+                                             anonymous: anonymousValue, shareName: shareValue)
+                if !ok, store.error != nil {
+                    withAnimation { showAccount = true }
+                }
+            }
         }
     }
 }
@@ -434,39 +556,97 @@ private struct SmbSharesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let conn = store.connected {
-                    Text(conn.label)
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
-                        .padding(.leading, 4)
+                    HStack(spacing: 12) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 24))
+                            .foregroundStyle(Color.md3Primary)
+                            .frame(width: 40, height: 40)
+                            .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
+                                .fill(Color.md3SecondaryContainer))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.connectedTitle ?? conn.host)
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(conn.anonymous
+                                 ? "匿名 / Guest · \(conn.host)"
+                                 : "\(conn.username)@\(conn.host)")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 4)
                 }
                 MDSection("共享文件夹",
                           footer: store.shares.isEmpty
-                            ? "没有列出共享：可能是服务器禁止枚举 IPC$，或共享是隐藏的（如 D$）。在下面手动填写共享名即可直接打开。"
-                            : nil) {
+                            ? "这台电脑没有列出共享文件夹。可能是电脑不允许列出共享，或共享是隐藏的（如 D$）；在下面直接填共享名也能打开。"
+                            : "点文件夹进入，长按文件可下载或分享。") {
                     if store.shares.isEmpty {
-                        MDRow("这个主机没有可访问的共享", symbol: "folder") { EmptyView() }
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.badge.questionmark")
+                                .font(.system(size: 22))
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .frame(width: 32)
+                                .accessibilityHidden(true)
+                            Text("这台电脑没有列出共享文件夹")
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 56)
                     } else {
                         ForEach(Array(store.shares.enumerated()), id: \.element.id) { index, share in
                             if index > 0 { MDDivider() }
                             Button {
                                 Task { await store.openShare(share) }
                             } label: {
-                                MDRow(share.name, symbol: "folder.fill") {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(Color.md3Primary)
+                                        .frame(width: 32)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(share.name)
+                                            .font(MDType.bodyStrong)
+                                            .foregroundStyle(Color.md3OnSurface)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if !share.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            Text(share.comment)
+                                                .font(MDType.labelSmall)
+                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
                                     if store.loadingDirectory {
                                         ProgressView()
+                                            .tint(Color.md3Primary)
                                     } else {
                                         Image(systemName: "chevron.right")
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .accessibilityHidden(true)
                                     }
                                 }
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 56)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(store.loadingDirectory)
                         }
                     }
                 }
-                MDSection("手动打开共享", footer: "只填共享名，不要带 smb:// 或主机名；隐藏共享需带 $。") {
+                MDSection("手动打开共享", footer: "只填共享名，不要带 smb:// 或电脑名；隐藏共享需带 $。") {
                     VStack(alignment: .leading, spacing: 12) {
                         MDFilledField(label: "共享名", placeholder: "Users 或 D$", text: $manualShare)
                         HStack {

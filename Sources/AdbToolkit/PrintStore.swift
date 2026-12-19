@@ -1,12 +1,14 @@
+import ADBKit
 import Foundation
 import SwiftUI
 import UIKit
 
 // MARK: - AirPrint / IPP 打印
 //
-// 发现：Bonjour 浏览 _ipp._tcp / _ipps._tcp / _printer._tcp / _pdl-datastream._tcp，
-// 列出局域网打印机；实际出纸走系统 UIPrintInteractionController（AirPrint），
-// 不自研 IPP 协议。系统面板自己会再次找打印机并处理驱动、纸张和份数。
+// 发现三路按 IP 归并：Bonjour（_ipp/_ipps/_printer/_pdl-datastream）、
+// WS-Discovery 单播 Probe（复用 SmbDiscovery 的 Probe/元数据机制，WSD 打印机类型）、
+// 子网 TCP 631 端口扫描；名称优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。
+// 实际出纸走系统 UIPrintInteractionController（AirPrint），不自研 IPP 协议。
 
 struct AirPrintPrinter: Identifiable, Hashable {
     let id: String
@@ -26,7 +28,25 @@ struct AirPrintPrinter: Identifiable, Hashable {
         if lower.contains("_ipps") { return "AirPrint / IPPS" }
         if lower.contains("_ipp") { return "AirPrint / IPP" }
         if lower.contains("_pdl-datastream") { return "PDL / 9100" }
+        if lower.contains("wsd") { return "WSD 打印机" }
+        if lower.contains("631") { return "IPP / 631" }
         return "打印服务"
+    }
+}
+
+/// 打印机显示名清洗：允许空格（"HP LaserJet Pro"），拒绝空串、IP、控制字符。
+enum PrinterDisplayName {
+    static func clean(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let text = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !text.isEmpty, text.count <= 128 else { return nil }
+        guard !SmbDiscoveredName.isIPv4(text) else { return nil }
+        let lower = text.lowercased()
+        if lower == "localhost" || lower == "unknown" || lower == "*" { return nil }
+        guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return text
     }
 }
 
@@ -63,6 +83,7 @@ final class PrintStore: ObservableObject {
     @Published var scanning = false
     @Published var scanned = false
     @Published var scanMessage: String?
+    @Published var selectedPrinterID: String?
     @Published var localFiles: [URL] = []
     @Published var selectedURL: URL?
     @Published var selectedKind: PrintFileKind?
@@ -72,7 +93,22 @@ final class PrintStore: ObservableObject {
     @Published var printing = false
 
     private var scanTask: Task<Void, Never>?
+    private var scanGeneration = GenerationCounter()
+    private var scanCancel: SmbCancelBox?
     private var ownedTempDir: URL?
+
+    private struct MergeEntry {
+        var wsdName: String?
+        var bonjourName: String?
+        var bonjourPort = 0
+        var reverseName: String?
+        var has631 = false
+        var sources: [String] = []
+
+        mutating func addSource(_ source: String) {
+            if !sources.contains(source) { sources.append(source) }
+        }
+    }
 
     func startScan() {
         stopScan()
@@ -80,47 +116,156 @@ final class PrintStore: ObservableObject {
         scanned = false
         scanMessage = nil
         printers = []
+        selectedPrinterID = nil
+        let generation = scanGeneration.next()
+        let cancel = SmbCancelBox()
+        scanCancel = cancel
         scanTask = Task { [weak self] in
-            let result = await BonjourHarvest.scan(
-                timeout: 2.8, types: Self.printerTypes, maxServices: 100)
-            guard !Task.isCancelled, let self else { return }
-            self.apply(result)
+            await self?.runScan(generation: generation, cancel: cancel)
         }
     }
 
     func stopScan() {
+        let wasScanning = scanning
+        scanGeneration.invalidate()
+        scanCancel?.cancel()
+        scanCancel = nil
         scanTask?.cancel()
         scanTask = nil
         scanning = false
+        if wasScanning {
+            scanned = true
+            if scanMessage == nil && printers.isEmpty {
+                scanMessage = "扫描已停止"
+            }
+        }
     }
 
-    private func apply(_ result: BonjourScanResult) {
+    private func runScan(generation: Int, cancel: SmbCancelBox) async {
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        guard let iface = NetworkInfo.wifi() else {
+            finish(generation: generation,
+                   message: "未连接 Wi-Fi，无法自动发现打印机；仍可在系统打印面板里手动查找。")
+            return
+        }
+        let hosts = NetworkInfo.hosts(for: iface, cap: 1022)
+        let broadcasts = NetBIOSResolver.broadcastAddresses(ip: iface.ip, mask: iface.mask)
+
+        async let bonjourTask = BonjourHarvest.scan(
+            timeout: 2.8, types: Self.printerTypes, maxServices: 100)
+        async let wsdTask = WSDiscovery.discoverResult(
+            hosts: hosts, interfaceIP: iface.ip, broadcasts: broadcasts,
+            types: WSDiscovery.printerType, preferPrinterName: true,
+            timeout: 1.8, isCancelled: { cancel.isCancelled })
+        async let portTask = PortProbe.scanPort(
+            hosts: hosts, port: 631, timeout: 0.9, concurrency: 128,
+            isCancelled: { cancel.isCancelled })
+
+        let bonjour = await bonjourTask
+        let wsd = await wsdTask
+        let port631 = await portTask
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+
+        var entries: [String: MergeEntry] = [:]
+        var unresolved: [AirPrintPrinter] = []
+
+        for record in bonjour.services {
+            let name = PrinterDisplayName.clean(record.name)
+            let ips = record.addresses.filter { SmbDiscoveredName.isIPv4($0) }
+            if ips.isEmpty {
+                let display = name ?? "未命名打印机"
+                let key = "bonjour:\(record.type.lowercased())|\(display.lowercased())|\(record.port)"
+                let detail = [record.type, "地址未解析"].joined(separator: " · ")
+                unresolved.append(AirPrintPrinter(
+                    id: key, name: display, ip: "", port: record.port,
+                    type: record.type, detail: detail))
+                continue
+            }
+            for ip in ips {
+                var entry = entries[ip] ?? MergeEntry()
+                if entry.bonjourName == nil, let name { entry.bonjourName = name }
+                if entry.bonjourPort == 0, record.port > 0 { entry.bonjourPort = record.port }
+                entry.addSource("Bonjour \(record.type)")
+                entries[ip] = entry
+            }
+        }
+
+        for ip in wsd.ips {
+            guard SmbDiscoveredName.isIPv4(ip) else { continue }
+            var entry = entries[ip] ?? MergeEntry()
+            if entry.wsdName == nil, let name = PrinterDisplayName.clean(wsd.names[ip]) {
+                entry.wsdName = name
+            }
+            entry.addSource("WSD")
+            entries[ip] = entry
+        }
+
+        for ip in port631 where SmbDiscoveredName.isIPv4(ip) {
+            var entry = entries[ip] ?? MergeEntry()
+            entry.has631 = true
+            entry.addSource("TCP 631")
+            entries[ip] = entry
+        }
+
+        let needDNS = entries.filter {
+            $0.value.wsdName == nil && $0.value.bonjourName == nil
+        }.map(\.key)
+        if !needDNS.isEmpty {
+            let dns = await ReverseDNS.lookup(
+                hosts: needDNS, timeout: 0.45, concurrency: 16,
+                isCancelled: { cancel.isCancelled })
+            guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+            for (ip, raw) in dns {
+                guard var entry = entries[ip] else { continue }
+                if entry.reverseName == nil {
+                    entry.reverseName = PrinterDisplayName.clean(raw)
+                    entries[ip] = entry
+                }
+            }
+        }
+
+        var list: [AirPrintPrinter] = unresolved
+        for (ip, entry) in entries {
+            let name = [entry.wsdName, entry.bonjourName, entry.reverseName]
+                .compactMap { $0 }
+                .first ?? ip
+            let port = entry.bonjourPort > 0 ? entry.bonjourPort : (entry.has631 ? 631 : 0)
+            let type = entry.sources.isEmpty ? "打印机" : entry.sources.joined(separator: " · ")
+            let endpoint = port > 0 ? "\(ip):\(port)" : ip
+            let detail = [type, endpoint].joined(separator: " · ")
+            list.append(AirPrintPrinter(
+                id: ip, name: name.isEmpty ? ip : name, ip: ip,
+                port: port, type: type, detail: detail))
+        }
+        list.sort { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.ip.localizedStandardCompare(rhs.ip) == .orderedAscending
+        }
+        guard scanGeneration.isCurrent(generation), !cancel.isCancelled else { return }
+        apply(list, denied: bonjour.denied)
+    }
+
+    private func finish(generation: Int, message: String?) {
+        guard scanGeneration.isCurrent(generation) else { return }
         scanning = false
         scanned = true
-        if result.denied {
-            scanMessage = "本地网络权限被拒绝，无法自动发现打印机；仍可使用系统打印面板。"
+        if let message { scanMessage = message }
+    }
+
+    private func apply(_ list: [AirPrintPrinter], denied: Bool) {
+        scanning = false
+        scanned = true
+        printers = list
+        if let selectedPrinterID, !list.contains(where: { $0.id == selectedPrinterID }) {
+            self.selectedPrinterID = nil
         }
-        var seen: Set<String> = []
-        var list: [AirPrintPrinter] = []
-        for record in result.services {
-            let ip = record.addresses.first ?? ""
-            let key = "\(record.type.lowercased())|\(record.name.lowercased())|\(ip)|\(record.port)"
-            guard seen.insert(key).inserted else { continue }
-            let details = [record.type, ip.isEmpty ? "" : "\(ip):\(record.port)"]
-                .filter { !$0.isEmpty }.joined(separator: " · ")
-            list.append(AirPrintPrinter(
-                id: key,
-                name: record.name,
-                ip: ip,
-                port: record.port,
-                type: record.type,
-                detail: details))
-        }
-        printers = list.sorted {
-            $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
-        if list.isEmpty && !result.denied {
-            scanMessage = "没有发现广播 AirPrint/IPP 的打印机；系统打印面板仍可手动查找。"
+        if denied {
+            scanMessage = "本地网络权限被拒绝，无法自动发现打印机；仍可在系统打印面板里手动查找。"
+        } else if list.isEmpty {
+            scanMessage = "没有发现局域网打印机（已试 Bonjour、WSD 单播探测和 631 端口扫描）；系统打印面板仍可手动查找。"
+        } else {
+            scanMessage = nil
         }
     }
 
@@ -221,6 +366,17 @@ final class PrintStore: ObservableObject {
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
         if let text = String(data: data, encoding: gb) { return text }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 列表点选打印机：已选文件时直接打开系统打印面板；未选文件时提示先选文件。
+    func choosePrinter(_ printer: AirPrintPrinter, completion: @escaping (String) -> Void) {
+        selectedPrinterID = printer.id
+        notice = nil
+        guard selectedURL != nil else {
+            notice = "已选 \(printer.name)（\(printer.endpoint)）；请先在上面选择要打印的文件"
+            return
+        }
+        printSelected(completion: completion)
     }
 
     func printSelected(completion: @escaping (String) -> Void) {

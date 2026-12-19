@@ -39,6 +39,10 @@ struct AboutView: View {
                   url: "https://github.com/CreatureSurvive/UPnPCast",
                   use: "设备描述解析、SOAP、DIDL、AVTransport",
                   note: "锁定 1.0.0"),
+        Component("swift2rtc", license: "ISC",
+                  url: "https://github.com/baby-zzz/swift2rtc",
+                  use: "ONVIF 发现（WS-Discovery 单播/组播）、设备信息与 RTSP 流地址解析",
+                  note: "vendored 到 ThirdParty/Swift2RTC（提交 1d7d8b87，仅取 Core + Onvif，未引入其 RTSP 播放器；清单改为 Swift 6.0 / Swift 5 语言模式）"),
         Component("FlyingFox", license: "MIT",
                   url: "https://github.com/swhitty/FlyingFox",
                   use: "局域网 HTTP 文件服务（Range / 206）"),
@@ -140,10 +144,26 @@ struct AboutView: View {
 
     /// 只参考清单/思路、未复用代码的项目也要注明出处。
     private static let references: [Component] = [
+        Component("Shiny.Net.Discovery (.NET)", license: "MIT",
+                  url: "https://github.com/shinyorg/shiny",
+                  use: "WS-Discovery / 局域网发现方案调研",
+                  note: "是 .NET 库，不能在 iOS Swift 项目直接使用；未复用代码，不作为依赖"),
+        Component("flutter_local_device_discovery", license: "MIT",
+                  url: "https://github.com/amirsaleemahmad/flutter_local_device_discovery",
+                  use: "局域网设备发现方案调研",
+                  note: "是 Flutter 插件，不能直接接入原生 Swift iOS 项目；未复用代码，不作为依赖"),
+        Component("TOSMBClient / libDSM", license: "MIT / LGPL-2.1",
+                  url: "https://github.com/TimOliver/TOSMBClient",
+                  use: "SMB / 打印机与局域网发现方案调研",
+                  note: "项目老旧，且 SMB 本体已用 AMSMB2（libsmb2）；未复用代码，不作为依赖"),
         Component("mDNSShark", license: "Apache 2.0",
                   url: "https://github.com/Shapehaven-Innovations/mDNSShark",
-                  use: "局域网扫描的按 IP 归并主机思路参考",
-                  note: "未复用其代码，不作为依赖"),
+                  use: "局域网扫描按 IP 归并主机思路参考",
+                  note: "不覆盖 WS-Discovery / NetBIOS；未复用其代码，不作为依赖"),
+        Component("Network Scanner (Android)", license: "GPL-3.0",
+                  url: "https://github.com/usamaiqb/network-scanner",
+                  use: "多路发现归并与名称优先级逻辑参考",
+                  note: "只借鉴思路，未复制代码，不作为依赖（GPL-3.0 代码未引入本仓库）"),
         Component("KozBon", license: "MIT",
                   url: "https://github.com/kelvinkosbab/KozBon",
                   use: "Bonjour 服务类型清单与分组展示参考",
@@ -169,6 +189,49 @@ struct AboutView: View {
                         MDRow("协议") { Text("MIT").font(MDType.body).foregroundStyle(Color.md3OnSurfaceVariant) }
                     }
 
+                    MDSection("局域网发现与打印",
+                              footer: "以上均为调研结论与思路参考；未复制参考项目代码。摄像头 ONVIF 发现/取流使用上方开源组件 swift2rtc（vendored），SMB / 打印机 / 局域网扫描未新增第三方依赖。") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("为什么用系统网络接口实现")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("调研结论：Swift / iOS 没有成熟的 WS-Discovery / NetBIOS 现成库。Shiny.Net.Discovery 是 .NET 库；flutter_local_device_discovery 是 Flutter 插件；TOSMBClient / libDSM 老旧，且 SMB 本体已用 AMSMB2；mDNSShark 不包含 WS-Discovery / NetBIOS。因此 WS-Discovery、NetBIOS 名称服务（UDP 137）、LLMNR（UDP 5355）按公开规范用系统 BSD socket 实现，不引入新依赖。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("多路发现与名称优先级")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("借鉴 Android 版 Network Scanner（GPL-3.0）的多路发现归并与名称优先级思路：电脑合并 WS-Discovery、NetBIOS、LLMNR、mDNS 与 445 端口扫描；打印机合并 WS-Discovery 单播 Probe（WSD 打印机类型 wprt:PrintDeviceType）、Bonjour（_ipp/_ipps/_printer/_pdl-datastream）与 631 端口扫描，按 IP 归并，名称优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。只借思路不抄代码，不引入其 GPL 代码。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("组播权限与兜底")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("iOS 组播需要 Apple 签发的 multicast entitlement，自签安装大概率没有，所以以单播探测 + mDNS（Bonjour）+ TCP 端口扫描兜底，组播只作 best-effort。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("ONVIF 摄像头发现与取流")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("摄像头页以本机网段逐 IP 并发单播 WS-Discovery Probe（UDP 3702）为主，组播试发为辅（没有 multicast entitlement 时不报错），554/88 端口扫描兜底；点选后填账号密码，由 swift2rtc 的 OnvifClient 自动取 Profile 和 rtsp:// 地址，播放仍复用现有 FFmpeg。小米/米家现行机型没有 ONVIF/RTSP，无法自动发现或播放。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Windows 共享打印机")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("SMB 共享列表接口（AMSMB2 / libsmb2）只返回共享名和备注，不暴露 Printer 共享类型，无法可靠区分打印队列与普通文件夹，因此暂不列入打印列表。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
                     MDSection("开源组件",
                               footer: "各组件协议不同；完整声明与许可文本见仓库 THIRD_PARTY_NOTICES.md。点按组件打开项目主页。") {
                         ForEach(Array(Self.components.enumerated()), id: \.element.id) { index, item in
@@ -177,8 +240,8 @@ struct AboutView: View {
                         }
                     }
 
-                    MDSection("参考思路",
-                              footer: "仅参考服务类型清单与按 IP 归并思路，未复制其代码，也未作为依赖引入。") {
+                    MDSection("调研与参考",
+                              footer: "名称与许可证可点击跳转；仅作调研结论或思路参考，未复制代码，也未作为依赖引入。") {
                         ForEach(Array(Self.references.enumerated()), id: \.element.id) { index, item in
                             if index > 0 { MDDivider() }
                             componentRow(item)

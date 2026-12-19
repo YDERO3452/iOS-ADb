@@ -24,7 +24,7 @@ enum CameraStream: String, Codable, CaseIterable, Hashable {
 
 enum CameraBrand: String, CaseIterable, Codable, Identifiable {
     case hikvision, dahua, imou, ezviz, uniview, tplink, reolink, axis
-    case hanwha, amcrest, vivotek, foscam, huawei, xiongmai, custom
+    case hanwha, amcrest, vivotek, foscam, huawei, xiongmai, custom, onvif
 
     var id: String { rawValue }
 
@@ -45,6 +45,7 @@ enum CameraBrand: String, CaseIterable, Codable, Identifiable {
         case .huawei: return "华为"
         case .xiongmai: return "雄迈 XMEye"
         case .custom: return "自定义路径"
+        case .onvif: return "ONVIF 自动"
         }
     }
 
@@ -62,6 +63,7 @@ enum CameraBrand: String, CaseIterable, Codable, Identifiable {
     var supportsSubstream: Bool {
         switch self {
         case .ezviz, .vivotek, .custom: return false
+        case .onvif: return true
         default: return true
         }
     }
@@ -98,6 +100,8 @@ enum CameraBrand: String, CaseIterable, Codable, Identifiable {
             return "廉价杂牌板机常见路径，账号密码仍走标准认证；若不同请改用自定义路径。"
         case .custom:
             return "手动填写完整路径（含 ? 查询参数）。账号密码会自动做百分号编码。"
+        case .onvif:
+            return "地址由 ONVIF 自动获取（GetProfiles / GetStreamUri），不用选品牌拼路径。摄像头不支持 ONVIF 或取流失败时，请改选实际品牌或自定义路径。"
         }
     }
 
@@ -147,6 +151,8 @@ enum CameraBrand: String, CaseIterable, Codable, Identifiable {
             return "/user=admin&password=&channel=\(ch)&stream=\(stream == .main ? 0 : 1).sdp?"
         case .custom:
             return nil
+        case .onvif:
+            return nil
         }
     }
 }
@@ -161,13 +167,30 @@ struct CameraConfig: Codable, Identifiable, Hashable {
     var username: String
     var useCustomPath: Bool = false
     var customPath: String? = nil
+    var onvifDeviceURL: String? = nil
+    var onvifMainURL: String? = nil
+    var onvifSubURL: String? = nil
     var updatedAt: Date = Date()
 
     var endpoint: String { "\(host):\(port)" }
 
+    var hasSubstream: Bool {
+        if brand == .onvif {
+            return !(onvifSubURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return brand.supportsSubstream
+    }
+
+    func onvifURL(for stream: CameraStream) -> String? {
+        let raw = stream == .main ? onvifMainURL : onvifSubURL
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var summary: String {
-        var parts = [brand.title, endpoint, brand.supportsSubstream ? "主/子码流" : "单码流"]
-        if channel > 1 { parts.append("通道 \(channel)") }
+        var parts = [brand.title, endpoint, hasSubstream ? "主/子码流" : "单码流"]
+        if brand != .onvif, channel > 1 { parts.append("通道 \(channel)") }
         return parts.joined(separator: " · ")
     }
 }
@@ -208,7 +231,22 @@ enum CameraKeychain {
 }
 
 enum CameraURLBuilder {
+    /// ONVIF 返回的完整 rtsp:// 地址拆出主机、端口和路径（保留百分号编码的查询参数）。
+    static func onvifTarget(_ raw: String) -> (host: String?, port: Int?, target: String)? {
+        guard let components = URLComponents(string: raw),
+              components.scheme?.lowercased() == "rtsp",
+              let host = components.host, !host.isEmpty else { return nil }
+        let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        let query = components.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return (host, components.port, path + query)
+    }
+
     static func path(for config: CameraConfig, stream: CameraStream) -> String? {
+        if config.brand == .onvif {
+            guard let raw = config.onvifURL(for: stream),
+                  let target = onvifTarget(raw) else { return nil }
+            return target.target
+        }
         let custom = (config.customPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if config.brand == .custom || config.useCustomPath {
             guard !custom.isEmpty else { return nil }
@@ -235,6 +273,13 @@ enum CameraURLBuilder {
                           password: String) -> String? {
         guard let path = path(for: config, stream: stream) else { return nil }
         var host = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        var port = config.port
+        if config.brand == .onvif {
+            guard let raw = config.onvifURL(for: stream),
+                  let target = onvifTarget(raw) else { return nil }
+            if host.isEmpty { host = target.host ?? "" }
+            if let targetPort = target.port { port = targetPort }
+        }
         guard !host.isEmpty else { return nil }
         if host.contains(":") && !host.hasPrefix("[") && !SmbStore.isIPv4Literal(host) {
             host = "[\(host)]"
@@ -243,16 +288,24 @@ enum CameraURLBuilder {
         let pass = encodeUserInfo(password)
         let auth = (user.isEmpty && pass.isEmpty) ? "" : "\(user):\(pass)@"
         let encoded = encodePath(path)
-        return "rtsp://\(auth)\(host):\(config.port)\(encoded)"
+        return "rtsp://\(auth)\(host):\(port)\(encoded)"
     }
 
     /// 给界面展示的地址：密码打码，完整 URL 永远不进日志。
     static func maskedURLString(for config: CameraConfig, stream: CameraStream) -> String {
-        guard let path = path(for: config, stream: stream) else { return "路径为空" }
+        guard let path = path(for: config, stream: stream) else {
+            return config.brand == .onvif ? "未获取到 ONVIF 地址" : "路径为空"
+        }
+        var host = config.host.isEmpty ? "主机" : config.host
+        var port = config.port
+        if config.brand == .onvif, let raw = config.onvifURL(for: stream),
+           let target = onvifTarget(raw) {
+            if config.host.isEmpty { host = target.host ?? "主机" }
+            if let targetPort = target.port { port = targetPort }
+        }
         let user = config.username.isEmpty ? "" : config.username
         let auth = user.isEmpty ? "" : "\(user):••••@"
-        let host = config.host.isEmpty ? "主机" : config.host
-        return "rtsp://\(auth)\(host):\(config.port)\(encodePath(path))"
+        return "rtsp://\(auth)\(host):\(port)\(encodePath(path))"
     }
 }
 
@@ -305,7 +358,16 @@ final class CameraStore: ObservableObject {
         if password.isEmpty {
             return "请填写摄像头密码（萤石是机身标签验证码，Tapo 是摄像头账户密码）。"
         }
-        if config.brand == .custom || config.useCustomPath {
+        if config.brand == .onvif {
+            guard config.onvifURL(for: .main) != nil,
+                  let raw = config.onvifURL(for: .main),
+                  CameraURLBuilder.onvifTarget(raw) != nil else {
+                return "ONVIF 地址缺失或格式不对，请重新发现摄像头，或在上方改选品牌/自定义路径。"
+            }
+            if let sub = config.onvifURL(for: .sub), CameraURLBuilder.onvifTarget(sub) == nil {
+                config.onvifSubURL = nil
+            }
+        } else if config.brand == .custom || config.useCustomPath {
             let path = (config.customPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if path.isEmpty {
                 return "自定义路径不能为空，例如 /Streaming/Channels/101。"

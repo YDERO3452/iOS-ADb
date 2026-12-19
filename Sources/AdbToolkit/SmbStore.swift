@@ -18,7 +18,11 @@ struct SmbDiscoveredHost: Identifiable, Hashable {
     var id: String { address.isEmpty ? "name:\(name.lowercased())" : address }
     var connectHost: String { address.isEmpty ? name : address }
     var hasName: Bool { !name.isEmpty && name != address }
-    var displayName: String { name.isEmpty ? address : name }
+    var displayName: String {
+        if !name.isEmpty && name != address { return name }
+        if !address.isEmpty { return address }
+        return name.isEmpty ? "未命名设备" : name
+    }
     var subtitle: String {
         if hasName, !address.isEmpty { return address }
         return isBonjour ? "Bonjour 发现" : "文件共享"
@@ -34,6 +38,8 @@ final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
     private var found: [String: (name: String, address: String)] = [:]
     private var stopped = false
     private let onUpdate: ([SmbDiscoveredHost]) -> Void
+    /// 本地网络权限被拒（-65570）时通知列表页给明确失败提示。
+    var onDenied: (() -> Void)?
 
     init(onUpdate: @escaping ([SmbDiscoveredHost]) -> Void) {
         self.onUpdate = onUpdate
@@ -96,6 +102,9 @@ final class SmbBonjourScan: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
         // 本地网络权限被拒或广播失败：其他发现方式仍会继续，不在这里中断。
+        if let code = errorDict[NetService.errorCode]?.intValue, code == -65570 {
+            onDenied?()
+        }
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {
@@ -358,6 +367,7 @@ final class SmbStore: ObservableObject {
     @Published var scanScanned = 0
     @Published var scanTotal = 0
     @Published var scanMessage: String?
+    @Published var scanDenied = false
     @Published var recents: [SmbRecent] = []
     @Published var favorites: [SmbRecent] = []
 
@@ -432,6 +442,7 @@ final class SmbStore: ObservableObject {
         scanScanned = 0
         scanTotal = 0
         scanMessage = nil
+        scanDenied = false
         bonjourFound = []
         subnetFound = []
         netbiosNames = [:]
@@ -447,6 +458,13 @@ final class SmbStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.scanGeneration.isCurrent(generation) else { return }
                 self.bonjourFound = hosts
+                self.mergeDiscovered()
+            }
+        }
+        bonjour.onDenied = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.scanGeneration.isCurrent(generation) else { return }
+                self.scanDenied = true
                 self.mergeDiscovered()
             }
         }

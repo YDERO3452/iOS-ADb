@@ -9,12 +9,14 @@ import UniformTypeIdentifiers
 
 struct CameraSheet: View {
     @StateObject private var store = CameraStore()
+    @StateObject private var discovery = CameraDiscoveryStore()
     private let initialHost: String
     private let initialPort: Int
     @Environment(\.dismiss) private var dismiss
 
     @State private var path: [CameraConfig] = []
     @State private var editorSeed: CameraEditorSeed?
+    @State private var pendingOnvif: DiscoveredCamera?
     @State private var pendingDelete: CameraConfig?
     @State private var openedInitial = false
 
@@ -22,12 +24,17 @@ struct CameraSheet: View {
         self.initialHost = initialHost.trimmingCharacters(in: .whitespacesAndNewlines)
         self.initialPort = initialPort
         _store = StateObject(wrappedValue: CameraStore())
+        _discovery = StateObject(wrappedValue: CameraDiscoveryStore())
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             CameraListView(
                 store: store,
+                discovery: discovery,
+                onSelectDiscovered: { device in
+                    pendingOnvif = device
+                },
                 onAdd: {
                     editorSeed = CameraEditorSeed(config: nil, host: "", port: 554)
                 },
@@ -77,6 +84,27 @@ struct CameraSheet: View {
         .sheet(item: $editorSeed) { seed in
             CameraEditorView(seed: seed, store: store)
         }
+        .sheet(item: $pendingOnvif) { device in
+            CameraOnvifSetupSheet(
+                device: device,
+                store: store,
+                onSaved: { config in
+                    pendingOnvif = nil
+                    path.append(config)
+                },
+                onFallback: {
+                    pendingOnvif = nil
+                    let seed = CameraEditorSeed(
+                        config: nil,
+                        host: device.ip,
+                        port: device.preferredRTSPPort,
+                        name: device.name ?? device.model)
+                    DispatchQueue.main.async {
+                        editorSeed = seed
+                    }
+                }
+            )
+        }
         .md3Dialog(
             title: "删除摄像头",
             message: pendingDelete.map {
@@ -103,6 +131,9 @@ struct CameraSheet: View {
                 let port = initialPort > 0 ? initialPort : 554
                 editorSeed = CameraEditorSeed(config: nil, host: initialHost, port: port)
             }
+            if !discovery.isScanning && !discovery.didScan {
+                discovery.startScan()
+            }
         }
         .onDisappear {
             // 已删除/改名的摄像头不会留在导航路径里
@@ -118,10 +149,13 @@ struct CameraEditorSeed: Identifiable {
     var config: CameraConfig?
     var host: String
     var port: Int
+    var name: String? = nil
 }
 
 private struct CameraListView: View {
     @ObservedObject var store: CameraStore
+    @ObservedObject var discovery: CameraDiscoveryStore
+    var onSelectDiscovered: (DiscoveredCamera) -> Void
     var onAdd: () -> Void
     var onEdit: (CameraConfig) -> Void
     var onOpen: (CameraConfig) -> Void
@@ -131,6 +165,15 @@ private struct CameraListView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
                 introCard
+                discoverySection
+                HStack(spacing: 10) {
+                    MDButton(title: discovery.isScanning ? "停止扫描" : (discovery.didScan ? "重新发现" : "发现摄像头"),
+                             symbol: discovery.isScanning ? "stop.fill" : "dot.radiowaves.left.and.right",
+                             style: .filled) {
+                        if discovery.isScanning { discovery.stopScan() } else { discovery.startScan() }
+                    }
+                    Spacer(minLength: 0)
+                }
                 MDSection("摄像头", footer: store.cameras.isEmpty ? nil : "点摄像头进入预览（默认子码流）；长按可编辑或删除。") {
                     if store.cameras.isEmpty {
                         MDRow("还没有添加摄像头", symbol: "video") { EmptyView() }
@@ -210,6 +253,155 @@ private struct CameraListView: View {
         }
     }
 
+    private var discoverySection: some View {
+        MDSection("发现摄像头", footer: discoveryFooter) {
+            VStack(alignment: .leading, spacing: 0) {
+                if discovery.isScanning {
+                    HStack(spacing: 12) {
+                        ProgressView().tint(Color.md3Primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("正在发现摄像头…")
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text(discovery.stage.isEmpty ? "本机网段 ONVIF 单播探测 + 554/88 端口扫描" : discovery.stage)
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .lineLimit(2)
+                            if !discovery.networkSummary.isEmpty {
+                                Text(discovery.networkSummary)
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                    if discovery.progress > 0 {
+                        ProgressView(value: discovery.progress)
+                            .tint(Color.md3Primary)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 12)
+                    }
+                } else if discovery.devices.isEmpty {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: discovery.permissionDenied ? "wifi.exclamationmark" : "video")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .frame(width: 28)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(discoveryEmptyTitle)
+                                .font(MDType.body)
+                                .foregroundStyle(Color.md3OnSurface)
+                            if let message = discovery.statusMessage, !message.isEmpty {
+                                Text(message)
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("点「发现摄像头」扫描同一 Wi-Fi 下的 ONVIF 摄像头，点选后只需填账号密码。")
+                                    .font(MDType.labelSmall)
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if discovery.permissionDenied {
+                                MDButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                }
+                                .padding(.top, 4)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                } else {
+                    ForEach(Array(discovery.devices.enumerated()), id: \.element.id) { index, device in
+                        if index > 0 { MDDivider() }
+                        Button {
+                            onSelectDiscovered(device)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: device.hasONVIF ? "video.fill" : "video")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(Color.md3Primary)
+                                    .frame(width: 28)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(device.displayName)
+                                        .font(MDType.body)
+                                        .foregroundStyle(Color.md3OnSurface)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(device.subtitle)
+                                        .font(MDType.labelSmall)
+                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 60)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(device.displayName)，\(device.subtitle)")
+                        .accessibilityHint("填写账号密码，通过 ONVIF 自动获取地址并预览")
+                    }
+                    if let message = discovery.statusMessage, !message.isEmpty {
+                        MDDivider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message)
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if discovery.permissionDenied {
+                                MDButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+        }
+    }
+
+    private var discoveryEmptyTitle: String {
+        if !discovery.didScan { return "还没有扫描" }
+        if discovery.permissionDenied { return "本地网络权限被拒绝" }
+        if let message = discovery.statusMessage {
+            if message == "扫描已停止" { return "扫描已停止" }
+            if message.hasPrefix("未连接 Wi-Fi") { return "未连接 Wi-Fi" }
+            if message.hasPrefix("没有拿到本机局域网地址") { return "拿不到局域网地址" }
+        }
+        return "没有发现 ONVIF 摄像头"
+    }
+
+    private var discoveryFooter: String {
+        if discovery.isScanning {
+            return "先扫 554/88 端口预热局域网，再逐 IP 并发单播 ONVIF Probe（UDP 3702）为主，组播试发为辅；没有组播权限不影响单播探测。"
+        }
+        if !discovery.devices.isEmpty {
+            if let message = discovery.statusMessage, !message.isEmpty { return message }
+            return "按 IP 合并 ONVIF 单播/组播与 554/88 端口扫描；点摄像头只需填账号密码，自动通过 ONVIF 获取主/子码流地址。名字缺失时显示 IP；小米/米家现行机型没有 ONVIF/RTSP，无法发现或播放。"
+        }
+        if !discovery.didScan {
+            return "本机网段逐 IP 并发单播 ONVIF Probe（UDP 3702）为主，组播试发为辅（无组播权限时不报错），554/88 端口扫描兜底；点选后只需填账号密码，ONVIF 自动拿流地址。小米/米家现行机型没有 ONVIF/RTSP，无法自动发现。"
+        }
+        return "ONVIF 单播探测不需要组播权限；组播只作试发，端口扫描兜底。只连接你自己确认添加的摄像头，不批量试密码。"
+    }
+
     private var introCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
@@ -226,7 +418,7 @@ private struct CameraListView: View {
                     Text("RTSP 监控")
                         .font(MDType.title)
                         .foregroundStyle(Color.md3OnSurface)
-                    Text("按品牌自动拼 RTSP 地址，预览默认子码流、全屏切主码流")
+                    Text("ONVIF 发现免输 IP，或按品牌自动拼地址；预览默认子码流、全屏切主码流")
                         .font(MDType.labelSmall)
                         .foregroundStyle(Color.md3OnSurfaceVariant)
                         .fixedSize(horizontal: false, vertical: true)
@@ -257,6 +449,9 @@ private struct CameraEditorView: View {
     @State private var password: String
     @State private var useCustomPath: Bool
     @State private var customPath: String
+    @State private var onvifDeviceURL: String
+    @State private var onvifMainURL: String
+    @State private var onvifSubURL: String
     @State private var previewStream: CameraStream
     @State private var errorText: String?
 
@@ -266,7 +461,7 @@ private struct CameraEditorView: View {
         let existing = seed.config
         let brand = existing?.brand ?? .hikvision
         _configID = State(initialValue: existing?.id ?? UUID())
-        _name = State(initialValue: existing?.name ?? "")
+        _name = State(initialValue: existing?.name ?? seed.name ?? "")
         _brand = State(initialValue: brand)
         _host = State(initialValue: existing?.host ?? seed.host)
         let initialPort = existing?.port ?? (seed.port > 0 ? seed.port : brand.defaultPort)
@@ -284,7 +479,11 @@ private struct CameraEditorView: View {
         let custom = existing?.useCustomPath ?? (brand == .custom)
         _useCustomPath = State(initialValue: custom)
         _customPath = State(initialValue: existing?.customPath ?? "")
-        _previewStream = State(initialValue: brand.supportsSubstream ? .sub : .main)
+        _onvifDeviceURL = State(initialValue: existing?.onvifDeviceURL ?? "")
+        _onvifMainURL = State(initialValue: existing?.onvifMainURL ?? "")
+        _onvifSubURL = State(initialValue: existing?.onvifSubURL ?? "")
+        let hasSub = existing?.hasSubstream ?? brand.supportsSubstream
+        _previewStream = State(initialValue: hasSub ? .sub : .main)
     }
 
     private var parsedPort: Int {
@@ -295,16 +494,33 @@ private struct CameraEditorView: View {
         Int(channelText.trimmingCharacters(in: .whitespaces)) ?? 0
     }
 
+    private var trimmedOnvifMain: String {
+        onvifMainURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedOnvifSub: String {
+        onvifSubURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var currentHasSubstream: Bool {
+        if brand == .onvif { return !trimmedOnvifSub.isEmpty }
+        return brand.supportsSubstream
+    }
+
     private var currentConfig: CameraConfig {
-        CameraConfig(id: configID, name: name, brand: brand,
-                     host: host.trimmingCharacters(in: .whitespacesAndNewlines),
-                     port: parsedPort, channel: max(1, parsedChannel),
-                     username: username.trimmingCharacters(in: .whitespaces),
-                     useCustomPath: useCustomPath, customPath: customPath)
+        let deviceURL = onvifDeviceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CameraConfig(id: configID, name: name, brand: brand,
+                            host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                            port: parsedPort, channel: max(1, parsedChannel),
+                            username: username.trimmingCharacters(in: .whitespaces),
+                            useCustomPath: useCustomPath, customPath: customPath,
+                            onvifDeviceURL: brand == .onvif && !deviceURL.isEmpty ? deviceURL : nil,
+                            onvifMainURL: brand == .onvif && !trimmedOnvifMain.isEmpty ? trimmedOnvifMain : nil,
+                            onvifSubURL: brand == .onvif && !trimmedOnvifSub.isEmpty ? trimmedOnvifSub : nil)
     }
 
     private var effectivePreviewStream: CameraStream {
-        if brand.supportsSubstream { return previewStream }
+        if currentHasSubstream { return previewStream }
         return .main
     }
 
@@ -353,7 +569,7 @@ private struct CameraEditorView: View {
         MDSection("品牌与地址", footer: brand.note) {
             VStack(alignment: .leading, spacing: 12) {
                 Menu {
-                    ForEach(CameraBrand.allCases) { option in
+                    ForEach(CameraBrand.allCases.filter { $0 != .onvif }) { option in
                         Button {
                             selectBrand(option)
                         } label: {
@@ -393,25 +609,33 @@ private struct CameraEditorView: View {
                 MDFilledField(label: "名称（可空）", placeholder: "例如 门口摄像头", text: $name)
                 MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
-                HStack(spacing: 12) {
-                    MDFilledField(label: "端口", placeholder: "554", text: $portText,
-                                  keyboard: .numberPad, mono: true)
-                    MDFilledField(label: "通道", placeholder: "1", text: $channelText,
-                                  keyboard: .numberPad, mono: true)
-                }
-                if brand == .custom || brand.supportsSubstream {
-                    HStack(spacing: 8) {
-                        Text("预览码流")
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
-                        Spacer(minLength: 8)
-                        ForEach(CameraStream.allCases, id: \.self) { stream in
-                            MDChip(title: stream.title, selected: effectivePreviewStream == stream) {
-                                previewStream = stream
+                if brand == .onvif {
+                    Text("端口、通道和码流路径由 ONVIF 自动获取；要手改请在上方改选品牌。")
+                        .font(MDType.labelSmall)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                } else {
+                    HStack(spacing: 12) {
+                        MDFilledField(label: "端口", placeholder: "554", text: $portText,
+                                      keyboard: .numberPad, mono: true)
+                        MDFilledField(label: "通道", placeholder: "1", text: $channelText,
+                                      keyboard: .numberPad, mono: true)
+                    }
+                    if brand == .custom || brand.supportsSubstream {
+                        HStack(spacing: 8) {
+                            Text("预览码流")
+                                .font(MDType.label)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                            Spacer(minLength: 8)
+                            ForEach(CameraStream.allCases, id: \.self) { stream in
+                                MDChip(title: stream.title, selected: effectivePreviewStream == stream) {
+                                    previewStream = stream
+                                }
                             }
                         }
+                        .padding(.horizontal, 4)
                     }
-                    .padding(.horizontal, 4)
                 }
             }
             .padding(.bottom, 12)
@@ -429,7 +653,34 @@ private struct CameraEditorView: View {
         }
     }
 
+    @ViewBuilder
     private var pathSection: some View {
+        if brand == .onvif {
+            MDSection("ONVIF 地址", footer: "由摄像头 ONVIF GetProfiles / GetStreamUri 自动获取；修改 IP、账号或密码后仍按这个路径拼接。") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(effectivePreviewStream == .main ? "主码流地址" : "子码流地址")
+                        .font(MDType.labelSmall)
+                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                    Text(CameraURLBuilder.maskedURLString(for: currentConfig,
+                                                         stream: effectivePreviewStream))
+                        .font(MDType.mono)
+                        .foregroundStyle(Color.md3OnSurface)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !onvifDeviceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("设备服务：\(onvifDeviceURL)")
+                            .font(MDType.labelSmall)
+                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+            }
+        } else {
+            manualPathSection
+        }
+    }
+
+    private var manualPathSection: some View {
         MDSection("路径预览", footer: "地址里的账号密码会自动做百分号编码（@ : / # % 等不会拼坏地址）。") {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -499,6 +750,11 @@ private struct CameraEditorView: View {
         } else {
             previewStream = .sub
         }
+        if oldBrand == .onvif && option != .onvif {
+            onvifDeviceURL = ""
+            onvifMainURL = ""
+            onvifSubURL = ""
+        }
         if option == .custom {
             useCustomPath = true
             if customPath.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -536,7 +792,7 @@ private struct CameraPreviewView: View {
         self.config = config
         self.onBack = onBack
         self.onEdit = onEdit
-        _stream = State(initialValue: config.brand.supportsSubstream ? .sub : .main)
+        _stream = State(initialValue: config.hasSubstream ? .sub : .main)
     }
 
     var body: some View {
@@ -567,8 +823,10 @@ private struct CameraPreviewView: View {
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                         }
                         MDDivider()
-                        MDRow("品牌 / 通道") {
-                            Text("\(config.brand.title) · 通道 \(config.channel)")
+                        MDRow(config.brand == .onvif ? "连接方式" : "品牌 / 通道") {
+                            Text(config.brand == .onvif
+                                 ? "ONVIF 自动 · \(config.hasSubstream ? "主/子码流" : "单码流")"
+                                 : "\(config.brand.title) · 通道 \(config.channel)")
                                 .font(MDType.body)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .lineLimit(1)
@@ -581,8 +839,8 @@ private struct CameraPreviewView: View {
                                     MDChip(title: option.title, selected: stream == option) {
                                         selectStream(option)
                                     }
-                                    .disabled(option == .sub && !config.brand.supportsSubstream)
-                                    .opacity(option == .sub && !config.brand.supportsSubstream ? 0.38 : 1)
+                                    .disabled(option == .sub && !config.hasSubstream)
+                                    .opacity(option == .sub && !config.hasSubstream ? 0.38 : 1)
                                 }
                             }
                             Text(CameraURLBuilder.maskedURLString(for: config, stream: stream))
@@ -634,22 +892,24 @@ private struct CameraPreviewView: View {
     }
 
     private var streamTip: String {
-        if !config.brand.supportsSubstream {
-            return "这个品牌只用一条码流；预览和全屏都走主码流。"
+        if !config.hasSubstream {
+            return config.brand == .onvif
+                ? "摄像头只返回了一条视频流；预览和全屏都走主码流。"
+                : "这个品牌只用一条码流；预览和全屏都走主码流。"
         }
         return "预览默认子码流省带宽；全屏切主码流。子码流不存在会自动回退主码流。"
     }
 
     private func selectStream(_ option: CameraStream) {
         guard option != stream else { return }
-        if option == .sub && !config.brand.supportsSubstream { return }
+        if option == .sub && !config.hasSubstream { return }
         stream = option
         if option == .main { didFallback = true }
         notice = nil
     }
 
     private func handleFailure(_ failure: CameraPlaybackFailure) {
-        guard stream == .sub, config.brand.supportsSubstream, !didFallback else { return }
+        guard stream == .sub, config.hasSubstream, !didFallback else { return }
         guard failure == .notFound || failure == .unsupported else { return }
         didFallback = true
         stream = .main
@@ -716,7 +976,7 @@ private struct CameraFullScreenView: View {
     }
 
     private func handleFailure(_ failure: CameraPlaybackFailure) {
-        guard stream == .main, config.brand.supportsSubstream, !didFallback else { return }
+        guard stream == .main, config.hasSubstream, !didFallback else { return }
         guard failure == .notFound || failure == .unsupported else { return }
         didFallback = true
         stream = .sub

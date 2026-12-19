@@ -15,7 +15,8 @@ import Foundation
 
 /// 发现到的名字统一清洗：去实体、去空白/尾点、拒绝 IP/控制字符/无意义名。
 enum SmbDiscoveredName {
-    static func clean(_ raw: String) -> String? {
+    /// allowWhitespace 用于打印机名（例如 "HP LaserJet Pro"）；SMB 电脑名仍按原规则拒绝空格。
+    static func clean(_ raw: String, allowWhitespace: Bool = false) -> String? {
         var text = raw
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
@@ -23,6 +24,9 @@ enum SmbDiscoveredName {
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowWhitespace {
+            text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
         guard !text.isEmpty, text.count <= 128 else { return nil }
         while text.hasSuffix(".") { text.removeLast() }
         guard !text.isEmpty else { return nil }
@@ -32,7 +36,8 @@ enum SmbDiscoveredName {
         guard !text.isEmpty, !isIPv4(text) else { return nil }
         let lower = text.lowercased()
         if lower == "localhost" || lower == "unknown" || lower == "*" { return nil }
-        if text.contains(":") || text.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+        let hasWhitespace = text.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+        if text.contains(":") || (!allowWhitespace && hasWhitespace) {
             return nil
         }
         if text.allSatisfy({ $0.isNumber || $0 == "." || $0 == "-" }) {
@@ -87,19 +92,27 @@ struct WSDMatch: Sendable {
 enum WSDiscovery {
     static let multicastGroup = "239.255.255.250"
     static let port: UInt16 = 3702
+    static let deviceType = "wsdp:Device"
+    /// WSD 打印机设备类型（Windows 打印设备发现）。
+    static let printerType = "wprt:PrintDeviceType"
 
-    static func probeMessage() -> String {
+    struct DiscoveryResult: Sendable {
+        var ips: Set<String> = []
+        var names: [String: String] = [:]
+    }
+
+    static func probeMessage(types: String = deviceType) -> String {
         let uuid = UUID().uuidString.lowercased()
         return """
         <?xml version="1.0" encoding="utf-8"?>
-        <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof">
+        <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof" xmlns:wprt="http://schemas.microsoft.com/windows/2006/08/wdp/print">
         <soap:Header>
         <wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>
         <wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>
         <wsa:MessageID>urn:uuid:\(uuid)</wsa:MessageID>
         </soap:Header>
         <soap:Body>
-        <wsd:Probe><wsd:Types>wsdp:Device</wsd:Types></wsd:Probe>
+        <wsd:Probe><wsd:Types>\(types)</wsd:Types></wsd:Probe>
         </soap:Body>
         </soap:Envelope>
         """
@@ -150,6 +163,7 @@ enum WSDiscovery {
     static func probeSync(hosts: [String],
                           interfaceIP: String?,
                           broadcasts: [String] = [],
+                          types: String = deviceType,
                           timeout: TimeInterval,
                           isCancelled: @Sendable () -> Bool) -> [WSDMatch] {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -201,7 +215,7 @@ enum WSDiscovery {
         _ = setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
                        socklen_t(MemoryLayout<ip_mreq>.size))
 
-        let message = probeMessage()
+        let message = probeMessage(types: types)
         let payload = Array(message.utf8)
         let sendTargets: [String] = {
             var targets = [multicastGroup, "255.255.255.255"]
@@ -281,29 +295,51 @@ enum WSDiscovery {
                          broadcasts: [String] = [],
                          timeout: TimeInterval = 1.8,
                          isCancelled: @Sendable () -> Bool = { false }) async -> [String: String] {
+        let result = await discoverResult(hosts: hosts, interfaceIP: interfaceIP,
+                                          broadcasts: broadcasts, timeout: timeout,
+                                          isCancelled: isCancelled)
+        return result.names
+    }
+
+    /// 与 discover 共用 Probe/元数据机制，同时返回应答 IP 集合（WSD 打印机即使拿不到名字也要列出）。
+    static func discoverResult(hosts: [String],
+                               interfaceIP: String?,
+                               broadcasts: [String] = [],
+                               types: String = deviceType,
+                               preferPrinterName: Bool = false,
+                               timeout: TimeInterval = 1.8,
+                               isCancelled: @Sendable () -> Bool = { false }) async -> DiscoveryResult {
         let matches: [WSDMatch] = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = probeSync(hosts: hosts, interfaceIP: interfaceIP,
-                                       broadcasts: broadcasts, timeout: timeout,
-                                       isCancelled: isCancelled)
+                                       broadcasts: broadcasts, types: types,
+                                       timeout: timeout, isCancelled: isCancelled)
                 continuation.resume(returning: result)
             }
         }
-        var names: [String: String] = [:]
+        var result = DiscoveryResult()
         for match in matches {
-            if let name = match.name, let cleaned = SmbDiscoveredName.clean(name) {
-                names[match.ip] = cleaned
+            guard !match.ip.isEmpty else { continue }
+            result.ips.insert(match.ip)
+            if let name = match.name,
+               let cleaned = SmbDiscoveredName.clean(name, allowWhitespace: preferPrinterName) {
+                result.names[match.ip] = cleaned
             }
         }
-        let pending = matches.filter { names[$0.ip] == nil && $0.xaddr != nil }
-        guard !pending.isEmpty, !isCancelled() else { return names }
+        // 打印机模式即使 XAddr 带了主机名，也再拉一次元数据拿 PrinterName 覆盖。
+        let pending = matches.filter {
+            $0.xaddr != nil && (result.names[$0.ip] == nil || preferPrinterName)
+        }
+        guard !pending.isEmpty, !isCancelled() else { return result }
         await withTaskGroup(of: (String, String?).self) { group in
             var iterator = pending.makeIterator()
             let limit = min(8, pending.count)
             for _ in 0..<limit {
                 guard let match = iterator.next(), let xaddr = match.xaddr else { break }
                 group.addTask {
-                    (match.ip, await fetchFriendlyName(xaddr: xaddr, isCancelled: isCancelled))
+                    (match.ip, await fetchFriendlyName(
+                        xaddr: xaddr, preferPrinterName: preferPrinterName,
+                        isCancelled: isCancelled))
                 }
             }
             while let (ip, name) = await group.next() {
@@ -311,19 +347,25 @@ enum WSDiscovery {
                     group.cancelAll()
                     break
                 }
-                if let name, names[ip] == nil { names[ip] = name }
+                if let name, result.names[ip] == nil || preferPrinterName {
+                    result.names[ip] = name
+                }
                 if let next = iterator.next(), let xaddr = next.xaddr {
                     group.addTask {
-                        (next.ip, await fetchFriendlyName(xaddr: xaddr, isCancelled: isCancelled))
+                        (next.ip, await fetchFriendlyName(
+                            xaddr: xaddr, preferPrinterName: preferPrinterName,
+                            isCancelled: isCancelled))
                     }
                 }
             }
         }
-        return names
+        return result
     }
 
-    /// WS-Transfer Get 取设备元数据里的 ComputerName / FriendlyName，失败返回 nil。
-    static func fetchFriendlyName(xaddr: String, isCancelled: @Sendable () -> Bool) async -> String? {
+    /// WS-Transfer Get 取设备元数据里的名字。打印机优先 PrinterName，电脑优先 ComputerName/FriendlyName。
+    static func fetchFriendlyName(xaddr: String,
+                                  preferPrinterName: Bool = false,
+                                  isCancelled: @Sendable () -> Bool) async -> String? {
         guard !isCancelled(), let url = URL(string: xaddr), url.scheme?.lowercased() == "http" else {
             return nil
         }
@@ -363,8 +405,18 @@ enum WSDiscovery {
             #"<(?:\w+:)?ComputerName[^>]*>([^<]+)</"#, in: text)
         let friendly = SmbDiscoveredName.firstMatch(
             #"<(?:\w+:)?FriendlyName[^>]*>([^<]+)</"#, in: text)
-        for raw in [computer, friendly] {
-            if let raw, let cleaned = SmbDiscoveredName.clean(raw) { return cleaned }
+        let printer = SmbDiscoveredName.firstMatch(
+            #"<(?:\w+:)?PrinterName[^>]*>([^<]+)</"#, in: text)
+        let device = SmbDiscoveredName.firstMatch(
+            #"<(?:\w+:)?DeviceName[^>]*>([^<]+)</"#, in: text)
+        let candidates = preferPrinterName
+            ? [printer, friendly, device, computer]
+            : [computer, friendly, printer, device]
+        for raw in candidates {
+            if let raw,
+               let cleaned = SmbDiscoveredName.clean(raw, allowWhitespace: preferPrinterName) {
+                return cleaned
+            }
         }
         return nil
     }
