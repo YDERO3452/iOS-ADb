@@ -242,6 +242,13 @@ struct AboutView: View {
                                 .font(MDType.labelSmall)
                                 .foregroundStyle(Color.md3OnSurfaceVariant)
                                 .fixedSize(horizontal: false, vertical: true)
+                            Text("SMB 大文件流式下载（5.3.4）")
+                                .font(MDType.bodyStrong)
+                                .foregroundStyle(Color.md3OnSurface)
+                            Text("单文件下载改用 AMSMB2 的 contents(atPath:offset:fetchedData:) 分块流式读，落盘到 Application Support 的 .part，不把 929MB 这类大文件整块放进内存；进度条显示百分比、已下载/总大小与断点续传标记。取消或失败会保留 .part，下次点同一文件按大小和修改时间校验后从断点继续；传输阶段把单个 SMB 请求超时从 10 秒放宽到 120 秒，完成后原子移入 Documents。后台用 beginBackgroundTask 争取系统宽限期并暂停自动锁屏；宽限期用完会暂停并保留断点，回到前台重新点下载继续（iOS 不允许第三方 SMB socket 长时间后台常驻，不承诺无限后台跑完）。")
+                                .font(MDType.labelSmall)
+                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
