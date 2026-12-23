@@ -435,6 +435,10 @@ final class SSHSession: NSObject, ObservableObject, TerminalPaneSession {
     func attach(_ view: SwiftTerm.TerminalView) {
         terminal = view
         view.terminalDelegate = self
+        flushOutput()
+        DispatchQueue.main.async { [weak view] in
+            view?.becomeFirstResponder()
+        }
         if lastCols > 0, lastRows > 0 {
             desiredSize = (lastCols, lastRows)
             applyDesiredSizeIfReady()
@@ -636,7 +640,7 @@ final class SSHSession: NSObject, ObservableObject, TerminalPaneSession {
     private func flushOutput() {
         outputFlush?.cancel()
         outputFlush = nil
-        guard !pendingOutput.isEmpty else { return }
+        guard terminal != nil, !pendingOutput.isEmpty else { return }
         let data = pendingOutput
         pendingOutput.removeAll(keepingCapacity: true)
         terminal?.feed(byteArray: Array(data)[...])
