@@ -377,12 +377,16 @@ final class VNCSessionBackend {
                 return RemoteErrorInfo(title: "连接已关闭",
                                        detail: "\(host):\(port) 关闭了连接。确认连接的端口是 VNC 服务。")
             case .closedDuringHandshake(let phase, let underlying):
+                let stage = handshakeStage(phase)
                 if let underlying {
-                    return classifyUnderlying(underlying, host: host, port: port)
+                    let info = classifyUnderlying(underlying, host: host, port: port)
+                    return RemoteErrorInfo(
+                        title: "VNC 握手中断：\(stage)",
+                        detail: "连接在\(stage)阶段中断。\(info.detail)")
                 }
                 return RemoteErrorInfo(
-                    title: "握手被中断",
-                    detail: "\(host):\(port) 在 \(phase) 阶段关闭了连接。确认端口是 VNC 服务且网络稳定。"
+                    title: "VNC 握手中断：\(stage)",
+                    detail: "\(host):\(port) 在\(stage)阶段关闭了连接（\(phase)）。确认端口是 VNC 服务且网络稳定。"
                 )
             case .failed(let underlying):
                 if let underlying {
@@ -394,6 +398,16 @@ final class VNCSessionBackend {
             return RemoteErrorInfo(title: "VNC 协议错误",
                                    detail: protocolError.errorDescription ?? String(describing: protocolError))
         }
+    }
+
+    private static func handshakeStage(_ phase: String) -> String {
+        let value = phase.lowercased()
+        if value.contains("protocol version") { return "协议版本交换" }
+        if value.contains("security type") { return "安全类型协商" }
+        if value.contains("auth") { return "身份验证" }
+        if value.contains("client init") || value.contains("server init") { return "会话初始化" }
+        if value.contains("pixel format") || value.contains("encodings") { return "画面参数协商" }
+        return "协议握手"
     }
 
     private static func classifyUnderlying(_ error: Error, host: String, port: Int) -> RemoteErrorInfo {

@@ -204,7 +204,7 @@ private struct SSHConnectView: View {
     private var hostsSection: some View {
         MDSection("主机", footer: store.hosts.isEmpty
                   ? nil
-                  : "点按已保存凭据的主机直接连接；长按可删除主机、凭据和已信任指纹。") {
+                  : "点按或长按主机可编辑；长按可删除主机、凭据和已信任指纹。") {
             if store.hosts.isEmpty {
                 emptyHosts
             } else {
@@ -217,6 +217,11 @@ private struct SSHConnectView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        Button {
+                            fill(record)
+                        } label: {
+                            Label("编辑主机", systemImage: "pencil")
+                        }
                         Button(role: .destructive) {
                             pendingForget = record
                         } label: {
@@ -304,21 +309,6 @@ private struct SSHConnectView: View {
         privateKeyText = ""
         keyPassphrase = ""
         keyImportMessage = nil
-        if store.hasSavedCredential(for: record) {
-            // 已保存凭据的主机点一下直接连，不把密码/私钥回填到输入框
-            let request = SSHConnectionRequest(
-                host: record.host,
-                port: record.port,
-                username: record.username,
-                auth: record.auth,
-                password: "",
-                privateKeyText: "",
-                keyPassphrase: "",
-                savePassword: true,
-                saveKey: true
-            )
-            Task { await store.connect(request) }
-        }
     }
 
     // MARK: 连接表单
@@ -365,6 +355,12 @@ private struct SSHConnectView: View {
                 }
 
                 HStack(spacing: 12) {
+                    MDButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
+                        store.saveHost(SSHConnectionRequest(host: host, port: portValue,
+                                                            username: username, auth: auth,
+                                                            savePassword: savePassword,
+                                                            saveKey: saveKey))
+                    }
                     MDButton(
                         title: store.connecting ? "连接中…" : "连接",
                         symbol: "terminal",

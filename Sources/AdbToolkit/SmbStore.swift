@@ -1263,6 +1263,12 @@ final class SmbStore: ObservableObject {
         saveFavorites()
     }
 
+    func saveHost(_ recent: SmbRecent) {
+        guard !recent.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (1...65535).contains(recent.port) else { return }
+        remember(recent)
+    }
+
     func forget(_ recent: SmbRecent) {
         recents.removeAll { $0.id == recent.id }
         favorites.removeAll { $0.id == recent.id }

@@ -342,6 +342,18 @@ final class RemoteDesktopStore: ObservableObject {
         }
     }
 
+    func saveHost(_ request: RemoteConnectionRequest) {
+        guard !request.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (1...65535).contains(request.port),
+              request.kind == .vnc || !request.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            error = RemoteErrorInfo(title: "主机信息不完整", detail: "请填写主机、有效端口；RDP 还需要用户名。")
+            return
+        }
+        var saved = request
+        saved.saveHost = true
+        remember(saved)
+    }
+
     private func handle(_ event: RemoteSessionEvent,
                         request: RemoteConnectionRequest,
                         password: String) {

@@ -149,7 +149,7 @@ private struct SmbConnectView: View {
     // MARK: 收藏 / 最近连接
 
     private var favoritesSection: some View {
-        MDSection("收藏", footer: "点星标取消收藏；长按可删除已保存的凭据") {
+        MDSection("收藏", footer: "点主机进入编辑；点星标取消收藏，长按可编辑或删除") {
             ForEach(Array(store.favorites.enumerated()), id: \.element.id) { index, recent in
                 if index > 0 { MDDivider() }
                 connectionRow(recent, symbol: "star.fill")
@@ -158,7 +158,7 @@ private struct SmbConnectView: View {
     }
 
     private var recentsSection: some View {
-        MDSection("最近连接", footer: "点星标加入收藏；长按可删除已保存的凭据") {
+        MDSection("最近连接", footer: "点主机进入编辑；点星标加入收藏，长按可编辑或删除") {
             ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
                 if index > 0 { MDDivider() }
                 connectionRow(recent, symbol: "clock.arrow.circlepath")
@@ -175,6 +175,11 @@ private struct SmbConnectView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
+                Button {
+                    fill(recent)
+                } label: {
+                    Label("编辑主机", systemImage: "pencil")
+                }
                 Button {
                     store.toggleFavorite(recent)
                 } label: {
@@ -437,6 +442,9 @@ private struct SmbConnectView: View {
                         withAnimation { showAccount = true }
                     }
                 }
+                MDTextAction("保存主机", tint: Color.md3Primary) {
+                    store.saveHost(currentRecent)
+                }
             }
             .padding(16)
         }
@@ -515,29 +523,26 @@ private struct SmbConnectView: View {
         }
     }
 
+    private var currentRecent: SmbRecent {
+        let raw = trimmedHost
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+        let hasPort = parts.count == 2 && Int(parts[1]) != nil
+        return SmbRecent(host: hasPort ? String(parts[0]) : raw,
+                         port: hasPort ? Int(parts[1]) ?? 445 : 445,
+                         username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                         domain: domain.trimmingCharacters(in: .whitespacesAndNewlines),
+                         anonymous: !showAccount,
+                         share: shareName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? nil : shareName.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     private func fill(_ recent: SmbRecent) {
         host = recent.port == 445 ? recent.host : "\(recent.host):\(recent.port)"
         username = recent.username
         domain = recent.domain
         shareName = recent.share ?? ""
-        password = store.savedPassword(for: recent) ?? ""
+        password = ""
         showAccount = !recent.anonymous
-        if recent.anonymous || !password.isEmpty {
-            let hostValue = host
-            let userValue = username
-            let passValue = password
-            let domainValue = domain
-            let anonymousValue = recent.anonymous
-            let shareValue = shareName
-            Task {
-                let ok = await store.connect(host: hostValue, username: userValue,
-                                             password: passValue, domain: domainValue,
-                                             anonymous: anonymousValue, shareName: shareValue)
-                if !ok, store.error?.requiresCredentials == true {
-                    withAnimation { showAccount = true }
-                }
-            }
-        }
     }
 }
 

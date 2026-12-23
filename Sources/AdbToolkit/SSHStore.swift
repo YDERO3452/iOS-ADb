@@ -753,6 +753,16 @@ final class SSHStore: ObservableObject {
         }
     }
 
+    func saveHost(_ request: SSHConnectionRequest) {
+        let host = request.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = request.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, (1...65535).contains(request.port), !username.isEmpty else {
+            error = SSHErrorInfo(title: "主机信息不完整", detail: "请填写主机、有效端口和用户名。")
+            return
+        }
+        remember(request)
+    }
+
     private func refreshAllSavedFlags() {
         var passwords = Set<String>()
         var keys = Set<String>()
@@ -872,6 +882,7 @@ final class SSHStore: ObservableObject {
                     authenticationMethod: method,
                     hostKeyValidator: validator,
                     reconnect: .never,
+                    algorithms: .all,
                     connectTimeout: .seconds(10)
                 )
             }
@@ -1222,6 +1233,11 @@ final class SSHStore: ObservableObject {
             return SSHErrorInfo(
                 title: "无法解析主机名",
                 detail: "找不到 \(host)。检查主机名拼写，或改用 IP。")
+        }
+        if lower.contains("disconnected") || lower.contains("clienthandshakehandler") {
+            return SSHErrorInfo(
+                title: "SSH 握手阶段断开",
+                detail: "已连到 \(host):\(port)，但 SSH 握手未完成，服务器主动关闭了连接。此错误不能单独判断是密钥交换、主机密钥校验还是登录认证；请检查服务器 sshd 日志，并确认服务器允许密码认证及双方存在兼容的 SSH 算法。原始错误：\(raw)")
         }
         return SSHErrorInfo(
             title: "连接失败",

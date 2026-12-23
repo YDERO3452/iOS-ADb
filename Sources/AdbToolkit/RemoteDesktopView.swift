@@ -261,7 +261,7 @@ private struct RemoteConnectView: View {
     @ViewBuilder
     private var hostsSections: some View {
         if !savedHosts.isEmpty {
-            MDSection("已保存", footer: "点按已保存密码的主机直接连接；长按可删除主机、凭据和已信任证书。") {
+            MDSection("已保存", footer: "点按主机进入编辑；长按可编辑或删除主机、凭据和已信任证书。") {
                 ForEach(Array(savedHosts.enumerated()), id: \.element.id) { index, record in
                     if index > 0 { MDDivider() }
                     hostRowButton(record)
@@ -270,7 +270,7 @@ private struct RemoteConnectView: View {
         }
         if !recentHosts.isEmpty {
             MDSection("最近", footer: savedHosts.isEmpty
-                      ? "点按已保存密码的主机直接连接；长按可删除记录。"
+                      ? "点按主机进入编辑；长按可编辑或删除记录。"
                       : nil) {
                 ForEach(Array(recentHosts.enumerated()), id: \.element.id) { index, record in
                     if index > 0 { MDDivider() }
@@ -306,12 +306,17 @@ private struct RemoteConnectView: View {
 
     private func hostRowButton(_ record: RemoteHostRecord) -> some View {
         Button {
-            select(record)
+            fill(record)
         } label: {
             hostRow(record)
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button {
+                fill(record)
+            } label: {
+                Label("编辑主机", systemImage: "pencil")
+            }
             Button(role: .destructive) {
                 pendingForget = record
             } label: {
@@ -370,14 +375,6 @@ private struct RemoteConnectView: View {
         let credential = store.hasSavedPassword(for: record) ? "密码已保存" : "每次输入密码"
         let user = record.username.isEmpty ? record.kind.title : record.username
         return "\(record.endpoint) · \(user) · \(credential) · \(RemoteTime.lastUsed(record.lastUsed))"
-    }
-
-    private func select(_ record: RemoteHostRecord) {
-        if store.hasSavedPassword(for: record) {
-            connectSaved(record)
-        } else {
-            fill(record)
-        }
     }
 
     private func connectSaved(_ record: RemoteHostRecord) {
@@ -467,6 +464,9 @@ private struct RemoteConnectView: View {
                 toggles
 
                 HStack(spacing: 12) {
+                    MDButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
+                        store.saveHost(currentRequest)
+                    }
                     MDButton(title: "连接", symbol: "arrow.right.circle", style: .filled) {
                         connect()
                     }
@@ -622,6 +622,10 @@ private struct RemoteConnectView: View {
     }
 
     private func connect() {
+        store.connect(currentRequest)
+    }
+
+    private var currentRequest: RemoteConnectionRequest {
         var request = RemoteConnectionRequest()
         request.kind = kind
         request.host = trimmedHost
@@ -635,7 +639,7 @@ private struct RemoteConnectView: View {
         request.vncQuality = vncQuality
         request.rdpQuality = rdpQuality
         request.rdpResolution = rdpResolution
-        store.connect(request)
+        return request
     }
 }
 
