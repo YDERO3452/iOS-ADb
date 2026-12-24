@@ -35,7 +35,7 @@ struct LocalFilesSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color.md3Surface.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("本机文件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

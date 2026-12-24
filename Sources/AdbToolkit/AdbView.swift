@@ -203,7 +203,7 @@ struct AdbView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color.md3Container)
+        .background(.ultraThinMaterial)
     }
 
     private func installBanner(_ name: String) -> some View {
@@ -224,7 +224,7 @@ struct AdbView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color.md3Container)
+        .background(.ultraThinMaterial)
     }
 
     private var topSubtitle: String {

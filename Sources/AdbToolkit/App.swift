@@ -9,7 +9,7 @@ struct AdbToolkitApp: App {
     var body: some Scene {
         WindowGroup {
             AdbView(model: model, adb: adb)
-            .background(Color.md3Surface)
+            .background(AppBackground())
             .tint(Color.md3Primary)
         }
     }

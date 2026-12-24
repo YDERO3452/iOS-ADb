@@ -28,12 +28,13 @@ struct SmbSheet: View {
                     SmbDirectoryView(store: store)
                 }
             }
-            .background(Color.md3Surface.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle(store.activeShare
                              ?? (store.connected != nil
                                  ? (store.connectedTitle ?? "共享文件夹")
                                  : "SMB 局域网文件"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if store.activeShare != nil {
@@ -1195,7 +1196,7 @@ private struct SmbPreviewView: View {
                     ProgressView("读取中…")
                 }
             }
-            .background(Color.md3Surface.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle(entry.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

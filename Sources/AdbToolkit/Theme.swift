@@ -35,8 +35,74 @@ enum MDElevation {
 }
 
 struct AppBackground: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
-        Color.md3Surface.ignoresSafeArea()
+        GeometryReader { proxy in
+            ZStack {
+                Color.md3Surface
+                if !reduceTransparency {
+                    RadialGradient(
+                        colors: [Color.md3Primary.opacity(0.18), .clear],
+                        center: .topLeading,
+                        startRadius: 8,
+                        endRadius: max(proxy.size.width, proxy.size.height) * 0.82
+                    )
+                    RadialGradient(
+                        colors: [Color.md3Secondary.opacity(0.11), .clear],
+                        center: .bottomTrailing,
+                        startRadius: 4,
+                        endRadius: max(proxy.size.width, proxy.size.height) * 0.72
+                    )
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct MDGlassSurface: ViewModifier {
+    var cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return content
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color.md3ContainerLow)
+                } else {
+                    ZStack {
+                        shape.fill(Color.md3ContainerLow.opacity(0.48))
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.13), .clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    }
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(reduceTransparency ? 0.20 : 0.42),
+                                 Color.md3Outline.opacity(0.14)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            }
+            .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.08), radius: 10, y: 4)
+    }
+}
+
+extension View {
+    func md3GlassSurface(cornerRadius: CGFloat = MDShape.medium) -> some View {
+        modifier(MDGlassSurface(cornerRadius: cornerRadius))
     }
 }
 

@@ -39,8 +39,7 @@ struct MDSection<Content: View>: View {
                     .accessibilityAddTraits(.isHeader)
             }
             VStack(spacing: 0) { content }
-                .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                .md3GlassSurface(cornerRadius: MDShape.medium)
             if let footer {
                 Text(footer)
                     .font(MDType.labelSmall)
@@ -198,7 +197,12 @@ struct MDTopBar<Trailing: View>: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 64)
-        .background(Color.md3Surface)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(height: 0.7)
+        }
     }
 }
 
@@ -348,7 +352,11 @@ struct MDSearchField: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
-        .background(Capsule().fill(Color.md3ContainerHigh))
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule().strokeBorder(Color.md3Outline.opacity(0.16), lineWidth: 0.8))
+        }
     }
 }
 
@@ -426,7 +434,7 @@ struct MDTabRow<Item: Hashable>: View {
             }
             .padding(.horizontal, 8)
         }
-        .background(Color.md3Surface)
+        .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.md3OutlineVariant).frame(height: 1)
         }
@@ -674,7 +682,7 @@ struct MDToast: View {
             .padding(.vertical, 12)
             .background {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.md3ContainerHigh)
+                    .fill(.ultraThinMaterial)
                     .overlay {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(Color.md3Outline.opacity(0.18), lineWidth: 1)
@@ -741,11 +749,7 @@ struct MDDialogCard: View {
         }
         .padding(24)
         .frame(maxWidth: 340)
-        .background(
-            RoundedRectangle(cornerRadius: MDShape.extraLarge, style: .continuous)
-                .fill(Color.md3ContainerHigh)
-                .md3Elevation(MDElevation.level3)
-        )
+        .md3GlassSurface(cornerRadius: MDShape.extraLarge)
         .padding(.horizontal, 32)
     }
 }
@@ -785,11 +789,7 @@ struct MDMenuCard: View {
             }
         }
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: MDShape.extraLarge, style: .continuous)
-                .fill(Color.md3ContainerLow)
-                .md3Elevation(MDElevation.level1)
-        )
+        .md3GlassSurface(cornerRadius: MDShape.extraLarge)
         .padding(.horizontal, 12)
     }
 }

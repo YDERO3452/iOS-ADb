@@ -19,7 +19,7 @@ struct HomeAssistantSheet: View {
             .background(AppBackground())
             .navigationTitle("Home Assistant")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.md3Surface, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -465,7 +465,7 @@ private struct HAEntityDetailView: View {
             .background(AppBackground())
             .navigationTitle(entity.friendlyName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.md3Surface, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }

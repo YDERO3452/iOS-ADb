@@ -41,7 +41,7 @@ struct RemoteKeyBar: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
         }
-        .background(Color.md3Surface)
+        .background(.ultraThinMaterial)
         .disabled(!isConnected)
         .opacity(isConnected ? 1 : 0.4)
     }

@@ -34,7 +34,7 @@ struct RemoteDesktopSheet: View {
                         .background(AppBackground())
                         .navigationTitle("远程桌面")
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(Color.md3Surface, for: .navigationBar)
+                        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("关闭") { dismiss() }
@@ -776,7 +776,7 @@ private struct RemoteSessionScreen: View {
         }
         .padding(.horizontal, 8)
         .frame(minHeight: 48)
-        .background(Color.md3Surface)
+        .background(.ultraThinMaterial)
     }
 
     private var controlBar: some View {
@@ -805,7 +805,7 @@ private struct RemoteSessionScreen: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
         }
-        .background(Color.md3Surface)
+        .background(.ultraThinMaterial)
         .disabled(!session.isConnected)
         .opacity(session.isConnected ? 1 : 0.45)
     }

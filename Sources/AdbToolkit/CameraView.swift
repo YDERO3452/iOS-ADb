@@ -63,7 +63,7 @@ struct CameraSheet: View {
             .background(AppBackground())
             .navigationTitle("RTSP 监控")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.md3Surface, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -545,7 +545,7 @@ private struct CameraEditorView: View {
             .background(AppBackground())
             .navigationTitle(seed.config == nil ? "添加摄像头" : "编辑摄像头")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.md3Surface, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
@@ -874,7 +874,7 @@ private struct CameraPreviewView: View {
         .background(AppBackground())
         .navigationTitle(config.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.md3Surface, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {

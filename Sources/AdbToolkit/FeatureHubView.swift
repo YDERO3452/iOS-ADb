@@ -44,7 +44,7 @@ struct FeatureHubView: View {
                          _ symbol: String, action: @escaping () -> Void) -> some View {
         let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
-        Button(action: action) {
+        return Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
                     .font(.system(size: 19, weight: .medium))
@@ -71,29 +71,7 @@ struct FeatureHubView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .frame(minHeight: 64)
-            .background {
-                ZStack {
-                    cardShape.fill(.ultraThinMaterial)
-                    cardShape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-            }
-            .overlay {
-                cardShape.stroke(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.58), Color.white.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
-                )
-            }
-            .shadow(color: .black.opacity(0.1), radius: 12, y: 6)
+            .md3GlassSurface(cornerRadius: 18)
         }
         .buttonStyle(.plain)
         .contentShape(cardShape)
