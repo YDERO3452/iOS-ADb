@@ -11,7 +11,7 @@
 
 	<!-- pack.py 本地打包时读这里的营销版本并覆盖 build 号；CI 用下面这两个静态值。 -->
 	<key>CFBundleShortVersionString</key>
-	<string>5.3.6</string>
+	<string>5.3.7</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 

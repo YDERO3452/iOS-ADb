@@ -32,6 +32,8 @@ struct AdbView: View {
     /// 日志自动跟随最新；用户往回翻时暂停，点“回到最新”恢复
     @State private var logcatFollow = true
     @State private var showCast = false
+    /// 功能中心 VNC / RDP 入口预选的协议；nil 表示沿用上次草稿
+    @State private var remoteInitialKind: RemoteProtocolKind?
     @State private var showMirror = false
     @State private var showMirrorQuality = false
     @State private var showAbout = false
@@ -295,16 +297,13 @@ struct AdbView: View {
                         } else {
                             deviceList
                             scanStatus
-                            VStack(spacing: 12) {
-                                lanScannerCard
-                                smbCard
-                                sshCard
-                                remoteDesktopCard
-                                printCard
-                                cameraCard
-                                homeAssistantCard
-                                torrentCard
-                            }
+                            FeatureHubView(adb: adb,
+                                           openADB: { adb.showPairing = true },
+                                           openCast: { showCast = true },
+                                           openRemote: { kind in
+                                               remoteInitialKind = kind
+                                               adb.showRemoteDesktop = true
+                                           })
                         }
                         // 已连接时整个未连接区块都不渲染，灰字不会残留
                     }
@@ -331,7 +330,9 @@ struct AdbView: View {
             .sheet(isPresented: $adb.showLANScanner) { LANScannerSheet() }
             .sheet(isPresented: $adb.showSmb) { SmbSheet() }
             .fullScreenCover(isPresented: $adb.showSSH) { SSHSheet() }
-            .fullScreenCover(isPresented: $adb.showRemoteDesktop) { RemoteDesktopSheet() }
+            .fullScreenCover(isPresented: $adb.showRemoteDesktop) {
+                RemoteDesktopSheet(initialKind: remoteInitialKind)
+            }
             .sheet(isPresented: $adb.showPrint) { PrintSheet() }
             .sheet(isPresented: $adb.showCameras) { CameraSheet() }
             .sheet(isPresented: $adb.showHomeAssistant) { HomeAssistantSheet() }
