@@ -16,11 +16,11 @@ struct FeatureHubView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("功能中心")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Text("选择一个独立工具，主机记录会在各页面自动保留")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
 
             LazyVGrid(columns: columns, spacing: 12) {
@@ -42,27 +42,60 @@ struct FeatureHubView: View {
 
     private func feature(_ title: String, _ subtitle: String,
                          _ symbol: String, action: @escaping () -> Void) -> some View {
+        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Color.md3OnPrimaryContainer)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 42, height: 42)
-                    .background(Color.md3PrimaryContainer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Text(title)
-                    .font(MDType.title)
-                    .foregroundStyle(Color.md3OnSurface)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
-                    .lineLimit(1)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .stroke(Color.white.opacity(0.34), lineWidth: 0.7)
+                    }
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(Color.md3ContainerLow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 64)
+            .background {
+                ZStack {
+                    cardShape.fill(.ultraThinMaterial)
+                    cardShape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .overlay {
+                cardShape.stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.58), Color.white.opacity(0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            }
+            .shadow(color: .black.opacity(0.1), radius: 12, y: 6)
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
-                                       shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        .buttonStyle(.plain)
+        .contentShape(cardShape)
     }
 }
