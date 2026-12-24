@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     name: xtool build IPA
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     permissions:
       contents: write
     timeout-minutes: 30
