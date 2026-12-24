@@ -164,13 +164,6 @@ extension Color {
     static let md3Scrim = Color.black.opacity(0.32)
 }
 
-extension View {
-    /// 只给背景形状加阴影，避免文字也被投影
-    func md3Elevation(_ shadow: MDShadow) -> some View {
-        self.shadow(color: shadow.color, radius: shadow.radius, x: 0, y: shadow.y)
-    }
-}
-
 // MARK: - 固定目录
 
 enum AppDirs {
