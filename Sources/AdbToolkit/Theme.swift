@@ -119,6 +119,13 @@ extension UIColor {
 }
 
 extension Color {
+    /// 深浅色双值色（调用点传 hex）。
+    static func appColor(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { trait in
+            UIColor(appHex: trait.userInterfaceStyle == .dark ? dark : light)
+        })
+    }
+
     static let appBackground = Color(uiColor: .systemBackground)
     static let appBackgroundDim = Color(uiColor: .secondarySystemBackground)
     static let appBackgroundBright = Color(uiColor: .systemBackground)
