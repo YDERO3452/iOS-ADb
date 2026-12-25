@@ -35,8 +35,8 @@ struct LANScannerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -47,7 +47,7 @@ struct LANScannerSheet: View {
                         }
                     } label: {
                         Image(systemName: store.isScanning ? "stop.circle" : "arrow.clockwise")
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                     }
                     .accessibilityLabel(store.isScanning ? "停止扫描" : "重新扫描")
                 }
@@ -70,30 +70,30 @@ struct LANScannerSheet: View {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "wifi")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.subtitle)
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                         .fixedSize(horizontal: false, vertical: true)
                     if !store.networkSummary.isEmpty {
                         Text(store.networkSummary)
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                 }
                 Spacer(minLength: 8)
                 if store.isScanning {
-                    MDIndeterminateBar()
+                    AppIndeterminateBar()
                         .frame(width: 36)
                 }
             }
@@ -102,13 +102,13 @@ struct LANScannerSheet: View {
                 if store.progress > 0.01 && store.progress < 0.999 {
                     ProgressView(value: min(max(store.progress, 0), 1))
                         .progressViewStyle(.linear)
-                        .tint(Color.md3Primary)
+                        .tint(Color.appAccent)
                 }
-                MDButton(title: "停止扫描", symbol: "stop.fill", style: .tonal) {
+                AppButton(title: "停止扫描", symbol: "stop.fill", style: .tonal) {
                     store.stopScan()
                 }
             } else if store.didScan {
-                MDButton(title: "重新扫描", symbol: "arrow.clockwise", style: .tonal) {
+                AppButton(title: "重新扫描", symbol: "arrow.clockwise", style: .tonal) {
                     store.startScan()
                 }
             }
@@ -127,87 +127,87 @@ struct LANScannerSheet: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.large, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.large, style: .continuous)
+            .fill(Color.appCard))
     }
 
     private func statPill(_ value: String, _ label: String) -> some View {
         HStack(spacing: 4) {
             Text(value)
-                .font(MDType.label)
-                .foregroundStyle(Color.md3OnSurface)
+                .font(AppType.label)
+                .foregroundStyle(Color.appLabel)
             Text(label)
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .background(Capsule().fill(Color.md3ContainerHigh))
+        .background(Capsule().fill(Color.appCardRaised))
     }
 
     private var permissionNotice: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Color.md3Error)
+                .foregroundStyle(Color.appError)
                 .accessibilityHidden(true)
             Text("本地网络权限被拒绝，Bonjour / WSD / SSDP 结果可能为空；请到系统设置里允许 Adb Toolkit 访问本地网络。")
-                .font(MDType.label)
-                .foregroundStyle(Color.md3OnErrorContainer)
+                .font(AppType.label)
+                .foregroundStyle(Color.appErrorSoftText)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ErrorContainer))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appErrorSoft))
     }
 
     private var scanningCard: some View {
         HStack(alignment: .top, spacing: 12) {
             ProgressView()
-                .tint(Color.md3Primary)
+                .tint(Color.appAccent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.stage.isEmpty ? "正在扫描局域网…" : store.stage)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text("Bonjour（含 TXT）、SSDP、WSD 单播、LLMNR 反向查询和子网端口同时探测，结果按 IP 合并。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 
     private var emptyState: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("没有发现局域网设备")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text(store.statusMessage
                      ?? "确认手机和设备连接同一个 Wi-Fi，路由器未开启 AP 隔离；部分设备会屏蔽端口探测。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 
     // MARK: - 主机列表
@@ -215,9 +215,9 @@ struct LANScannerSheet: View {
     private var hostsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("设备")
-                .font(MDType.labelSmall)
+                .font(AppType.labelSmall)
                 .tracking(0.6)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
             LazyVStack(spacing: 10) {
@@ -238,13 +238,13 @@ struct LANScannerSheet: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(host.hasConnectableService
-                          ? Color.md3PrimaryContainer
-                          : Color.md3ContainerHigh)
+                          ? Color.appAccentSoft
+                          : Color.appCardRaised)
                 Image(systemName: host.primarySymbol)
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(host.hasConnectableService
-                                     ? Color.md3OnPrimaryContainer
-                                     : Color.md3OnSurfaceVariant)
+                                     ? Color.appAccentSoftText
+                                     : Color.appSecondaryLabel)
             }
             .frame(width: 44, height: 44)
             .accessibilityHidden(true)
@@ -252,20 +252,20 @@ struct LANScannerSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(host.displayName)
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if !host.model.isEmpty {
                         Text(host.model)
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else if !host.vendor.isEmpty {
                         Text(host.vendor)
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -274,12 +274,12 @@ struct LANScannerSheet: View {
                     if host.hasName {
                         Text(host.ip)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     if host.services.isEmpty {
                         Text("未发现开放服务")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     } else {
                         let kinds = host.tagKinds
                         ForEach(Array(kinds.prefix(2)), id: \.self) { kind in
@@ -287,8 +287,8 @@ struct LANScannerSheet: View {
                         }
                         if kinds.count > 2 {
                             Text("+\(kinds.count - 2)")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
                     }
                 }
@@ -296,25 +296,25 @@ struct LANScannerSheet: View {
             Spacer(minLength: 4)
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.md3Outline)
+                .foregroundStyle(Color.appStroke)
                 .accessibilityHidden(true)
                 .padding(.top, 4)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
-        .contentShape(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
+        .contentShape(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous))
     }
 
     private func serviceTag(_ kind: LANServiceKind) -> some View {
         Text(kind.tag)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.md3OnSecondaryContainer)
+            .foregroundStyle(Color.appSecondarySoftText)
             .padding(.horizontal, 6)
             .frame(height: 18)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.md3SecondaryContainer))
+                .fill(Color.appSecondarySoft))
     }
 
     private func hostAccessibility(_ host: LANHost) -> String {
@@ -333,11 +333,11 @@ struct LANScannerSheet: View {
 
     private var scanningFooter: some View {
         HStack(spacing: 10) {
-            MDIndeterminateBar()
+            AppIndeterminateBar()
                 .frame(width: 40)
             Text(store.stage.isEmpty ? "仍在扫描，列表会继续更新…" : store.stage)
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
@@ -357,12 +357,12 @@ private struct LANHostDetailView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
                 headerCard
-                MDSection("开放服务", footer: servicesFooter) {
+                AppSection("开放服务", footer: servicesFooter) {
                     if host.sortedServices.isEmpty {
                         emptyServices
                     } else {
                         ForEach(Array(host.sortedServices.enumerated()), id: \.element.id) { index, service in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             serviceRow(service)
                         }
                     }
@@ -393,13 +393,13 @@ private struct LANHostDetailView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(host.hasConnectableService
-                              ? Color.md3PrimaryContainer
-                              : Color.md3ContainerHigh)
+                              ? Color.appAccentSoft
+                              : Color.appCardRaised)
                     Image(systemName: host.primarySymbol)
                         .font(.system(size: 24, weight: .medium))
                         .foregroundStyle(host.hasConnectableService
-                                         ? Color.md3OnPrimaryContainer
-                                         : Color.md3OnSurfaceVariant)
+                                         ? Color.appAccentSoftText
+                                         : Color.appSecondaryLabel)
                 }
                 .frame(width: 56, height: 56)
                 .accessibilityHidden(true)
@@ -407,35 +407,35 @@ private struct LANHostDetailView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(host.displayName)
                         .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(2)
                     Text(host.ip)
                         .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     if !host.model.isEmpty {
                         Text(host.model)
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(2)
                     }
                     if !host.vendor.isEmpty || !host.mac.isEmpty {
                         Text([host.vendor, host.mac].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     HStack(spacing: 4) {
                         Text("名称来源")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                         Text(host.nameSource?.title ?? "IP")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color.md3OnSecondaryContainer)
+                            .foregroundStyle(Color.appSecondarySoftText)
                             .padding(.horizontal, 6)
                             .frame(height: 18)
                             .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.md3SecondaryContainer))
+                                .fill(Color.appSecondarySoft))
                     }
                 }
                 Spacer(minLength: 0)
@@ -450,24 +450,24 @@ private struct LANHostDetailView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.large, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.large, style: .continuous)
+            .fill(Color.appCard))
     }
 
     private var emptyServices: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("没有发现开放服务")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text("主机在线，但探测列表里的端口没有响应；可能被防火墙拦截，或服务不在常见端口。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -479,10 +479,10 @@ private struct LANHostDetailView: View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.md3ContainerHigh)
+                    .fill(Color.appCardRaised)
                 Image(systemName: service.kind.symbol)
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             .frame(width: 40, height: 40)
             .accessibilityHidden(true)
@@ -490,18 +490,18 @@ private struct LANHostDetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(service.title)
-                        .font(MDType.bodyStrong)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
                     if let port = service.port {
                         Text(":\(port)")
-                            .font(MDType.mono)
-                            .foregroundStyle(Color.md3Primary)
+                            .font(AppType.mono)
+                            .foregroundStyle(Color.appAccent)
                     }
                 }
                 if !service.detailText.isEmpty {
                     Text(service.detailText)
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(2)
                         .truncationMode(.middle)
                 }
@@ -523,9 +523,9 @@ private struct LANHostDetailView: View {
     @ViewBuilder
     private func actionButton(for service: LANService) -> some View {
         if let request = LANConnectRequest.make(service: service, host: host.ip) {
-            MDTextAction(request.actionTitle) { connectTarget = request }
+            AppTextAction(request.actionTitle) { connectTarget = request }
         } else if service.kind.isWeb, let url = webURL(for: service) {
-            MDTextAction("打开") { openURL(url) }
+            AppTextAction("打开") { openURL(url) }
         }
     }
 
@@ -559,20 +559,20 @@ private struct LANHostDetailView: View {
     private func sourceChip(_ source: LANDiscoverySource) -> some View {
         Text(source.title)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.md3OnSecondaryContainer)
+            .foregroundStyle(Color.appSecondarySoftText)
             .padding(.horizontal, 7)
             .frame(height: 18)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.md3SecondaryContainer))
+                .fill(Color.appSecondarySoft))
     }
 
     private func smallSourceTag(_ source: LANDiscoverySource) -> some View {
         Text(source.title)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.md3OnSurfaceVariant)
+            .foregroundStyle(Color.appSecondaryLabel)
             .padding(.horizontal, 5)
             .frame(height: 16)
             .background(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(Color.md3ContainerHigh))
+                .fill(Color.appCardRaised))
     }
 }

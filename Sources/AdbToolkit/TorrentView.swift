@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - 磁力 / 种子下载界面（MD3）
+// MARK: - 磁力 / 种子下载界面（系统原生）
 
 struct TorrentSheet: View {
     @StateObject private var store = TorrentStore()
@@ -21,7 +21,7 @@ struct TorrentSheet: View {
                     jobsSection
                     notesSection
                     if let notice = store.notice {
-                        MDToast(text: notice)
+                        AppToast(text: notice)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -35,8 +35,8 @@ struct TorrentSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }
@@ -49,16 +49,16 @@ struct TorrentSheet: View {
                 }
             }
         }
-        .md3Dialog(
+        .appDialog(
             title: store.error == nil ? "提示" : "下载提示",
             message: store.error ?? "",
             isPresented: Binding(
                 get: { store.error != nil },
                 set: { if !$0 { store.error = nil } }
             ),
-            actions: [MDDialogAction(title: "好") { store.error = nil }]
+            actions: [AppDialogAction(title: "好") { store.error = nil }]
         )
-        .md3Dialog(
+        .appDialog(
             title: "删除任务",
             message: pendingRemoval.map {
                 "删除「\($0.name)」？可以只移除任务保留已下载文件，或把任务目录里的文件一起删掉。"
@@ -68,14 +68,14 @@ struct TorrentSheet: View {
                 set: { if !$0 { pendingRemoval = nil } }
             ),
             actions: [
-                MDDialogAction(title: "取消") { pendingRemoval = nil },
-                MDDialogAction(title: "保留文件") {
+                AppDialogAction(title: "取消") { pendingRemoval = nil },
+                AppDialogAction(title: "保留文件") {
                     if let job = pendingRemoval {
                         store.remove(job, deleteFiles: false)
                     }
                     pendingRemoval = nil
                 },
-                MDDialogAction(title: "删除任务和文件", destructive: true) {
+                AppDialogAction(title: "删除任务和文件", destructive: true) {
                     if let job = pendingRemoval {
                         store.remove(job, deleteFiles: true)
                     }
@@ -93,42 +93,42 @@ struct TorrentSheet: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("磁力 / 种子下载")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("粘贴磁力链接或选择 .torrent 文件，下载到 App 文件区")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text("iOS 不允许 App 在后台持续跑 BT 下载；离开本页会暂停任务。请保持 App 在前台，下载文件保留在「文件」App → Adb Toolkit → Torrents。")
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 
     private var addSection: some View {
-        MDSection("添加任务",
+        AppSection("添加任务",
                   footer: "支持 magnet:?xt=urn:btih:...（40 位十六进制或 32 位 Base32）和 .torrent 文件。磁力没带 tracker 时会补一组公共 tracker 用于发现 peer。") {
             VStack(alignment: .leading, spacing: 12) {
-                MDFilledField(label: "磁力链接", placeholder: "magnet:?xt=urn:btih:...",
+                AppFilledField(label: "磁力链接", placeholder: "magnet:?xt=urn:btih:...",
                               text: $magnetText, keyboard: .asciiCapable, mono: true)
                 HStack(spacing: 10) {
-                    MDButton(title: store.adding ? "添加中…" : "添加磁力",
+                    AppButton(title: store.adding ? "添加中…" : "添加磁力",
                              symbol: "link", style: .filled) {
                         let value = magnetText
                         Task {
@@ -139,14 +139,14 @@ struct TorrentSheet: View {
                         }
                     }
                     .disabled(store.adding || magnetText.trimmingCharacters(in: .whitespaces).isEmpty)
-                    MDButton(title: "选择种子", symbol: "doc.badge.plus", style: .tonal) {
+                    AppButton(title: "选择种子", symbol: "doc.badge.plus", style: .tonal) {
                         showPicker = true
                     }
                     .disabled(store.adding)
                     Spacer(minLength: 0)
                 }
                 HStack(spacing: 10) {
-                    MDTextAction("粘贴剪贴板") {
+                    AppTextAction("粘贴剪贴板") {
                         if let text = UIPasteboard.general.string, !text.isEmpty {
                             magnetText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         } else {
@@ -161,12 +161,12 @@ struct TorrentSheet: View {
     }
 
     private var jobsSection: some View {
-        MDSection("任务", footer: store.jobs.isEmpty ? nil : "下载过程中点任务右侧按钮可暂停/继续；长按可删除任务。") {
+        AppSection("任务", footer: store.jobs.isEmpty ? nil : "下载过程中点任务右侧按钮可暂停/继续；长按可删除任务。") {
             if store.jobs.isEmpty {
-                MDRow("还没有下载任务", symbol: "tray") { EmptyView() }
+                AppRow("还没有下载任务", symbol: "tray") { EmptyView() }
             } else {
                 ForEach(Array(store.jobs.enumerated()), id: \.element.id) { index, job in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     jobRow(job)
                 }
             }
@@ -183,28 +183,28 @@ struct TorrentSheet: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(job.name)
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(2)
                         .truncationMode(.middle)
                     Text("\(job.phase.title) · \(job.sourceLabel)")
-                        .font(MDType.labelSmall)
+                        .font(AppType.labelSmall)
                         .foregroundStyle(job.phase == .error
-                                         ? Color.md3Error : Color.md3OnSurfaceVariant)
+                                         ? Color.appError : Color.appSecondaryLabel)
                         .lineLimit(1)
                     Text(verbatim: job.infoHash.isEmpty ? "" : String(job.infoHash.prefix(16)) + "…")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                MDTextAction(buttonTitle(for: job)) {
+                AppTextAction(buttonTitle(for: job)) {
                     store.togglePause(job)
                 }
             }
 
             if job.phase == .metadata || job.phase == .preparing {
-                MDIndeterminateBar()
+                AppIndeterminateBar()
             } else {
                 ProgressView(value: min(max(job.progress, 0), 1))
                     .progressViewStyle(.linear)
@@ -213,18 +213,18 @@ struct TorrentSheet: View {
 
             HStack(spacing: 10) {
                 Text("\(Int((min(max(job.progress, 0), 1)) * 100))%")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appLabel)
                 if job.total > 0 {
                     Text("\(FileFormat.size(UInt64(max(job.downloaded, 0)))) / \(FileFormat.size(UInt64(max(job.total, 0))))")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                 }
                 Spacer(minLength: 6)
                 if job.phase == .downloading || job.phase == .seeding {
                     Text("↓\(FileFormat.size(UInt64(max(job.downloadRate, 0))))/s · \(job.peers) 节点")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 }
             }
@@ -232,15 +232,15 @@ struct TorrentSheet: View {
                 Text(job.files.count == 1
                      ? job.files[0]
                      : "\(job.files.count) 个文件：\(job.files.prefix(3).joined(separator: "、"))\(job.files.count > 3 ? "…" : "")")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(2)
                     .truncationMode(.middle)
             }
             if let message = job.errorMessage, !message.isEmpty {
                 Text(message)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3Error)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appError)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -257,14 +257,14 @@ struct TorrentSheet: View {
     }
 
     private var notesSection: some View {
-        MDSection("说明") {
+        AppSection("说明") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("引擎：SwiftTorrent（纯 Swift BitTorrent 实现，README 声明 MIT）。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                 Text("未包含 DHT peer 发现；磁力任务需要 tracker 或补的公共 tracker 才能找到节点。只下载你有权下载的内容；App 不做任何内容索引或上传。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
@@ -289,10 +289,10 @@ struct TorrentSheet: View {
 
     private func color(for phase: TorrentJobPhase) -> Color {
         switch phase {
-        case .downloading, .preparing, .metadata: return Color.md3Primary
-        case .seeding: return Color.md3Tertiary
-        case .error: return Color.md3Error
-        case .paused, .stopped: return Color.md3OnSurfaceVariant
+        case .downloading, .preparing, .metadata: return Color.appAccent
+        case .seeding: return Color.appTertiary
+        case .error: return Color.appError
+        case .paused, .stopped: return Color.appSecondaryLabel
         }
     }
 }

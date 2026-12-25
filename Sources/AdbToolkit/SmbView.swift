@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - SMB 局域网文件界面（MD3）
+// MARK: - SMB 局域网文件界面（系统原生）
 //
 // 主机列表/手动 IP → 登录（含匿名）→ 共享 → 目录（面包屑/搜索/配置文件过滤）
 // → 文本预览 / 下载到本机 / 分享导出。
@@ -42,19 +42,19 @@ struct SmbSheet: View {
                             store.backToShares()
                         } label: {
                             Image(systemName: "chevron.left")
-                                .foregroundStyle(Color.md3Primary)
+                                .foregroundStyle(Color.appAccent)
                         }
                         .accessibilityLabel("返回共享列表")
                     } else if store.connected != nil {
                         Button("断开") { store.disconnect() }
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3Primary)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appAccent)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }
@@ -113,7 +113,7 @@ private struct SmbConnectView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         hostsSection
                         HStack {
-                            MDButton(title: store.scanning ? "停止扫描" : "重新扫描",
+                            AppButton(title: store.scanning ? "停止扫描" : "重新扫描",
                                      symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
                                      style: .tonal) {
                                 if store.scanning { store.stopScan() } else { store.startScan() }
@@ -150,18 +150,18 @@ private struct SmbConnectView: View {
     // MARK: 收藏 / 最近连接
 
     private var favoritesSection: some View {
-        MDSection("收藏", footer: "点主机进入编辑；点星标取消收藏，长按可编辑或删除") {
+        AppSection("收藏", footer: "点主机进入编辑；点星标取消收藏，长按可编辑或删除") {
             ForEach(Array(store.favorites.enumerated()), id: \.element.id) { index, recent in
-                if index > 0 { MDDivider() }
+                if index > 0 { AppDivider() }
                 connectionRow(recent, symbol: "star.fill")
             }
         }
     }
 
     private var recentsSection: some View {
-        MDSection("最近连接", footer: "点主机进入编辑；点星标加入收藏，长按可编辑或删除") {
+        AppSection("最近连接", footer: "点主机进入编辑；点星标加入收藏，长按可编辑或删除") {
             ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
-                if index > 0 { MDDivider() }
+                if index > 0 { AppDivider() }
                 connectionRow(recent, symbol: "clock.arrow.circlepath")
             }
         }
@@ -199,7 +199,7 @@ private struct SmbConnectView: View {
                 Image(systemName: store.isFavorite(recent) ? "star.fill" : "star")
                     .font(.system(size: 18))
                     .foregroundStyle(store.isFavorite(recent)
-                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                                     ? Color.appAccent : Color.appSecondaryLabel)
                     .frame(width: 44, height: 56)
                     .contentShape(Rectangle())
             }
@@ -212,23 +212,23 @@ private struct SmbConnectView: View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(recent.label)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(recent.anonymous ? "匿名登录" : "使用已保存的密码")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .accessibilityHidden(true)
         }
         .padding(.leading, 16)
@@ -240,14 +240,14 @@ private struct SmbConnectView: View {
     // MARK: 局域网主机
 
     private var hostsSection: some View {
-        MDSection("网络上的电脑", footer: hostFooter) {
+        AppSection("网络上的电脑", footer: hostFooter) {
             if store.scanning && store.discovered.isEmpty {
                 scanningStatus
             } else if store.discovered.isEmpty {
                 emptyHosts
             } else {
                 ForEach(Array(store.discovered.enumerated()), id: \.element.id) { index, found in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     Button {
                         enter(found)
                     } label: {
@@ -259,7 +259,7 @@ private struct SmbConnectView: View {
                     .accessibilityHint("直接进入，需要账号时再填")
                 }
                 if store.scanning {
-                    MDDivider()
+                    AppDivider()
                     scanningStatus
                 }
             }
@@ -270,27 +270,27 @@ private struct SmbConnectView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 ProgressView()
-                    .tint(Color.md3Primary)
+                    .tint(Color.appAccent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.scanTotal > 0
                          ? "正在查找电脑 \(store.scanScanned)/\(store.scanTotal)"
                          : "正在查找电脑…")
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appLabel)
                     Text(store.discovered.isEmpty
                          ? "同时用 WS-Discovery、NetBIOS、mDNS 和 445 端口扫描"
                          : "已发现 \(store.discovered.count) 台电脑")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                 }
                 Spacer(minLength: 0)
             }
             if store.scanTotal > 0 {
                 ProgressView(value: min(max(store.scanProgress, 0), 1))
                     .progressViewStyle(.linear)
-                    .tint(Color.md3Primary)
+                    .tint(Color.appAccent)
             } else {
-                MDIndeterminateBar()
+                AppIndeterminateBar()
             }
         }
         .padding(16)
@@ -300,16 +300,16 @@ private struct SmbConnectView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(emptyHostsTitle)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text(emptyHostsDetail)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -337,31 +337,31 @@ private struct SmbConnectView: View {
         HStack(spacing: 12) {
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 24))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .frame(width: 36, height: 36)
-                .background(RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)
-                    .fill(Color.md3SecondaryContainer))
+                .background(RoundedRectangle(cornerRadius: AppShape.small, style: .continuous)
+                    .fill(Color.appSecondarySoft))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(found.displayName)
-                    .font(MDType.bodyStrong)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(found.subtitle)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
             if connectingRow == found.id {
                 ProgressView()
-                    .tint(Color.md3Primary)
+                    .tint(Color.appAccent)
             } else {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .accessibilityHidden(true)
             }
         }
@@ -373,48 +373,48 @@ private struct SmbConnectView: View {
     // MARK: 账号展开 / 手动连接
 
     private var accountSection: some View {
-        MDSection("填写账号",
+        AppSection("填写账号",
                   footer: "需要账号时填写；密码只保存在本机。") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle")
                         .font(.system(size: 22))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 28)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("进入 \(host.isEmpty ? "这台电脑" : host)")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text("这台电脑需要账号密码")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     Spacer(minLength: 0)
                 }
 
-                MDFilledField(label: "电脑 IP / 电脑名", placeholder: "192.168.1.10 或 Y30296",
+                AppFilledField(label: "电脑 IP / 电脑名", placeholder: "192.168.1.10 或 Y30296",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
-                MDFilledField(label: "账号", placeholder: "用户名", text: $username)
-                MDFilledField(label: "密码", placeholder: "密码",
+                AppFilledField(label: "账号", placeholder: "用户名", text: $username)
+                AppFilledField(label: "密码", placeholder: "密码",
                               text: $password, secure: true)
-                MDFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
+                AppFilledField(label: "域 / 工作组（可空）", placeholder: "WORKGROUP",
                               text: $domain)
-                MDFilledField(label: "共享名（可空）", placeholder: "留空列出共享，或填 Users、D$",
+                AppFilledField(label: "共享名（可空）", placeholder: "留空列出共享，或填 Users、D$",
                               text: $shareName)
 
                 connectingIndicator
 
                 HStack(spacing: 12) {
-                    MDButton(title: store.connecting ? "连接中…" : "用账号连接",
+                    AppButton(title: store.connecting ? "连接中…" : "用账号连接",
                              symbol: "network", style: .filled) {
                         connectWithAccount()
                     }
                     .disabled(store.connecting || trimmedHost.isEmpty)
                     Spacer(minLength: 0)
-                    MDTextAction("收起", tint: Color.md3OnSurfaceVariant) {
+                    AppTextAction("收起", tint: Color.appSecondaryLabel) {
                         withAnimation { showAccount = false }
                     }
                 }
@@ -424,14 +424,14 @@ private struct SmbConnectView: View {
     }
 
     private var manualSection: some View {
-        MDSection("手动连接",
+        AppSection("手动连接",
                   footer: "填电脑名或 IP；端口默认 445，可写 IP:端口。") {
             VStack(alignment: .leading, spacing: 12) {
-                MDFilledField(label: "电脑名或 IP", placeholder: "192.168.1.10 或 Y30296",
+                AppFilledField(label: "电脑名或 IP", placeholder: "192.168.1.10 或 Y30296",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
                 connectingIndicator
                 HStack(spacing: 12) {
-                    MDButton(title: store.connecting ? "进入中…" : "直接进入",
+                    AppButton(title: store.connecting ? "进入中…" : "直接进入",
                              symbol: "network", style: .filled) {
                         connectAnonymouslyFromManual()
                     }
@@ -439,11 +439,11 @@ private struct SmbConnectView: View {
                     Spacer(minLength: 0)
                 }
                 if !showAccount {
-                    MDTextAction("用账号密码", tint: Color.md3Primary) {
+                    AppTextAction("用账号密码", tint: Color.appAccent) {
                         withAnimation { showAccount = true }
                     }
                 }
-                MDTextAction("保存主机", tint: Color.md3Primary) {
+                AppTextAction("保存主机", tint: Color.appAccent) {
                     store.saveHost(currentRecent)
                 }
             }
@@ -455,15 +455,15 @@ private struct SmbConnectView: View {
     private var connectingIndicator: some View {
         if store.connecting {
             VStack(alignment: .leading, spacing: 8) {
-                MDIndeterminateBar()
+                AppIndeterminateBar()
                 HStack(spacing: 8) {
                     Text("正在进入 \(store.connectingHost ?? trimmedHost)…（最多 10 秒）")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    MDTextAction("取消", tint: Color.md3Error) {
+                    AppTextAction("取消", tint: Color.appError) {
                         store.cancelConnect()
                     }
                 }
@@ -565,22 +565,22 @@ private struct SmbSharesView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "desktopcomputer")
                             .font(.system(size: 24))
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                             .frame(width: 40, height: 40)
-                            .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-                                .fill(Color.md3SecondaryContainer))
+                            .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+                                .fill(Color.appSecondarySoft))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.connectedTitle ?? conn.host)
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Text(conn.anonymous
                                  ? "Guest · \(conn.host)"
                                  : "\(conn.username)@\(conn.host)")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -588,7 +588,7 @@ private struct SmbSharesView: View {
                     }
                     .padding(.horizontal, 4)
                 }
-                MDSection("共享文件夹",
+                AppSection("共享文件夹",
                           footer: store.shares.isEmpty
                             ? "没有列出共享。可在下面填共享名（隐藏共享带 $）。"
                             : "点文件夹进入。") {
@@ -596,38 +596,38 @@ private struct SmbSharesView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.badge.questionmark")
                                 .font(.system(size: 22))
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .frame(width: 32)
                                 .accessibilityHidden(true)
                             Text("没有列出共享")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
                         .frame(minHeight: 56)
                     } else {
                         ForEach(Array(store.shares.enumerated()), id: \.element.id) { index, share in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             Button {
                                 Task { await store.openShare(share) }
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "folder.fill")
                                         .font(.system(size: 22))
-                                        .foregroundStyle(Color.md3Primary)
+                                        .foregroundStyle(Color.appAccent)
                                         .frame(width: 32)
                                         .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(share.name)
-                                            .font(MDType.bodyStrong)
-                                            .foregroundStyle(Color.md3OnSurface)
+                                            .font(AppType.bodyStrong)
+                                            .foregroundStyle(Color.appLabel)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         if !share.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             Text(share.comment)
-                                                .font(MDType.labelSmall)
-                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .font(AppType.labelSmall)
+                                                .foregroundStyle(Color.appSecondaryLabel)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
                                         }
@@ -635,11 +635,11 @@ private struct SmbSharesView: View {
                                     Spacer(minLength: 8)
                                     if store.loadingDirectory {
                                         ProgressView()
-                                            .tint(Color.md3Primary)
+                                            .tint(Color.appAccent)
                                     } else {
                                         Image(systemName: "chevron.right")
                                             .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .foregroundStyle(Color.appSecondaryLabel)
                                             .accessibilityHidden(true)
                                     }
                                 }
@@ -652,11 +652,11 @@ private struct SmbSharesView: View {
                         }
                     }
                 }
-                MDSection("手动打开共享", footer: "只填共享名；隐藏共享带 $。") {
+                AppSection("手动打开共享", footer: "只填共享名；隐藏共享带 $。") {
                     VStack(alignment: .leading, spacing: 12) {
-                        MDFilledField(label: "共享名", placeholder: "Users 或 D$", text: $manualShare)
+                        AppFilledField(label: "共享名", placeholder: "Users 或 D$", text: $manualShare)
                         HStack {
-                            MDButton(title: store.loadingDirectory ? "打开中…" : "打开共享",
+                            AppButton(title: store.loadingDirectory ? "打开中…" : "打开共享",
                                      symbol: "folder", style: .filled) {
                                 let name = trimmedManualShare
                                 guard !name.isEmpty else { return }
@@ -701,15 +701,15 @@ private struct SmbDirectoryView: View {
         let visibleEntries = Array(allEntries.prefix(visibleCount))
         VStack(spacing: 10) {
             breadcrumbs
-            MDSearchField(text: $query, placeholder: "在当前目录搜索文件名")
+            AppSearchField(text: $query, placeholder: "在当前目录搜索文件名")
                 .padding(.horizontal, 16)
             HStack(spacing: 8) {
-                MDChip(title: "配置文件", selected: configOnly) {
+                AppChip(title: "配置文件", selected: configOnly) {
                     configOnly.toggle()
                     visibleCount = 200
                 }
                 ForEach(SmbSort.allCases, id: \.self) { option in
-                    MDChip(title: option.rawValue, selected: sort == option) {
+                    AppChip(title: option.rawValue, selected: sort == option) {
                         sort = option
                     }
                 }
@@ -718,7 +718,7 @@ private struct SmbDirectoryView: View {
                     Task { await store.loadDirectory(path: store.currentPath) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                         .frame(width: 36, height: 36)
                 }
                 .accessibilityLabel("刷新")
@@ -728,15 +728,15 @@ private struct SmbDirectoryView: View {
             if selecting {
                 HStack(spacing: 8) {
                     Text("已选 \(selectedEntries.count) 项")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    MDChip(title: "全选", selected: false) { selectAll() }
-                    MDChip(title: "清空", selected: false) {
+                    AppChip(title: "全选", selected: false) { selectAll() }
+                    AppChip(title: "清空", selected: false) {
                         selection.removeAll()
                     }
-                    MDButton(title: "打包", symbol: "archivebox", style: .filled) {
+                    AppButton(title: "打包", symbol: "archivebox", style: .filled) {
                         startPack(selectedEntries)
                     }
                     .disabled(selectedEntries.isEmpty
@@ -750,19 +750,19 @@ private struct SmbDirectoryView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
                         ProgressView(value: store.downloadProgress)
-                            .tint(Color.md3Primary)
+                            .tint(Color.appAccent)
                             .accessibilityLabel("下载进度")
                         Text("\(Int(store.downloadProgress * 100))%")
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                         Button("取消") { store.cancelDownload() }
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3Error)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appError)
                     }
                     Text(downloadHeadline(name))
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -774,23 +774,23 @@ private struct SmbDirectoryView: View {
                     HStack(spacing: 10) {
                         if pack.phase == .downloading {
                             ProgressView(value: pack.fraction)
-                                .tint(Color.md3Primary)
+                                .tint(Color.appAccent)
                         } else {
                             ProgressView()
-                                .tint(Color.md3Primary)
+                                .tint(Color.appAccent)
                         }
                         Text(packHeadline(pack))
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                         Button("取消") { store.cancelPack() }
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3Error)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appError)
                     }
                     if pack.phase == .downloading, !pack.currentItem.isEmpty {
                         Text(pack.currentItem)
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -808,15 +808,15 @@ private struct SmbDirectoryView: View {
                     Image(systemName: query.isEmpty && !configOnly
                           ? "folder" : "magnifyingglass")
                         .font(.system(size: 28))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Text(query.isEmpty && !configOnly
                          ? "空目录" : "没有匹配的文件")
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     if configOnly {
                         Text("已开启「配置文件」过滤，只显示配置类扩展名")
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
                 Spacer()
@@ -827,7 +827,7 @@ private struct SmbDirectoryView: View {
                             row(entry)
                         }
                         if allEntries.count > visibleCount {
-                            MDButton(title: "加载更多（\(visibleCount)/\(allEntries.count)）",
+                            AppButton(title: "加载更多（\(visibleCount)/\(allEntries.count)）",
                                      style: .tonal) {
                                 visibleCount += 200
                             }
@@ -889,7 +889,7 @@ private struct SmbDirectoryView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                 }
                 .accessibilityLabel("目录菜单")
             }
@@ -905,11 +905,11 @@ private struct SmbDirectoryView: View {
         .overlay(alignment: .bottom) {
             if let toast {
                 Text(toast)
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appLabel)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.md3ContainerHigh))
+                    .background(Capsule().fill(Color.appCardRaised))
                     .padding(.bottom, 20)
             }
         }
@@ -922,15 +922,15 @@ private struct SmbDirectoryView: View {
                     if idx > 0 {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     Button(crumb.label) {
                         visibleCount = 200
                         Task { await store.loadDirectory(path: crumb.path) }
                     }
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .foregroundStyle(idx == store.breadcrumbs.count - 1
-                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                                     ? Color.appAccent : Color.appSecondaryLabel)
                     .lineLimit(1)
                 }
             }
@@ -964,18 +964,18 @@ private struct SmbDirectoryView: View {
                       : (entry.isConfigFile ? "doc.text.fill" : "doc"))
                     .font(.system(size: 22))
                     .foregroundStyle(entry.isDirectory || entry.isConfigFile
-                                     ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                                     ? Color.appAccent : Color.appSecondaryLabel)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.name)
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if !entry.isDirectory {
                         Text(subtitle(entry))
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
                 Spacer()
@@ -984,19 +984,19 @@ private struct SmbDirectoryView: View {
                           ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 22))
                         .foregroundStyle(selection.contains(entry.name)
-                                         ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                                         ? Color.appAccent : Color.appSecondaryLabel)
                 } else if entry.isDirectory {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background {
                 if selecting && selection.contains(entry.name) {
-                    RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-                        .fill(Color.md3SecondaryContainer)
+                    RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+                        .fill(Color.appSecondarySoft)
                 }
             }
             .contentShape(Rectangle())
@@ -1169,13 +1169,13 @@ private struct SmbPreviewView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             if truncated {
                                 Text("文件较大，只预览前 256KB。完整内容请下载后查看。")
-                                    .font(MDType.label)
-                                    .foregroundStyle(Color.md3Error)
+                                    .font(AppType.label)
+                                    .foregroundStyle(Color.appError)
                             }
                             // 长文本不开整段 textSelection，sheet 会卡死（仓库规矩）
                             Text(text.isEmpty ? "（空文件）" : text)
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appLabel)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(16)
@@ -1184,12 +1184,12 @@ private struct SmbPreviewView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 28))
-                            .foregroundStyle(Color.md3Error)
+                            .foregroundStyle(Color.appError)
                         Text(loadError)
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .multilineTextAlignment(.center)
-                        MDButton(title: "重试", style: .tonal) { load() }
+                        AppButton(title: "重试", style: .tonal) { load() }
                     }
                     .padding(24)
                 } else {
@@ -1209,7 +1209,7 @@ private struct SmbPreviewView: View {
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.up")
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                     }
                     .disabled(store.packProgress != nil
                               || store.downloadingName != nil)
@@ -1217,8 +1217,8 @@ private struct SmbPreviewView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }

@@ -12,14 +12,14 @@ struct QueueSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("播放队列")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
-                MDTextAction("清空", tint: Color.md3OnSurfaceVariant) {
+                AppTextAction("清空", tint: Color.appSecondaryLabel) {
                     if model.isCasting { Task { await model.stopCasting() } }
                     model.queue.removeAll()
                 }
-                MDIconAction("xmark", "关闭") { dismiss() }
+                AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -27,16 +27,16 @@ struct QueueSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    MDSection("共 \(model.queue.count) 条") {
+                    AppSection("共 \(model.queue.count) 条") {
                         if model.queue.isEmpty {
                             Text("队列是空的")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .padding(14)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         ForEach(Array(model.queue.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             queueRow(item)
                         }
                     }
@@ -53,25 +53,25 @@ struct QueueSheet: View {
         HStack(spacing: 12) {
             Image(systemName: Self.icon(item.kind))
                 .font(.system(size: 15))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                 Text(Self.kindLabel(item.kind))
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 8)
             let playing = model.queueIndex == model.queue.firstIndex(where: { $0.id == item.id })
             if playing {
                 Image(systemName: "speaker.wave.2.fill")
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.md3Primary)
+                    .foregroundStyle(Color.appAccent)
             }
-            MDIconButton(symbol: "xmark", size: 32, style: .plain, tint: Color.md3OnSurfaceVariant) {
+            AppIconButton(symbol: "xmark", size: 32, style: .plain, tint: Color.appSecondaryLabel) {
                 if let index = model.queue.firstIndex(where: { $0.id == item.id }) {
                     model.removeQueueItem(at: IndexSet(integer: index))
                 }
@@ -127,10 +127,10 @@ struct URLCastSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("网址直投")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
-                MDIconAction("xmark", "关闭") { dismiss() }
+                AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -138,13 +138,13 @@ struct URLCastSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    MDSection(footer: "电视能直接访问这个网址时才能播；内网地址、需要登录或 DRM 保护的内容不保证成功。") {
+                    AppSection(footer: "电视能直接访问这个网址时才能播；内网地址、需要登录或 DRM 保护的内容不保证成功。") {
                         fieldRow("网址", text: $url, placeholder: "http(s)://…", keyboard: .URL)
-                        MDDivider()
+                        AppDivider()
                         fieldRow("标题", text: $title, placeholder: "可留空", keyboard: .default)
                     }
 
-                    MDButton(title: "投屏", symbol: "play.fill", style: .filled) {
+                    AppButton(title: "投屏", symbol: "play.fill", style: .filled) {
                         let u = url
                         let t = title
                         dismiss()
@@ -164,11 +164,11 @@ struct URLCastSheet: View {
                           placeholder: String, keyboard: UIKeyboardType) -> some View {
         HStack(spacing: 10) {
             Text(label)
-                .font(MDType.body)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.body)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 44, alignment: .leading)
             TextField(placeholder, text: text)
-                .font(MDType.body)
+                .font(AppType.body)
                 .keyboardType(keyboard)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -198,10 +198,10 @@ struct WebDAVSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("WebDAV")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
-                MDIconAction("xmark", "关闭") { dismiss() }
+                AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -210,17 +210,17 @@ struct WebDAVSheet: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 12) {
-                        MDFilledField(label: "地址", placeholder: "https://dav.example.com",
+                        AppFilledField(label: "地址", placeholder: "https://dav.example.com",
                                       text: $host, keyboard: .URL)
-                        MDFilledField(label: "用户名", placeholder: "可留空", text: $user)
-                        MDFilledField(label: "密码", placeholder: "可留空", text: $pass, secure: true)
+                        AppFilledField(label: "用户名", placeholder: "可留空", text: $user)
+                        AppFilledField(label: "密码", placeholder: "可留空", text: $pass, secure: true)
                         HStack(spacing: 8) {
-                            MDButton(title: loading ? "连接中…" : "浏览", style: .filled) {
+                            AppButton(title: loading ? "连接中…" : "浏览", style: .filled) {
                                 Task { await browse() }
                             }
                             .disabled(loading || host.trimmingCharacters(in: .whitespaces).isEmpty)
                             if !path.isEmpty {
-                                MDTextAction("上级", tint: Color.md3Primary) {
+                                AppTextAction("上级", tint: Color.appAccent) {
                                     path = parent(path)
                                     Task { await browse() }
                                 }
@@ -234,15 +234,15 @@ struct WebDAVSheet: View {
 
                     if let errorText {
                         Text(errorText)
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3Error)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appError)
                             .padding(.horizontal, 4)
                     }
 
                     if !entries.isEmpty {
-                        MDSection(path.isEmpty ? "根目录" : path) {
+                        AppSection(path.isEmpty ? "根目录" : path) {
                             ForEach(Array(entries.enumerated()), id: \.element.name) { index, entry in
-                                if index > 0 { MDDivider() }
+                                if index > 0 { AppDivider() }
                                 Button {
                                     if entry.isDirectory {
                                         path = join(path, entry.name)
@@ -254,17 +254,17 @@ struct WebDAVSheet: View {
                                     HStack(spacing: 10) {
                                         Image(systemName: entry.isDirectory ? "folder" : "doc.text")
                                             .font(.system(size: 14))
-                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .foregroundStyle(Color.appSecondaryLabel)
                                             .frame(width: 24)
                                         Text(entry.name)
-                                            .font(MDType.body)
-                                            .foregroundStyle(Color.md3OnSurface)
+                                            .font(AppType.body)
+                                            .foregroundStyle(Color.appLabel)
                                             .lineLimit(1)
                                         Spacer()
                                         if entry.isDirectory {
                                             Image(systemName: "chevron.right")
                                                 .font(.system(size: 11))
-                                                .foregroundStyle(Color.md3Outline)
+                                                .foregroundStyle(Color.appStroke)
                                         }
                                     }
                                     .padding(.horizontal, 14)
@@ -356,11 +356,11 @@ struct TargetPickerSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("投到")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
                 if !model.targetDevices.isEmpty {
-                    MDTextAction("全不选", tint: Color.md3Error) {
+                    AppTextAction("全不选", tint: Color.appError) {
                         if model.isCasting {
                             Task { await model.stopCasting() }
                         }
@@ -368,7 +368,7 @@ struct TargetPickerSheet: View {
                         model.extraTargetIDs.removeAll()
                     }
                 }
-                MDIconAction("xmark", "关闭") { dismiss() }
+                AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -376,16 +376,16 @@ struct TargetPickerSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    MDSection(footer: "第一台是主设备，进度、音量、轮播只控它；其它设备跟着播和停。") {
+                    AppSection(footer: "第一台是主设备，进度、音量、轮播只控它；其它设备跟着播和停。") {
                         if model.devices.isEmpty {
                             Text("还没发现可投的设备")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .padding(14)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         ForEach(Array(model.devices.enumerated()), id: \.element.id) { index, device in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             row(for: device)
                         }
                     }
@@ -411,23 +411,23 @@ struct TargetPickerSheet: View {
                 HStack(spacing: 12) {
                     Image(systemName: "tv")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 26)
 
                     VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(device.name)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(device.isReady ? Color.md3OnSurface : Color.md3OnSurfaceVariant)
+                        .foregroundStyle(device.isReady ? Color.appLabel : Color.appSecondaryLabel)
                         .lineLimit(1)
                     if device.id == model.selectedDevice?.id {
                         Text("主")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Color.md3OnPrimaryContainer)
+                            .foregroundStyle(Color.appAccentSoftText)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background {
-                                Capsule().fill(Color.md3PrimaryContainer)
+                                Capsule().fill(Color.appAccentSoft)
                             }
                     }
                 }
@@ -439,12 +439,12 @@ struct TargetPickerSheet: View {
                 } else if !device.canCast {
                     Text("仅可停止，不能作为投屏目标")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 } else if !device.subtitle.isEmpty {
                     Text(device.subtitle)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 }
                     }
@@ -460,11 +460,11 @@ struct TargetPickerSheet: View {
                 } label: {
                     Text("设为主")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                         .padding(.horizontal, 8)
                         .frame(height: 24)
                         .background {
-                            Capsule().fill(Color.md3Primary.opacity(0.12))
+                            Capsule().fill(Color.appAccent.opacity(0.12))
                         }
                 }
                 .buttonStyle(.plain)
@@ -478,10 +478,10 @@ struct TargetPickerSheet: View {
                 } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 30, height: 30)
                         .background {
-                            Circle().fill(Color.md3ContainerHigh)
+                            Circle().fill(Color.appCardRaised)
                         }
                 }
                 .buttonStyle(.plain)
@@ -490,7 +490,7 @@ struct TargetPickerSheet: View {
 
             Image(systemName: isSelected(device) ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 18))
-                .foregroundStyle(isSelected(device) ? Color.md3Primary : Color.md3Outline)
+                .foregroundStyle(isSelected(device) ? Color.appAccent : Color.appStroke)
                 .opacity(device.canCast ? 1 : 0.35)
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
@@ -513,9 +513,9 @@ struct TargetPickerSheet: View {
 
     private func statusColor(_ state: TargetState) -> Color {
         switch state {
-        case .casting: return Color.md3Primary
-        case .failed: return Color.md3Error
-        case .idle: return Color.md3OnSurfaceVariant
+        case .casting: return Color.appAccent
+        case .failed: return Color.appError
+        case .idle: return Color.appSecondaryLabel
         }
     }
 }

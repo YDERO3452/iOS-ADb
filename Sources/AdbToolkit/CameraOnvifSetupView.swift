@@ -26,11 +26,11 @@ struct CameraOnvifSetupSheet: View {
                     if let errorTitle, let errorMessage {
                         errorCard(title: errorTitle, message: errorMessage)
                     }
-                    MDSection("账号与密码",
+                    AppSection("账号与密码",
                               footer: "密码只保存到本机 Keychain，不进日志。ONVIF 会自动读取视频 Profile 和 rtsp:// 地址，不用再选品牌、拼路径或填端口。") {
                         VStack(alignment: .leading, spacing: 12) {
-                            MDFilledField(label: "ONVIF 账号", placeholder: "admin", text: $username)
-                            MDFilledField(label: "ONVIF 密码", placeholder: "摄像头 ONVIF 密码",
+                            AppFilledField(label: "ONVIF 账号", placeholder: "admin", text: $username)
+                            AppFilledField(label: "ONVIF 密码", placeholder: "摄像头 ONVIF 密码",
                                           text: $password, secure: true)
                         }
                         .padding(.vertical, 12)
@@ -38,16 +38,16 @@ struct CameraOnvifSetupSheet: View {
                     }
                     if busy {
                         HStack(spacing: 12) {
-                            ProgressView().tint(Color.md3Primary)
+                            ProgressView().tint(Color.appAccent)
                             Text("正在通过 ONVIF 连接并读取码流地址…")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 4)
                     }
                     HStack(spacing: 10) {
-                        MDButton(title: busy ? "正在连接…" : "保存并预览",
+                        AppButton(title: busy ? "正在连接…" : "保存并预览",
                                  symbol: "play.fill", style: .filled) {
                             submit()
                         }
@@ -55,7 +55,7 @@ struct CameraOnvifSetupSheet: View {
                         Spacer(minLength: 0)
                     }
                     HStack {
-                        MDButton(title: "改用手动品牌设置", symbol: "camera", style: .tonal) {
+                        AppButton(title: "改用手动品牌设置", symbol: "camera", style: .tonal) {
                             task?.cancel()
                             dismiss()
                             onFallback()
@@ -78,8 +78,8 @@ struct CameraOnvifSetupSheet: View {
                         task?.cancel()
                         dismiss()
                     }
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3Primary)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appAccent)
                 }
             }
         }
@@ -93,22 +93,22 @@ struct CameraOnvifSetupSheet: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3PrimaryContainer)
+                    .fill(Color.appAccentSoft)
                 Image(systemName: "video.fill")
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Color.md3OnPrimaryContainer)
+                    .foregroundStyle(Color.appAccentSoftText)
             }
             .frame(width: 44, height: 44)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.displayName)
-                    .font(MDType.title)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.title)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(device.detail)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -116,8 +116,8 @@ struct CameraOnvifSetupSheet: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
         .accessibilityElement(children: .combine)
     }
 
@@ -126,25 +126,25 @@ struct CameraOnvifSetupSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 16))
-                    .foregroundStyle(Color.md3Error)
+                    .foregroundStyle(Color.appError)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(MDType.bodyStrong)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
             }
             Text(message)
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
             Text("如果这台摄像头不支持 ONVIF，或者取流失败，可以点下方「改用手动品牌设置」，按品牌表或自定义路径添加。")
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ErrorContainer.opacity(0.55)))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appErrorSoft.opacity(0.55)))
     }
 
     private func submit() {

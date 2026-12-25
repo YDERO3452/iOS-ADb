@@ -17,7 +17,7 @@ struct AdbView: View {
     @State private var showSortMenu = false
     @State private var showFileMenu = false
     @State private var fileMenuTarget: FileEntry?
-    /// 等待确认的冻结目标；非空时弹出 MDDialog，确认后才执行
+    /// 等待确认的冻结目标；非空时弹出 AppDialog，确认后才执行
     @State private var pendingFreeze: [String] = []
     @State private var freezeMessage = ""
     @State private var freezeRefusalMessage: String?
@@ -42,37 +42,37 @@ struct AdbView: View {
     }
 
     /// 文件行「更多」菜单：下载、存相册按文件类型出现
-    private func fileMenuActions() -> [MDDialogAction] {
-        var items: [MDDialogAction] = []
+    private func fileMenuActions() -> [AppDialogAction] {
+        var items: [AppDialogAction] = []
         if let e = fileMenuTarget, !e.isDirectory {
             let ext = (e.name as NSString).pathExtension.lowercased()
             let isMedia = ["jpg", "jpeg", "png", "heic", "webp", "gif",
                            "mp4", "mov", "m4v", "3gp", "mkv"].contains(ext)
-            items.append(MDDialogAction(title: "下载到「文件」") {
+            items.append(AppDialogAction(title: "下载到「文件」") {
                 if let target = fileMenuTarget { adb.startDownload(target) }
                 fileMenuTarget = nil
             })
             if isMedia {
-                items.append(MDDialogAction(title: "存到相册") {
+                items.append(AppDialogAction(title: "存到相册") {
                     if let target = fileMenuTarget { adb.startDownloadToAlbum(target) }
                     fileMenuTarget = nil
                 })
             }
         }
-        items.append(MDDialogAction(title: "重命名") {
+        items.append(AppDialogAction(title: "重命名") {
             if let e = fileMenuTarget {
                 renameName = e.name
                 adb.renameTarget = e
             }
             fileMenuTarget = nil
         })
-        items.append(MDDialogAction(title: "删除", destructive: true) {
+        items.append(AppDialogAction(title: "删除", destructive: true) {
             if let e = fileMenuTarget {
                 Task { await adb.deleteEntry(e) }
             }
             fileMenuTarget = nil
         })
-        items.append(MDDialogAction(title: "取消") { fileMenuTarget = nil })
+        items.append(AppDialogAction(title: "取消") { fileMenuTarget = nil })
         return items
     }
 
@@ -117,27 +117,27 @@ struct AdbView: View {
         pendingFreeze = allowed
     }
 
-    private func noticeDialogActions() -> [MDDialogAction] {
-        var actions: [MDDialogAction] = []
+    private func noticeDialogActions() -> [AppDialogAction] {
+        var actions: [AppDialogAction] = []
         if let notice = adb.notice,
            let title = notice.primaryActionTitle,
            let action = notice.primaryAction {
-            actions.append(MDDialogAction(title: title) {
+            actions.append(AppDialogAction(title: title) {
                 adb.notice = nil
                 action()
             })
         }
-        actions.append(MDDialogAction(title: "好") { adb.notice = nil })
+        actions.append(AppDialogAction(title: "好") { adb.notice = nil })
         return actions
     }
 
-    private func pendingAppActionActions() -> [MDDialogAction] {
+    private func pendingAppActionActions() -> [AppDialogAction] {
         guard let action = pendingAppAction else {
-            return [MDDialogAction(title: "好") { pendingAppAction = nil }]
+            return [AppDialogAction(title: "好") { pendingAppAction = nil }]
         }
         return [
-            MDDialogAction(title: "取消") { pendingAppAction = nil },
-            MDDialogAction(title: action.confirmTitle, destructive: action.destructive) {
+            AppDialogAction(title: "取消") { pendingAppAction = nil },
+            AppDialogAction(title: action.confirmTitle, destructive: action.destructive) {
                 let target = action
                 pendingAppAction = nil
                 Task { await performAppAction(target) }
@@ -165,19 +165,19 @@ struct AdbView: View {
     }
 
     /// 最近冻结列表兼作恢复入口：点哪个就 pm enable 哪个
-    private func recentFrozenActions() -> [MDDialogAction] {
+    private func recentFrozenActions() -> [AppDialogAction] {
         let frozen = adb.recentFrozen
         var items = frozen.map { package in
-            MDDialogAction(title: "恢复 \(package)") {
+            AppDialogAction(title: "恢复 \(package)") {
                 Task { await adb.restorePackages([package]) }
             }
         }
         if frozen.count > 1 {
-            items.insert(MDDialogAction(title: "全部恢复") {
+            items.insert(AppDialogAction(title: "全部恢复") {
                 Task { await adb.restorePackages(frozen) }
             }, at: 0)
         }
-        items.append(MDDialogAction(title: "取消") {})
+        items.append(AppDialogAction(title: "取消") {})
         return items
     }
 
@@ -186,18 +186,18 @@ struct AdbView: View {
         HStack(spacing: 10) {
             Image(systemName: isDownload ? "arrow.down.circle" : "arrow.up.circle")
                 .font(.system(size: 14))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(isDownload ? "正在下载" : "正在上传") \(name)")
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(verbatim: "\(Int(percent * 100))%")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 0)
-            MDTextAction("取消", tint: Color.md3Error) {
+            AppTextAction("取消", tint: Color.appError) {
                 if isDownload { adb.cancelDownload() } else { adb.cancelUpload() }
             }
         }
@@ -208,19 +208,19 @@ struct AdbView: View {
 
     private func installBanner(_ name: String) -> some View {
         HStack(spacing: 10) {
-            MDIndeterminateBar()
+            AppIndeterminateBar()
                 .frame(width: 54)
             VStack(alignment: .leading, spacing: 1) {
                 Text("正在安装 \(name)")
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("等设备确认，不会卡住")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 0)
-            MDTextAction("取消", tint: Color.md3Error) { adb.installTask?.cancel() }
+            AppTextAction("取消", tint: Color.appError) { adb.installTask?.cancel() }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -235,14 +235,14 @@ struct AdbView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                MDTopBar(adb.connectedHost == nil ? "控制台" : "设备",
+                AppTopBar(adb.connectedHost == nil ? "控制台" : "设备",
                          subtitle: topSubtitle) {
                     HStack(spacing: 0) {
                         topBarIcon("link", "配对设备") {
                             adb.showPairing = true
                         }
                         if adb.connectedHost != nil {
-                            topBarIcon("power", "断开连接", tint: Color.md3Error) {
+                            topBarIcon("power", "断开连接", tint: Color.appError) {
                                 adb.disconnect(userInitiated: true)
                                 page = .info
                             }
@@ -265,14 +265,14 @@ struct AdbView: View {
                 }
 
                 if adb.connectedHost != nil {
-                    MDTabRow(items: AdbPage.allCases,
+                    AppTabRow(items: AdbPage.allCases,
                              title: { $0.title },
                              selection: $page)
                 }
 
                 if adb.connectedHost != nil, page == .terminal {
                     VStack(spacing: 0) {
-                        MDTabRow(items: TerminalPageMode.allCases,
+                        AppTabRow(items: TerminalPageMode.allCases,
                                  title: { $0.title },
                                  selection: $terminalMode)
                         if terminalMode == .shell {
@@ -397,16 +397,16 @@ struct AdbView: View {
                     }
                 }
             }
-            .md3Dialog(
+            .appDialog(
                 title: "导出 APK",
                 message: adb.exportNotice ?? "",
                 isPresented: Binding(
                     get: { adb.exportNotice != nil },
                     set: { if !$0 { adb.exportNotice = nil } }
                 ),
-                actions: [MDDialogAction(title: "好") { adb.exportNotice = nil }]
+                actions: [AppDialogAction(title: "好") { adb.exportNotice = nil }]
             )
-            .md3Dialog(
+            .appDialog(
                 title: adb.notice?.title ?? "提示",
                 message: adb.notice?.message ?? "",
                 isPresented: Binding(
@@ -415,7 +415,7 @@ struct AdbView: View {
                 ),
                 actions: noticeDialogActions()
             )
-            .md3Dialog(
+            .appDialog(
                 title: "冻结 \(pendingFreeze.count) 个应用",
                 message: freezeMessage,
                 isPresented: Binding(
@@ -423,24 +423,24 @@ struct AdbView: View {
                     set: { if !$0 { pendingFreeze = [] } }
                 ),
                 actions: [
-                    MDDialogAction(title: "取消") { pendingFreeze = [] },
-                    MDDialogAction(title: "冻结", destructive: true) {
+                    AppDialogAction(title: "取消") { pendingFreeze = [] },
+                    AppDialogAction(title: "冻结", destructive: true) {
                         let targets = pendingFreeze
                         pendingFreeze = []
                         Task { await adb.freezePackages(targets) }
                     }
                 ]
             )
-            .md3Dialog(
+            .appDialog(
                 title: "不能冻结",
                 message: freezeRefusalMessage ?? "",
                 isPresented: Binding(
                     get: { freezeRefusalMessage != nil },
                     set: { if !$0 { freezeRefusalMessage = nil } }
                 ),
-                actions: [MDDialogAction(title: "好") { freezeRefusalMessage = nil }]
+                actions: [AppDialogAction(title: "好") { freezeRefusalMessage = nil }]
             )
-            .md3Dialog(
+            .appDialog(
                 title: pendingAppAction?.title ?? "提示",
                 message: pendingAppAction?.message ?? "",
                 isPresented: Binding(
@@ -449,18 +449,18 @@ struct AdbView: View {
                 ),
                 actions: pendingAppActionActions()
             )
-            .md3Menu(
+            .appMenu(
                 title: "最近冻结",
                 isPresented: $showRecentFrozen,
                 items: recentFrozenActions()
             )
-            .md3Dialog(
+            .appDialog(
                 title: "新建目录",
-                field: MDDialogField(placeholder: "目录名", text: $dirName),
+                field: AppDialogField(placeholder: "目录名", text: $dirName),
                 isPresented: $adb.showNewDir,
                 actions: [
-                    MDDialogAction(title: "取消") { dirName = ""; adb.showNewDir = false },
-                    MDDialogAction(title: "创建") {
+                    AppDialogAction(title: "取消") { dirName = ""; adb.showNewDir = false },
+                    AppDialogAction(title: "创建") {
                         // 必须先把输入框的值取出来：Task 是异步排队的，等它真正跑起来，
                         // 下面这两行已经把 dirName 清空了，传进去就是空串，guard 直接 return，
                         // 表现就是"点了创建什么都不发生"
@@ -471,16 +471,16 @@ struct AdbView: View {
                     }
                 ]
             )
-            .md3Dialog(
+            .appDialog(
                 title: "重命名",
-                field: MDDialogField(placeholder: "新名称", text: $renameName),
+                field: AppDialogField(placeholder: "新名称", text: $renameName),
                 isPresented: Binding(
                     get: { adb.renameTarget != nil },
                     set: { if !$0 { adb.renameTarget = nil } }
                 ),
                 actions: [
-                    MDDialogAction(title: "取消") { adb.renameTarget = nil },
-                    MDDialogAction(title: "确定") {
+                    AppDialogAction(title: "取消") { adb.renameTarget = nil },
+                    AppDialogAction(title: "确定") {
                         // 同"新建目录"：先快照 target 和名字，再清空状态
                         if let target = adb.renameTarget {
                             let name = renameName
@@ -493,14 +493,14 @@ struct AdbView: View {
                     }
                 ]
             )
-            .md3Menu(
+            .appMenu(
                 title: "排序方式",
                 isPresented: $showSortMenu,
                 items: FileSortMode.allCases.map { mode in
-                    MDDialogAction(title: mode.rawValue) { adb.fileSort = mode }
+                    AppDialogAction(title: mode.rawValue) { adb.fileSort = mode }
                 }
             )
-            .md3Menu(
+            .appMenu(
                 isPresented: $showFileMenu,
                 items: fileMenuActions()
             )
@@ -514,26 +514,26 @@ struct AdbView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 if adb.busy {
-                    MDIndeterminateBar().frame(width: 40)
+                    AppIndeterminateBar().frame(width: 40)
                 } else {
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                 }
                 Text(scanStatusText)
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
             }
 
             if adb.discovered.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("手机端要打开「无线调试」")
-                        .font(MDType.bodyStrong)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
                     Text("Android 11 以上：开发者选项 → 无线调试，勾选“始终允许”。老机型先 USB 执行 adb tcpip 5555。")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.top, 2)
@@ -544,7 +544,7 @@ struct AdbView: View {
                     ForEach(adb.lines.suffix(20)) { line in
                         Text(line.text)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .textSelection(.enabled)
                     }
                 }
@@ -552,14 +552,14 @@ struct AdbView: View {
                 .padding(.top, 6)
             } label: {
                 Text("扫描日志")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3Primary)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appAccent)
             }
         }
         .padding(14)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow)
+                .fill(Color.appCard)
         }
     }
 
@@ -572,21 +572,21 @@ struct AdbView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "wifi")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网扫描")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("发现同一 Wi-Fi 下的设备、开放服务与摄像头/电视")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -594,16 +594,16 @@ struct AdbView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3Outline)
+                    .foregroundStyle(Color.appStroke)
                     .accessibilityHidden(true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+        .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent,
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("局域网扫描")
         .accessibilityHint("扫描同一 Wi-Fi 下的设备与开放服务，不需要连接 ADB 设备")
@@ -618,21 +618,21 @@ struct AdbView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "externaldrive.connected.to.line.below")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网文件 SMB")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("访问电脑共享文件夹，不用连接 ADB 设备")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -640,16 +640,16 @@ struct AdbView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3Outline)
+                    .foregroundStyle(Color.appStroke)
                     .accessibilityHidden(true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+        .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent,
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("局域网文件 SMB")
         .accessibilityHint("打开 SMB 局域网文件，不需要连接 ADB 设备")
@@ -664,21 +664,21 @@ struct AdbView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "terminal")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("SSH 终端")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("连接 Linux / macOS / 路由器，密码或密钥登录")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -686,16 +686,16 @@ struct AdbView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3Outline)
+                    .foregroundStyle(Color.appStroke)
                     .accessibilityHidden(true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+        .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent,
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("SSH 终端")
         .accessibilityHint("打开 SSH 终端，密码或密钥连接远程主机，不需要连接 ADB 设备")
@@ -710,21 +710,21 @@ struct AdbView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "display")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("远程桌面")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("VNC / RDP 连接 Windows / macOS / Linux 桌面")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -732,22 +732,22 @@ struct AdbView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3Outline)
+                    .foregroundStyle(Color.appStroke)
                     .accessibilityHidden(true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+        .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent,
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel("远程桌面")
         .accessibilityHint("打开远程桌面，使用 VNC 或 RDP 连接电脑桌面，不需要连接 ADB 设备")
     }
 
-    /// 未连接控制台首页的功能卡片通用模板（MD3 容器 + 状态层）。
+    /// 未连接控制台首页的功能卡片通用模板（系统原生 容器 + 状态层）。
     private func homeToolCard(title: String, subtitle: String, symbol: String,
                               hint: String, action: @escaping () -> Void) -> some View {
         Button {
@@ -757,21 +757,21 @@ struct AdbView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: symbol)
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text(subtitle)
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -779,16 +779,16 @@ struct AdbView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.md3Outline)
+                    .foregroundStyle(Color.appStroke)
                     .accessibilityHidden(true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary,
+        .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent,
                                        shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .accessibilityLabel(title)
         .accessibilityHint(hint)
@@ -866,13 +866,13 @@ struct AdbView: View {
                         .padding(.horizontal, 13)
                         .padding(.vertical, 8)
                         .foregroundStyle(page == item
-                                         ? Color.md3OnPrimaryContainer
-                                         : Color.md3OnSurfaceVariant)
+                                         ? Color.appAccentSoftText
+                                         : Color.appSecondaryLabel)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(page == item
-                                      ? Color.md3PrimaryContainer
-                                      : Color.md3ContainerHigh)
+                                      ? Color.appAccentSoft
+                                      : Color.appCardRaised)
                         )
                     }
                     .buttonStyle(.plain)
@@ -918,19 +918,19 @@ struct AdbView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("ADB 无线调试设备")
-                    .font(MDType.labelSmall)
+                    .font(AppType.labelSmall)
                     .tracking(0.6)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                 Spacer()
                 if !adb.probedHosts.isEmpty {
                     Text(verbatim: "扫描 \(adb.probedHosts.count)")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background { Capsule().fill(Color.md3ContainerHigh) }
+                        .background { Capsule().fill(Color.appCardRaised) }
                 }
-                MDIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
+                AppIconButton(symbol: "arrow.clockwise", size: 30, style: .tonal) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     adb.startDiscovery()
                     adb.lastPortScanAt = nil
@@ -942,7 +942,7 @@ struct AdbView: View {
             HStack(spacing: 8) {
                 Image(systemName: "plus.magnifyingglass")
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                 TextField("IP 或 IP:端口", text: $connectPort)
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()
@@ -972,11 +972,11 @@ struct AdbView: View {
                         Task { await adb.connect(host: host, port: 5555) }
                     }
                 }
-                .font(MDType.label)
-                .foregroundStyle(Color.md3OnPrimaryContainer)
+                .font(AppType.label)
+                .foregroundStyle(Color.appAccentSoftText)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background { Capsule().fill(Color.md3PrimaryContainer) }
+                .background { Capsule().fill(Color.appAccentSoft) }
                 .disabled(adb.busy)
                 .opacity(adb.busy ? 0.5 : 1)
             }
@@ -984,22 +984,22 @@ struct AdbView: View {
             .padding(.vertical, 9)
             .background {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerHigh)
+                    .fill(Color.appCardRaised)
             }
 
             // 连接失败这类信息以前只在终端页可见，这里给一行状态，别让人干等着
             if adb.connectedHost == nil, let notice = adb.discoveryNotice {
                 Text(notice)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
             } else if adb.connectedHost == nil, let last = adb.lines.last?.text, !last.isEmpty {
                 Text(last)
-                    .font(MDType.labelSmall)
+                    .font(AppType.labelSmall)
                     .foregroundStyle(last.contains("连接失败") || last.contains("错误")
-                                     ? Color.md3Error : Color.md3OnSurfaceVariant)
+                                     ? Color.appError : Color.appSecondaryLabel)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
@@ -1008,22 +1008,22 @@ struct AdbView: View {
             if let name = adb.uploadingName {
                 HStack(spacing: 10) {
                     ProgressView(value: adb.uploadPercent)
-                        .tint(Color.md3Primary)
+                        .tint(Color.appAccent)
                         .frame(maxWidth: .infinity)
                     Text(verbatim: "传 \(name) \(Int(adb.uploadPercent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                     Button {
                         adb.cancelUpload()
                     } label: {
                         Text("取消")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.md3Error)
+                            .foregroundStyle(Color.appError)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3ContainerHigh))
+                                .fill(Color.appCardRaised))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1034,10 +1034,10 @@ struct AdbView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(Color.md3Primary)
+                        .tint(Color.appAccent)
                     Text("正在打开 \(name)")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                     Spacer()
                     Button {
@@ -1045,11 +1045,11 @@ struct AdbView: View {
                     } label: {
                         Text("取消")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.md3Error)
+                            .foregroundStyle(Color.appError)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3ContainerHigh))
+                                .fill(Color.appCardRaised))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1060,12 +1060,12 @@ struct AdbView: View {
 
             if rows.isEmpty {
                 Text("还没有设备")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3ContainerLow))
+                        .fill(Color.appCard))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -1076,10 +1076,10 @@ struct AdbView: View {
                             HStack(spacing: 12) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color.md3ContainerHigh)
+                                        .fill(Color.appCardRaised)
                                     Image(systemName: "terminal")
                                         .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                 }
                                 .frame(width: 38, height: 38)
 
@@ -1090,22 +1090,22 @@ struct AdbView: View {
                                     HStack(spacing: 6) {
                                         Text(verbatim: "\(row.host):\(row.port)")
                                             .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .foregroundStyle(Color.appSecondaryLabel)
                                         if !row.source.isEmpty {
                                             Text(row.source)
-                                                .font(MDType.labelSmall)
-                                                .foregroundStyle(Color.md3OnSurfaceVariant.opacity(0.8))
+                                                .font(AppType.labelSmall)
+                                                .foregroundStyle(Color.appSecondaryLabel.opacity(0.8))
                                         }
                                     }
                                 }
                                 Spacer(minLength: 0)
                                 if adb.connectedHost == row.host {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.md3Primary)
+                                        .foregroundStyle(Color.appAccent)
                                 } else {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Color.md3Outline)
+                                        .foregroundStyle(Color.appStroke)
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -1114,11 +1114,11 @@ struct AdbView: View {
                         }
                         .buttonStyle(.plain)
 
-                        if index < rows.count - 1 { MDDivider() }
+                        if index < rows.count - 1 { AppDivider() }
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                    .fill(Color.appCard))
             }
         }
     }
@@ -1156,7 +1156,7 @@ struct AdbView: View {
     // MARK: 信息与操作
 
     private func topBarIcon(_ symbol: String, _ label: String,
-                            tint: Color = Color.md3OnSurfaceVariant,
+                            tint: Color = Color.appSecondaryLabel,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -1170,14 +1170,14 @@ struct AdbView: View {
     }
 
     private var infoCard: some View {
-        MDSection("设备信息") {
+        AppSection("设备信息") {
             let keys = adb.info.keys.sorted()
             ForEach(Array(keys.enumerated()), id: \.offset) { index, key in
-                if index > 0 { MDDivider() }
-                MDRow(key) {
+                if index > 0 { AppDivider() }
+                AppRow(key) {
                     Text(adb.info[key] ?? "")
                         .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -1213,14 +1213,14 @@ struct AdbView: View {
             VStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 20, weight: .regular))
                 Text(title)
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(Color.md3OnSecondaryContainer)
+            .foregroundStyle(Color.appSecondarySoftText)
             .frame(maxWidth: .infinity, minHeight: 62)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3SecondaryContainer))
+                .fill(Color.appSecondarySoft))
         }
         .buttonStyle(.plain)
     }
@@ -1228,9 +1228,9 @@ struct AdbView: View {
     private var screenshotCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("截图")
-                .font(MDType.labelSmall)
+                .font(AppType.labelSmall)
                 .tracking(0.6)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
             if let image = adb.screenshot {
                 Image(uiImage: image)
                     .resizable()
@@ -1253,24 +1253,24 @@ struct AdbView: View {
 
     private var packageSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MDPageHeader("应用") {
-                MDTextAction(adb.showSystemApps ? "含系统" : "去系统") {
+            AppPageHeader("应用") {
+                AppTextAction(adb.showSystemApps ? "含系统" : "去系统") {
                     Task { await adb.toggleSystemApps() }
                 }
-                MDTextAction(adb.batchMode ? "完成" : "批量") {
+                AppTextAction(adb.batchMode ? "完成" : "批量") {
                     adb.batchMode.toggle()
                     if !adb.batchMode { adb.selectedPackages.removeAll() }
                 }
             }
 
-            MDSearchField(text: $adb.packageQuery, placeholder: "搜索包名", mono: true)
+            AppSearchField(text: $adb.packageQuery, placeholder: "搜索包名", mono: true)
 
             if adb.batchMode {
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Text(verbatim: "已选 \(adb.selectedPackages.count)")
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appSecondaryLabel)
                         Spacer()
                         miniButton("全选") { adb.selectedPackages = Set(visiblePackages) }
                         miniButton("清空") { adb.selectedPackages.removeAll() }
@@ -1301,36 +1301,36 @@ struct AdbView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "pause.circle")
                         .font(.system(size: 14))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .accessibilityHidden(true)
                     Text("最近冻结 \(adb.recentFrozen.count) 个")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Spacer(minLength: 8)
                     miniButton("恢复…") { showRecentFrozen = true }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                    .fill(Color.appCard))
             }
 
             if adb.packages.isEmpty {
                 Text("没有读取到应用包")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3ContainerLow))
+                        .fill(Color.appCard))
             } else {
                 let list = visiblePackages
                 // 应用可能几百个，LazyVStack 只构建可见行，别一次性全建
                 LazyVStack(spacing: 0) {
                     if list.isEmpty {
                         Text("没有匹配的应用")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1343,7 +1343,7 @@ struct AdbView: View {
                                           ? "checkmark.circle.fill" : "circle")
                                         .font(.system(size: 15))
                                         .foregroundStyle(adb.selectedPackages.contains(package)
-                                                         ? Color.md3Primary : Color.md3Outline)
+                                                         ? Color.appAccent : Color.appStroke)
                                 }
                                 Text(package)
                                     .font(.system(size: 12, design: .monospaced))
@@ -1351,11 +1351,11 @@ struct AdbView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 if frozen {
                                     Text("已冻结")
-                                        .font(MDType.labelSmall)
-                                        .foregroundStyle(Color.md3OnTertiaryContainer)
+                                        .font(AppType.labelSmall)
+                                        .foregroundStyle(Color.appTertiarySoftText)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.md3TertiaryContainer))
+                                        .background(Capsule().fill(Color.appTertiarySoft))
                                         .lineLimit(1)
                                 }
                                 if !adb.batchMode {
@@ -1372,7 +1372,7 @@ struct AdbView: View {
                                 } label: {
                                     Image(systemName: "info.circle")
                                         .font(.system(size: 13))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                         .frame(width: 32, height: 32)
                                         .contentShape(Rectangle())
                                 }
@@ -1416,11 +1416,11 @@ struct AdbView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
 
-                        if index < list.count - 1 { MDDivider() }
+                        if index < list.count - 1 { AppDivider() }
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                    .fill(Color.appCard))
             }
         }
     }
@@ -1429,11 +1429,11 @@ struct AdbView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(destructive ? Color.md3Error : Color.md3OnSurface)
+                .foregroundStyle(destructive ? Color.appError : Color.appLabel)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.md3ContainerHigh))
+                    .fill(Color.appCardRaised))
         }
         .buttonStyle(.plain)
     }
@@ -1443,12 +1443,12 @@ struct AdbView: View {
 
     private var fileSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MDPageHeader("文件") {
-                MDIconAction("square.and.arrow.up", "上传文件") { adb.requestPicker(.uploadFile) }
-                MDIconAction("folder.badge.plus", "传文件夹") { adb.requestPicker(.uploadFolder) }
-                MDIconAction("folder.badge.plus", "新建目录") { adb.showNewDir = true }
+            AppPageHeader("文件") {
+                AppIconAction("square.and.arrow.up", "上传文件") { adb.requestPicker(.uploadFile) }
+                AppIconAction("folder.badge.plus", "传文件夹") { adb.requestPicker(.uploadFolder) }
+                AppIconAction("folder.badge.plus", "新建目录") { adb.showNewDir = true }
                 if adb.currentPath != "/" && adb.currentPath != "/sdcard" {
-                    MDIconAction("arrow.up.left", "上级目录") {
+                    AppIconAction("arrow.up.left", "上级目录") {
                         Task { await adb.browse(path: adb.parentDir(adb.currentPath)) }
                     }
                 }
@@ -1457,7 +1457,7 @@ struct AdbView: View {
             HStack(spacing: 8) {
                 Text(adb.currentPath)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.head)
                 Spacer(minLength: 8)
@@ -1471,10 +1471,10 @@ struct AdbView: View {
                         Text("本机")
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.md3ContainerHigh))
+                    .background(Capsule().fill(Color.appCardRaised))
                 }
                 .buttonStyle(PressScaleStyle())
                 Button {
@@ -1486,10 +1486,10 @@ struct AdbView: View {
                         Text("SMB")
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.md3ContainerHigh))
+                    .background(Capsule().fill(Color.appCardRaised))
                 }
                 .buttonStyle(PressScaleStyle())
             }
@@ -1498,22 +1498,22 @@ struct AdbView: View {
             if let name = adb.downloadingName {
                 HStack(spacing: 10) {
                     ProgressView(value: adb.downloadPercent)
-                        .tint(Color.md3Primary)
+                        .tint(Color.appAccent)
                         .frame(maxWidth: .infinity)
                     Text(verbatim: "\(name) \(Int(adb.downloadPercent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                     Button {
                         adb.cancelDownload()
                     } label: {
                         Text("取消")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.md3Error)
+                            .foregroundStyle(Color.appError)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3ContainerHigh))
+                                .fill(Color.appCardRaised))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1521,38 +1521,38 @@ struct AdbView: View {
             }
 
             HStack(spacing: 8) {
-                MDSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
+                AppSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
                 Button { showSortMenu = true } label: {
                     HStack(spacing: 3) {
                         Text(adb.fileSort.rawValue)
                         Image(systemName: "chevron.down").font(.system(size: 9))
                     }
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.horizontal, 12)
                     .frame(height: 48)
                     .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(Color.md3ContainerHigh))
+                        .fill(Color.appCardRaised))
                 }
                 .buttonStyle(PressScaleStyle())
             }
 
             if adb.files.isEmpty {
                 Text("目录为空或没有访问权限")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.md3ContainerLow))
+                        .fill(Color.appCard))
             } else {
                 let list = adb.filteredFiles()
                 // 目录里文件可能上千，LazyVStack 只构建可见行
                 LazyVStack(spacing: 0) {
                     if list.isEmpty {
                         Text("没有匹配的文件")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1576,7 +1576,7 @@ struct AdbView: View {
                                         if !entry.isDirectory {
                                             Text(FileFormat.date(entry.modificationDate))
                                                 .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(Color.md3Outline)
+                                                .foregroundStyle(Color.appStroke)
                                         }
                                     }
                                     Spacer()
@@ -1584,11 +1584,11 @@ struct AdbView: View {
                                         if adb.previewBusyName == entry.name {
                                             ProgressView()
                                                 .controlSize(.mini)
-                                                .tint(Color.md3Primary)
+                                                .tint(Color.appAccent)
                                         } else {
                                             Text(FileFormat.size(entry.size))
                                                 .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .foregroundStyle(Color.appSecondaryLabel)
                                         }
                                     }
                                 }
@@ -1606,11 +1606,11 @@ struct AdbView: View {
                                         if adb.downloadingName == entry.name {
                                             Text(verbatim: "\(Int(adb.downloadPercent * 100))%")
                                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(Color.md3Primary)
+                                                .foregroundStyle(Color.appAccent)
                                         } else {
                                             Image(systemName: "arrow.down.to.line")
                                                 .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .foregroundStyle(Color.appSecondaryLabel)
                                         }
                                     }
                                     .frame(width: 34, height: 36)
@@ -1625,7 +1625,7 @@ struct AdbView: View {
                             } label: {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .frame(width: 36, height: 36)
                                     .padding(.trailing, 8)
                             }
@@ -1639,7 +1639,7 @@ struct AdbView: View {
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                    .fill(Color.appCard))
             }
         }
     }
@@ -1649,7 +1649,7 @@ struct AdbView: View {
         if entry.isDirectory {
             Image(systemName: "folder")
                 .font(.system(size: 14))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 26)
         } else if let thumb = adb.thumbnails[entry.fullPath] {
             if thumb.size.width > 0 {
@@ -1659,13 +1659,13 @@ struct AdbView: View {
                     .frame(width: 26, height: 26)
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             } else {
-                MDIndeterminateBar()
+                AppIndeterminateBar()
                     .frame(width: 22)
             }
         } else {
             Image(systemName: "doc.text")
                 .font(.system(size: 14))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 26)
         }
     }
@@ -1677,25 +1677,25 @@ struct AdbView: View {
 
     private var logcatSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MDPageHeader("日志") {
-                MDTextAction(adb.logcatOn ? "停止" : "开始",
-                             tint: adb.logcatOn ? Color.md3Error : Color.md3Primary) {
+            AppPageHeader("日志") {
+                AppTextAction(adb.logcatOn ? "停止" : "开始",
+                             tint: adb.logcatOn ? Color.appError : Color.appAccent) {
                     Task { await adb.toggleLogcat() }
                 }
             }
 
             HStack(spacing: 8) {
-                MDChip(title: "清空", selected: false) { adb.clearLogcat() }
-                MDChip(title: "导出过滤", selected: false) { adb.exportLogcat() }
-                MDChip(title: "导出全部", selected: false) { adb.exportAllLogcat() }
+                AppChip(title: "清空", selected: false) { adb.clearLogcat() }
+                AppChip(title: "导出过滤", selected: false) { adb.exportLogcat() }
+                AppChip(title: "导出全部", selected: false) { adb.exportAllLogcat() }
                 if let url = adb.logcatExportURL {
                     ShareLink(item: url) {
-                        Text("分享").font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                        Text("分享").font(AppType.label)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .padding(.horizontal, 12)
                             .frame(height: 32)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3ContainerHigh))
+                                .fill(Color.appCardRaised))
                     }
                 }
                 Spacer(minLength: 0)
@@ -1703,14 +1703,14 @@ struct AdbView: View {
 
             HStack(spacing: 6) {
                 ForEach(["全部", "V", "I", "W", "E"], id: \.self) { level in
-                    MDChip(title: level, selected: adb.logcatLevel == level) {
+                    AppChip(title: level, selected: adb.logcatLevel == level) {
                         adb.logcatLevel = level
                     }
                 }
                 Spacer(minLength: 0)
             }
 
-            MDSearchField(text: $adb.logcatQuery, placeholder: "按 tag 或关键字过滤", mono: true)
+            AppSearchField(text: $adb.logcatQuery, placeholder: "按 tag 或关键字过滤", mono: true)
 
             let lines = adb.filteredLogcat
             ScrollViewReader { proxy in
@@ -1719,7 +1719,7 @@ struct AdbView: View {
                         if lines.isEmpty {
                             Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
                                 .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(Color.md3Outline)
+                                .foregroundStyle(Color.appStroke)
                         }
                         ForEach(lines) { line in
                             Text(line.text)
@@ -1741,7 +1741,7 @@ struct AdbView: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if !logcatFollow {
-                        MDChip(title: "回到最新", selected: false) {
+                        AppChip(title: "回到最新", selected: false) {
                             logcatFollow = true
                             scrollLogcat(proxy, to: lines)
                         }
@@ -1751,7 +1751,7 @@ struct AdbView: View {
             }
             .frame(height: 150)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
         }
     }
 
@@ -1761,12 +1761,12 @@ struct AdbView: View {
     }
 
     private func logcatColor(_ level: Character?) -> Color {
-        guard let level else { return Color.md3OnSurfaceVariant }
+        guard let level else { return Color.appSecondaryLabel }
         switch level {
-        case "E", "F", "A": return Color.md3Error
-        case "W": return Color.md3(light: 0x8A5100, dark: 0xFFB95C)
-        case "D", "V": return Color.md3Outline
-        default: return Color.md3OnSurfaceVariant
+        case "E", "F", "A": return Color.appError
+        case "W": return Color.appColor(light: 0x8A5100, dark: 0xFFB95C)
+        case "D", "V": return Color.appStroke
+        default: return Color.appSecondaryLabel
         }
     }
 
@@ -1774,7 +1774,7 @@ struct AdbView: View {
 
     private var keypad: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MDPageHeader("遥控") { EmptyView() }
+            AppPageHeader("遥控") { EmptyView() }
 
             VStack(spacing: 8) {
                 keyRow([("chevron.up", 19)])
@@ -1785,7 +1785,7 @@ struct AdbView: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
         }
     }
 
@@ -1798,10 +1798,10 @@ struct AdbView: View {
                 } label: {
                     Image(systemName: item.0)
                         .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .frame(width: 46, height: 44)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.md3ContainerHigh))
+                            .fill(Color.appCardRaised))
                 }
                 .buttonStyle(.plain)
             }
@@ -1843,8 +1843,8 @@ struct AdbView: View {
 
     private var console: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MDPageHeader("命令模式") {
-                MDTextAction("清空") { adb.clearConsole() }
+            AppPageHeader("命令模式") {
+                AppTextAction("清空") { adb.clearConsole() }
             }
 
             let canRun = !shellText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -1853,7 +1853,7 @@ struct AdbView: View {
                 HStack(spacing: 8) {
                     Text("$")
                         .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                     TextField("shell 命令", text: $shellText)
                         .font(.system(size: 13, design: .monospaced))
                         .textInputAutocapitalization(.never)
@@ -1875,9 +1875,9 @@ struct AdbView: View {
                 .padding(.horizontal, 16)
                 .frame(height: 48)
                 .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(Color.md3ContainerHigh))
+                    .fill(Color.appCardRaised))
 
-                MDButton(title: "执行", style: .filled) {
+                AppButton(title: "执行", style: .filled) {
                     submitShell()
                 }
                 .disabled(!canRun)
@@ -1885,9 +1885,9 @@ struct AdbView: View {
             }
 
             Text("常用命令")
-                .font(MDType.labelSmall)
+                .font(AppType.labelSmall)
                 .tracking(0.6)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .padding(.top, 2)
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 3), spacing: 7) {
@@ -1896,13 +1896,13 @@ struct AdbView: View {
                         Task { await adb.run(item.command) }
                     } label: {
                         Text(item.label)
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSecondaryContainer)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appSecondarySoftText)
                             .lineLimit(1)
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.md3SecondaryContainer))
+                                .fill(Color.appSecondarySoft))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1913,12 +1913,12 @@ struct AdbView: View {
                     if adb.lines.isEmpty {
                         Text("连接后可以执行 shell 命令")
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color.md3Outline)
+                            .foregroundStyle(Color.appStroke)
                     }
                     ForEach(adb.lines) { line in
                         Text(line.text)
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .textSelection(.enabled)
                     }
                 }
@@ -1927,7 +1927,7 @@ struct AdbView: View {
             }
             .frame(height: 140)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.md3ContainerLow))
+                .fill(Color.appCard))
         }
     }
 

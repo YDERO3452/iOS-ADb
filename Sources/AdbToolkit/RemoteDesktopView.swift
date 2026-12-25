@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 
-// MARK: - 远程桌面入口（MD3）
+// MARK: - 远程桌面入口（系统原生）
 //
 // 主机列表 → 手动连接（VNC / RDP，密码存 Keychain）→ 会话画面、缩放平移、
 // 触控转鼠标、键盘与特殊键；RDP 首次/变更证书指纹需确认后才发送凭据。
@@ -38,14 +38,14 @@ struct RemoteDesktopSheet: View {
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("关闭") { dismiss() }
-                                    .font(MDType.label)
-                                    .foregroundStyle(Color.md3Primary)
+                                    .font(AppType.label)
+                                    .foregroundStyle(Color.appAccent)
                             }
                         }
                 }
             }
         }
-        .md3Dialog(
+        .appDialog(
             title: certificateTitle,
             message: certificateMessage,
             isPresented: Binding(
@@ -54,7 +54,7 @@ struct RemoteDesktopSheet: View {
             ),
             actions: certificateActions
         )
-        .md3Dialog(
+        .appDialog(
             title: legacyCredSSPTitle,
             message: legacyCredSSPMessage,
             isPresented: Binding(
@@ -63,14 +63,14 @@ struct RemoteDesktopSheet: View {
             ),
             actions: legacyCredSSPActions
         )
-        .md3Dialog(
+        .appDialog(
             title: store.error?.title ?? "提示",
             message: store.error?.detail ?? "",
             isPresented: Binding(
                 get: { store.error != nil },
                 set: { if !$0 { store.dismissError() } }
             ),
-            actions: [MDDialogAction(title: "好") { store.dismissError() }]
+            actions: [AppDialogAction(title: "好") { store.dismissError() }]
         )
         .onDisappear { store.close() }
     }
@@ -88,11 +88,11 @@ struct RemoteDesktopSheet: View {
         return "首次连接 \(target)，服务器出示的是自签名或不受系统信任的证书。\n\n证书 SHA-256 指纹：\n\(review.newFingerprint)\n\n确认前不会发送账号密码。核对指纹无误后再信任。"
     }
 
-    private var certificateActions: [MDDialogAction] {
+    private var certificateActions: [AppDialogAction] {
         guard let review = store.certificateReview else { return [] }
         return [
-            MDDialogAction(title: "取消") { store.cancelCertificateReview() },
-            MDDialogAction(title: review.isChange ? "信任新证书并连接" : "信任并连接",
+            AppDialogAction(title: "取消") { store.cancelCertificateReview() },
+            AppDialogAction(title: review.isChange ? "信任新证书并连接" : "信任并连接",
                            destructive: review.isChange) {
                 store.trustCertificate(review)
             },
@@ -108,11 +108,11 @@ struct RemoteDesktopSheet: View {
         return "\(review.host):\(review.port) 要求 CredSSP v\(review.version)（旧版，存在安全风险）。仅本次允许连接？"
     }
 
-    private var legacyCredSSPActions: [MDDialogAction] {
+    private var legacyCredSSPActions: [AppDialogAction] {
         guard let review = store.legacyCredSSPReview else { return [] }
         return [
-            MDDialogAction(title: "取消") { store.cancelLegacyCredSSPReview() },
-            MDDialogAction(title: "仍要连接", destructive: true) {
+            AppDialogAction(title: "取消") { store.cancelLegacyCredSSPReview() },
+            AppDialogAction(title: "仍要连接", destructive: true) {
                 store.allowLegacyCredSSP(review)
             },
         ]
@@ -261,25 +261,25 @@ private struct RemoteConnectView: View {
     @ViewBuilder
     private var hostsSections: some View {
         if !savedHosts.isEmpty {
-            MDSection("已保存", footer: "点按主机进入编辑；长按可编辑或删除主机、凭据和已信任证书。") {
+            AppSection("已保存", footer: "点按主机进入编辑；长按可编辑或删除主机、凭据和已信任证书。") {
                 ForEach(Array(savedHosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     hostRowButton(record)
                 }
             }
         }
         if !recentHosts.isEmpty {
-            MDSection("最近", footer: savedHosts.isEmpty
+            AppSection("最近", footer: savedHosts.isEmpty
                       ? "点按主机进入编辑；长按可编辑或删除记录。"
                       : nil) {
                 ForEach(Array(recentHosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     hostRowButton(record)
                 }
             }
         }
         if store.hosts.isEmpty {
-            MDSection("主机") { emptyHosts }
+            AppSection("主机") { emptyHosts }
         }
     }
 
@@ -287,16 +287,16 @@ private struct RemoteConnectView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "display")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("还没有远程主机")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text("在下方填写地址并连接成功后，会出现在这里；未勾选保存的会留在「最近」。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -328,13 +328,13 @@ private struct RemoteConnectView: View {
     private func hostRow(_ record: RemoteHostRecord) -> some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)
-                    .fill(record.kind == .rdp ? Color.md3SecondaryContainer : Color.md3PrimaryContainer)
+                RoundedRectangle(cornerRadius: AppShape.small, style: .continuous)
+                    .fill(record.kind == .rdp ? Color.appSecondarySoft : Color.appAccentSoft)
                 Image(systemName: record.kind.symbol)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(record.kind == .rdp
-                                     ? Color.md3OnSecondaryContainer
-                                     : Color.md3OnPrimaryContainer)
+                                     ? Color.appSecondarySoftText
+                                     : Color.appAccentSoftText)
             }
             .frame(width: 36, height: 36)
             .accessibilityHidden(true)
@@ -342,28 +342,28 @@ private struct RemoteConnectView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(record.label)
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(record.kind.title)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.md3OnSecondaryContainer)
+                        .foregroundStyle(Color.appSecondarySoftText)
                         .padding(.horizontal, 6)
                         .frame(height: 16)
                         .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.md3SecondaryContainer))
+                            .fill(Color.appSecondarySoft))
                 }
                 Text(hostSubtitle(record))
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 16)
@@ -404,18 +404,18 @@ private struct RemoteConnectView: View {
     // MARK: 连接表单
 
     private var connectSection: some View {
-        MDSection("连接", footer: "密码只保存在本机 Keychain。VNC 由 RoyalVNCKit 实现，RDP 由 RDPKit 实现；RDP 自签证书首次连接或变更时会先确认指纹。") {
+        AppSection("连接", footer: "密码只保存在本机 Keychain。VNC 由 RoyalVNCKit 实现，RDP 由 RDPKit 实现；RDP 自签证书首次连接或变更时会先确认指纹。") {
             VStack(alignment: .leading, spacing: 12) {
                 kindPicker
                 HStack(alignment: .top, spacing: 10) {
-                    MDFilledField(
+                    AppFilledField(
                         label: "主机",
                         placeholder: "192.168.1.10 或主机名",
                         text: $host,
                         keyboard: .URL,
                         mono: true
                     )
-                    MDFilledField(
+                    AppFilledField(
                         label: "端口",
                         placeholder: String(kind.defaultPort),
                         text: $portText,
@@ -427,14 +427,14 @@ private struct RemoteConnectView: View {
 
                 if kind == .rdp {
                     HStack(alignment: .top, spacing: 10) {
-                        MDFilledField(
+                        AppFilledField(
                             label: "用户名",
                             placeholder: "Windows 用户",
                             text: $username,
                             keyboard: .asciiCapable,
                             mono: true
                         )
-                        MDFilledField(
+                        AppFilledField(
                             label: "域（可选）",
                             placeholder: "DOMAIN",
                             text: $domain,
@@ -444,7 +444,7 @@ private struct RemoteConnectView: View {
                         .frame(width: 112)
                     }
                 } else {
-                    MDFilledField(
+                    AppFilledField(
                         label: "用户名（可选）",
                         placeholder: "Apple Remote Desktop / UltraVNC 需要",
                         text: $username,
@@ -453,7 +453,7 @@ private struct RemoteConnectView: View {
                     )
                 }
 
-                MDFilledField(
+                AppFilledField(
                     label: "密码",
                     placeholder: passwordPlaceholder,
                     text: $password,
@@ -464,10 +464,10 @@ private struct RemoteConnectView: View {
                 toggles
 
                 HStack(spacing: 12) {
-                    MDButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
+                    AppButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
                         store.saveHost(currentRequest)
                     }
-                    MDButton(title: "连接", symbol: "arrow.right.circle", style: .filled) {
+                    AppButton(title: "连接", symbol: "arrow.right.circle", style: .filled) {
                         connect()
                     }
                     .disabled(!canConnect)
@@ -481,12 +481,12 @@ private struct RemoteConnectView: View {
     private var kindPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("协议")
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .padding(.leading, 4)
             HStack(spacing: 8) {
                 ForEach(RemoteProtocolKind.allCases, id: \.self) { item in
-                    MDChip(title: item.title, selected: kind == item) {
+                    AppChip(title: item.title, selected: kind == item) {
                         selectKind(item)
                     }
                 }
@@ -512,59 +512,59 @@ private struct RemoteConnectView: View {
         if kind == .vnc {
             VStack(alignment: .leading, spacing: 8) {
                 Text("画质（色深）")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.leading, 4)
                 HStack(spacing: 8) {
                     ForEach(VNCQualityPreset.allCases, id: \.self) { preset in
-                        MDChip(title: preset.title, selected: vncQuality == preset) {
+                        AppChip(title: preset.title, selected: vncQuality == preset) {
                             vncQuality = preset
                         }
                     }
                     Spacer(minLength: 0)
                 }
                 Text("\(vncQuality.detail) VNC 分辨率由服务器决定，客户端只选择色深与编码。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 4)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("画质")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.leading, 4)
                 HStack(spacing: 8) {
                     ForEach(RDPQualityPreset.allCases, id: \.self) { preset in
-                        MDChip(title: preset.title, selected: rdpQuality == preset) {
+                        AppChip(title: preset.title, selected: rdpQuality == preset) {
                             rdpQuality = preset
                         }
                     }
                     Spacer(minLength: 0)
                 }
                 Text(rdpQuality.detail)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 4)
 
                 Text("分辨率")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .padding(.leading, 4)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(RDPResolutionOption.allCases, id: \.self) { option in
-                            MDChip(title: option.title, selected: rdpResolution == option) {
+                            AppChip(title: option.title, selected: rdpResolution == option) {
                                 rdpResolution = option
                             }
                         }
                     }
                 }
                 Text("连接后若服务器支持 Display Control，可在会话顶部继续调整分辨率。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 4)
             }
@@ -601,20 +601,20 @@ private struct RemoteConnectView: View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.system(size: 20))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text(subtitle)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            MDSwitch(isOn: isOn)
+            AppSwitch(isOn: isOn)
                 .accessibilityLabel(title)
         }
         .padding(.horizontal, 4)
@@ -659,7 +659,7 @@ private struct RemoteSessionScreen: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar
-                Rectangle().fill(Color.md3OutlineVariant).frame(height: 1)
+                Rectangle().fill(Color.appSeparator).frame(height: 1)
                 ZStack {
                     RemoteCanvasRepresentable(
                         sink: session.canvas,
@@ -677,7 +677,7 @@ private struct RemoteSessionScreen: View {
                     if let toast = session.toast {
                         VStack {
                             Spacer()
-                            MDToast(text: toast)
+                            AppToast(text: toast)
                                 .padding(.bottom, 16)
                         }
                         .allowsHitTesting(false)
@@ -707,7 +707,7 @@ private struct RemoteSessionScreen: View {
                     .accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Rectangle().fill(Color.md3OutlineVariant).frame(height: 1)
+                Rectangle().fill(Color.appSeparator).frame(height: 1)
                 controlBar
                 RemoteKeyBar(
                     modifiers: $modifiers,
@@ -719,7 +719,7 @@ private struct RemoteSessionScreen: View {
                 }
             }
         }
-        .md3Menu(title: "分辨率", isPresented: $showResolutionMenu, items: resolutionItems)
+        .appMenu(title: "分辨率", isPresented: $showResolutionMenu, items: resolutionItems)
         .onChange(of: session.isConnected) { _, connected in
             if !connected {
                 keyboardVisible = false
@@ -736,7 +736,7 @@ private struct RemoteSessionScreen: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.md3OnSurface)
+                    .foregroundStyle(Color.appLabel)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
@@ -744,19 +744,19 @@ private struct RemoteSessionScreen: View {
             .accessibilityLabel("断开并返回")
 
             Circle()
-                .fill(session.isConnected ? Color.md3Tertiary : Color.md3OnSurfaceVariant)
+                .fill(session.isConnected ? Color.appTertiary : Color.appSecondaryLabel)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.label)
-                    .font(MDType.bodyStrong)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(session.status)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
             }
 
@@ -766,13 +766,13 @@ private struct RemoteSessionScreen: View {
                 store.disconnectSession()
             } label: {
                 Text("断开")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3Error)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appError)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 40)
                     .contentShape(Capsule())
             }
-            .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Error, shape: Capsule()))
+            .buttonStyle(AppInteractionStyle(stateLayer: Color.appError, shape: Capsule()))
         }
         .padding(.horizontal, 8)
         .frame(minHeight: 48)
@@ -782,21 +782,21 @@ private struct RemoteSessionScreen: View {
     private var controlBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                MDChip(title: "右键点按", selected: rightClickMode) {
+                AppChip(title: "右键点按", selected: rightClickMode) {
                     rightClickMode.toggle()
                 }
-                MDChip(title: keyboardVisible ? "收起键盘" : "键盘", selected: keyboardVisible) {
+                AppChip(title: keyboardVisible ? "收起键盘" : "键盘", selected: keyboardVisible) {
                     keyboardVisible.toggle()
                 }
-                MDChip(title: "适应屏幕", selected: false) {
+                AppChip(title: "适应屏幕", selected: false) {
                     session.canvas.resetViewport()
                 }
                 if session.kind == .rdp {
-                    MDChip(title: "分辨率", selected: false) {
+                    AppChip(title: "分辨率", selected: false) {
                         showResolutionMenu = true
                     }
                     if session.clipboardEnabled {
-                        MDChip(title: "发送剪贴板", selected: false) {
+                        AppChip(title: "发送剪贴板", selected: false) {
                             session.sendLocalClipboard()
                         }
                     }
@@ -812,30 +812,30 @@ private struct RemoteSessionScreen: View {
 
     private var connectingOverlay: some View {
         VStack(spacing: 14) {
-            MDIndeterminateBar()
+            AppIndeterminateBar()
                 .frame(width: 180)
             Text("正在连接 \(session.label)…")
-                .font(MDType.bodyStrong)
+                .font(AppType.bodyStrong)
                 .foregroundStyle(Color.white)
                 .multilineTextAlignment(.center)
             Text("最多等待 \(Int(RemoteDesktopStore.connectTimeout)) 秒")
-                .font(MDType.labelSmall)
+                .font(AppType.labelSmall)
                 .foregroundStyle(Color.white.opacity(0.7))
-            MDButton(title: "取消", style: .tonal) {
+            AppButton(title: "取消", style: .tonal) {
                 store.cancelConnect()
             }
         }
         .padding(24)
         .frame(maxWidth: 300)
         .background(
-            RoundedRectangle(cornerRadius: MDShape.large, style: .continuous)
+            RoundedRectangle(cornerRadius: AppShape.large, style: .continuous)
                 .fill(Color.black.opacity(0.72))
         )
     }
 
-    private var resolutionItems: [MDDialogAction] {
+    private var resolutionItems: [AppDialogAction] {
         RDPResolutionOption.allCases.map { option in
-            MDDialogAction(title: option.title) {
+            AppDialogAction(title: option.title) {
                 session.changeResolution(option)
             }
         }

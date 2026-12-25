@@ -62,20 +62,20 @@ struct ContentView: View {
         .sheet(isPresented: $showTargets) {
             TargetPickerSheet(model: model)
         }
-        .md3Menu(title: "选择来源", isPresented: $showSources, items: [
-            MDDialogAction(title: "音乐") { openAfterMenu { pickerIntent = .audio } },
-            MDDialogAction(title: "网页链接") { openAfterMenu { showURLSheet = true } },
-            MDDialogAction(title: "WebDAV") { openAfterMenu { showWebDAV = true } },
-            MDDialogAction(title: "外挂字幕") { openAfterMenu { pickerIntent = .subtitle } },
-            MDDialogAction(title: "取消") { }
+        .appMenu(title: "选择来源", isPresented: $showSources, items: [
+            AppDialogAction(title: "音乐") { openAfterMenu { pickerIntent = .audio } },
+            AppDialogAction(title: "网页链接") { openAfterMenu { showURLSheet = true } },
+            AppDialogAction(title: "WebDAV") { openAfterMenu { showWebDAV = true } },
+            AppDialogAction(title: "外挂字幕") { openAfterMenu { pickerIntent = .subtitle } },
+            AppDialogAction(title: "取消") { }
         ])
-.md3Dialog(
+.appDialog(
             title: "停止其他设备上的投屏？",
             message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只有走 DLNA 投的内容能停，AirPlay/Chromecast/厂商投屏和电视自带播放器不在控制范围内。只在你自己的网络、且确认没人在用时再操作。",
             isPresented: $confirmStopOthers,
             actions: [
-                MDDialogAction(title: "取消") { confirmStopOthers = false },
-                MDDialogAction(title: "停止其他设备", destructive: true) {
+                AppDialogAction(title: "取消") { confirmStopOthers = false },
+                AppDialogAction(title: "停止其他设备", destructive: true) {
                     Task { _ = await model.stopOtherDevices() }
                 }
             ]
@@ -137,26 +137,26 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text("投屏")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer(minLength: 8)
-                MDIconAction(model.isScanning ? "stop.circle" : "arrow.clockwise",
+                AppIconAction(model.isScanning ? "stop.circle" : "arrow.clockwise",
                              model.isScanning ? "停止搜索" : "重新搜索设备",
-                             tint: Color.md3Primary) {
+                             tint: Color.appAccent) {
                     if model.isScanning { model.stopScan() } else { model.scan() }
                 }
-                MDIconAction("xmark", "关闭投屏") {
+                AppIconAction("xmark", "关闭投屏") {
                     dismiss()
                 }
             }
 
             HStack(spacing: 7) {
                 if model.isScanning {
-                    MDIndeterminateBar().frame(width: 40)
+                    AppIndeterminateBar().frame(width: 40)
                 }
                 Text(model.subtitle)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
             }
         }
@@ -258,21 +258,21 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("设备")
-                    .font(MDType.labelSmall)
+                    .font(AppType.labelSmall)
                     .tracking(0.6)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                 if !unifiedDevices.isEmpty {
                     Text(verbatim: "\(unifiedDevices.count)")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .padding(.horizontal, 7)
                         .frame(height: 20)
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.md3ContainerHigh))
+                            .fill(Color.appCardRaised))
                 }
                 Spacer(minLength: 0)
                 if adb.busy {
-                    MDIndeterminateBar().frame(width: 40)
+                    AppIndeterminateBar().frame(width: 40)
                 }
             }
             .padding(.leading, 4)
@@ -297,22 +297,22 @@ struct ContentView: View {
                                 }
                             }
                         }
-                        if index < unifiedDevices.count - 1 { MDDivider() }
+                        if index < unifiedDevices.count - 1 { AppDivider() }
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.md3ContainerLow))
+                    .fill(Color.appCard))
                 .animation(.easeInOut(duration: 0.25), value: unifiedDevices.map(\.id))
 
                 if !model.readyDevices.isEmpty {
-                    MDTextAction("停止其他设备上的投屏", tint: Color.md3OnSurfaceVariant) {
+                    AppTextAction("停止其他设备上的投屏", tint: Color.appSecondaryLabel) {
                         confirmStopOthers = true
                     }
                     .padding(.leading, -12)
                 }
 
                 if !model.stopOthersLog.isEmpty {
-                    MDTextAction("查看停止诊断日志", tint: Color.md3OnSurfaceVariant) {
+                    AppTextAction("查看停止诊断日志", tint: Color.appSecondaryLabel) {
                         showDiagnostics = true
                     }
                     .padding(.leading, -12)
@@ -325,30 +325,30 @@ struct ContentView: View {
         VStack(spacing: 10) {
             Image(systemName: model.isScanning ? "dot.radiowaves.left.and.right" : "tv.and.mediabox")
                 .font(.system(size: 26, weight: .light))
-                .foregroundStyle(Color.md3Outline)
+                .foregroundStyle(Color.appStroke)
                 .frame(height: 34)
 
             Text(model.isScanning ? "正在搜索…" : "还没有发现设备")
-                .font(MDType.title)
+                .font(AppType.title)
 
             if model.isScanning {
                 Text("确保电视和手机连在同一个 Wi-Fi")
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
             } else {
                 Text(model.emptyHint ?? "确认电视已开机，并与手机连在同一个 Wi-Fi")
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 18) {
                     Button("重新搜索") { model.scan() }
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                     Button("查看诊断") { showDiagnostics = true }
                         .font(.system(size: 13))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                 }
                 .padding(.top, 8)
             }
@@ -360,17 +360,17 @@ struct ContentView: View {
     private var permissionBanner: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "wifi.exclamationmark")
-                .font(MDType.title)
-                .foregroundStyle(Color.md3OnErrorContainer)
+                .font(AppType.title)
+                .foregroundStyle(Color.appErrorSoftText)
             VStack(alignment: .leading, spacing: 4) {
                 Text("没有本地网络权限")
-                    .font(MDType.title)
-                    .foregroundStyle(Color.md3OnErrorContainer)
+                    .font(AppType.title)
+                    .foregroundStyle(Color.appErrorSoftText)
                 Text("系统不会把局域网里的任何响应交给 App，去设置里允许「本地网络」。")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnErrorContainer)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appErrorSoftText)
                     .fixedSize(horizontal: false, vertical: true)
-                MDTextAction("打开设置", tint: Color.md3Error) {
+                AppTextAction("打开设置", tint: Color.appError) {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     UIApplication.shared.open(url)
                 }
@@ -381,7 +381,7 @@ struct ContentView: View {
         .padding(16)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ErrorContainer)
+                .fill(Color.appErrorSoft)
         }
     }
 
@@ -401,21 +401,21 @@ struct ContentView: View {
                     } else {
                         Image(systemName: model.nowPlaying?.kind == .audio ? "waveform" : "play.rectangle")
                             .font(.system(size: 17))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
                 .frame(width: 40, height: 40)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.md3ContainerHigh))
+                    .fill(Color.appCardRaised))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.nowPlaying?.title ?? "正在投屏")
-                        .font(MDType.title)
+                        .font(AppType.title)
                         .lineLimit(1)
                     Text("\(model.transport.label) · \(model.playingDevice?.name ?? "")")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 }
 
@@ -423,10 +423,10 @@ struct ContentView: View {
 
                 Text("控制")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.md3Primary)
+                    .foregroundStyle(Color.appAccent)
                 Image(systemName: "chevron.up")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.md3Primary)
+                    .foregroundStyle(Color.appAccent)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -435,7 +435,7 @@ struct ContentView: View {
         .buttonStyle(PressScaleStyle())
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3Container)
+                .fill(Color.appCardMid)
         }
     }
 
@@ -470,17 +470,17 @@ struct ContentView: View {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(model.selectedDevice == nil
-                              ? Color.md3Outline
-                              : Color.md3Primary)
+                              ? Color.appStroke
+                              : Color.appAccent)
                         .frame(width: 6, height: 6)
                     Text(targetSummary)
-                        .font(MDType.label)
+                        .font(AppType.label)
                         .foregroundStyle(model.selectedDevice == nil
-                                         ? Color.md3OnSurfaceVariant : Color.md3OnSurface)
+                                         ? Color.appSecondaryLabel : Color.appLabel)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color.md3Outline)
+                        .foregroundStyle(Color.appStroke)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
@@ -500,17 +500,17 @@ struct ContentView: View {
                         Text(model.isPreparing
                              ? "转换中 \(Int(model.prepareFraction * 100))%"
                              : (model.isBusy ? "正在连接…" : "选择照片或视频"))
-                            .font(MDType.bodyStrong)
+                            .font(AppType.bodyStrong)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .foregroundStyle(ready ? Color.md3OnPrimary : Color.md3OnSurfaceVariant)
+                    .foregroundStyle(ready ? Color.appAccentText : Color.appSecondaryLabel)
                     .background {
                         RoundedRectangle(cornerRadius: 24, style: .continuous)
                             .fill(ready
-                                  ? AnyShapeStyle(Color.md3Primary)
-                                  : AnyShapeStyle(Color.md3ContainerHigh))
+                                  ? AnyShapeStyle(Color.appAccent)
+                                  : AnyShapeStyle(Color.appCardRaised))
                     }
                 }
                 .buttonStyle(.plain)
@@ -523,11 +523,11 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 48, height: 48)
                         .background {
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .fill(Color.md3ContainerHigh)
+                                .fill(Color.appCardRaised)
                         }
                 }
                 .buttonStyle(.plain)
@@ -538,9 +538,9 @@ struct ContentView: View {
         .padding(.top, 12)
         .padding(.bottom, 8)
         .background(
-            Color.md3Surface
+            Color.appBackground
                 .overlay(alignment: .top) {
-                    Rectangle().fill(Color.md3Outline.opacity(0.15)).frame(height: 1)
+                    Rectangle().fill(Color.appStroke.opacity(0.15)).frame(height: 1)
                 }
                 .ignoresSafeArea(edges: .bottom)
         )
@@ -551,7 +551,7 @@ struct ContentView: View {
     private var toastView: some View {
         VStack {
             if let toast = model.toast {
-                MDToast(text: toast)
+                AppToast(text: toast)
                     .padding(.horizontal, 24)
                     .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -603,25 +603,25 @@ struct DiagnosticsSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("诊断")
-                    .font(MDType.headline)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
                 if !stopLog.isEmpty {
                     ShareLink(item: stopLog) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 24, weight: .regular))
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
-                    .buttonStyle(MDStateLayerStyle(stateLayer: Color.md3Primary, shape: Circle()))
+                    .buttonStyle(AppInteractionStyle(stateLayer: Color.appAccent, shape: Circle()))
                     .accessibilityLabel("分享完整记录")
-                    MDTextAction(copied ? "已复制" : "复制", tint: Color.md3Primary) {
+                    AppTextAction(copied ? "已复制" : "复制", tint: Color.appAccent) {
                         UIPasteboard.general.string = stopLog
                         copied = true
                     }
                 }
-                MDIconAction("xmark", "关闭") { dismiss() }
+                AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -630,62 +630,62 @@ struct DiagnosticsSheet: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
                     if !stopLog.isEmpty {
-                        MDSection("停止其他设备的记录", footer: "点右上角「复制」或「分享」拿完整记录；正文只显示首尾，设备多或应答很长时不会卡住界面。对照描述地址、控制地址、实例状态、GetTransportInfo/GetMediaInfo 的 HTTP 状态与 body 片段，以及位置复查，能看出是没扫到、控制地址取错、状态解析失败，还是 Stop 被电视拒绝。") {
+                        AppSection("停止其他设备的记录", footer: "点右上角「复制」或「分享」拿完整记录；正文只显示首尾，设备多或应答很长时不会卡住界面。对照描述地址、控制地址、实例状态、GetTransportInfo/GetMediaInfo 的 HTTP 状态与 body 片段，以及位置复查，能看出是没扫到、控制地址取错、状态解析失败，还是 Stop 被电视拒绝。") {
                             Text(visibleStopLog)
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appLabel)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(14)
                         }
                     }
 
-                    MDSection("外观") {
+                    AppSection("外观") {
                         row("系统版本", UIDevice.current.systemVersion)
-                        MDDivider()
-                        row("界面规范", "Material 3")
+                        AppDivider()
+                        row("界面样式", "液态玻璃")
                     }
 
-                    MDSection("网络") {
+                    AppSection("网络") {
                         row("接口", report.map { "\($0.interfaceName)  \($0.subnetText)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("扫描地址数", report.map { "\($0.hostCount)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("有回应的主机", report.map { "\($0.aliveHosts)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("本地网络权限", permissionDenied ? "被拒绝" : "正常或未触发")
                     }
 
-                    MDSection("发现过程") {
+                    AppSection("发现过程") {
                         row("SSDP 发包", report.map { "\($0.ssdpSent) 成功 / \($0.ssdpFailed) 失败" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("SSDP 回包", report.map { "\($0.ssdpResponses)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("端口探测", report.map { "\($0.tcpScanned) 次，开放 \($0.tcpOpenPorts)" } ?? "—")
                         if let endpoints = report?.openEndpoints, !endpoints.isEmpty {
-                            MDDivider()
+                            AppDivider()
                             row("开放端口", endpoints.joined(separator: "\n"))
                         }
-                        MDDivider()
+                        AppDivider()
                         row("Bonjour 设备", report.map { "\($0.bonjourSeeds)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("组播", report.map {
                             if $0.multicastErrno != 0 { return "发送被拒 errno \($0.multicastErrno)" }
                             if $0.multicastJoinErrno != 0 { return "加入组被拒 errno \($0.multicastJoinErrno)" }
                             return "发包 \($0.multicastSent) · 回包 \($0.multicastHits)"
                         } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("广播", report.map { $0.broadcastErrno == 0 ? "已发送 · 回包 \($0.broadcastHits)" : "被拒绝 errno \($0.broadcastErrno)" } ?? "—")
-                        MDDivider()
+                        AppDivider()
                         row("耗时", report.map { String(format: "%.1f 秒", $0.duration) } ?? "—")
                     }
 
                     if let notes = report?.notes, !notes.isEmpty {
-                        MDSection("提示") {
+                        AppSection("提示") {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(notes, id: \.self) { note in
                                     Text(note)
-                                        .font(MDType.label)
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .font(AppType.label)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                 }
                             }
                             .padding(14)
@@ -694,8 +694,8 @@ struct DiagnosticsSheet: View {
                     }
 
                     Text("DLNA 设备只对组播搜索做保证；单播与端口探测是绕过组播授权的替代路径，部分电视会忽略。若这里显示组播被拒绝，只能等 Apple 批下 multicast 授权。")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .padding(.horizontal, 4)
                 }
                 .padding(.horizontal, 16)
@@ -721,12 +721,12 @@ struct DiagnosticsSheet: View {
     private func row(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top) {
             Text(title)
-                .font(MDType.body)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.body)
+                .foregroundStyle(Color.appSecondaryLabel)
             Spacer(minLength: 12)
             Text(value)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Color.md3OnSurface)
+                .foregroundStyle(Color.appLabel)
                 .multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, 14)

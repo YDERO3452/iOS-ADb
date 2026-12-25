@@ -191,110 +191,110 @@ struct AboutView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header
 
-                    MDSection("版本", footer: "未签名构建，需自行企业签名后安装。") {
-                        MDRow("版本号") { Text(version).font(MDType.body).foregroundStyle(Color.md3OnSurfaceVariant) }
-                        MDDivider()
-                        MDRow("协议") { Text("MIT").font(MDType.body).foregroundStyle(Color.md3OnSurfaceVariant) }
+                    AppSection("版本", footer: "未签名构建，需自行企业签名后安装。") {
+                        AppRow("版本号") { Text(version).font(AppType.body).foregroundStyle(Color.appSecondaryLabel) }
+                        AppDivider()
+                        AppRow("协议") { Text("MIT").font(AppType.body).foregroundStyle(Color.appSecondaryLabel) }
                     }
 
-                    MDSection("局域网发现与打印",
+                    AppSection("局域网发现与打印",
                               footer: "以上均为调研结论与思路参考；未复制参考项目代码。摄像头 ONVIF 发现/取流使用上方开源组件 swift2rtc（vendored），SMB / 打印机 / 局域网扫描未新增第三方代码依赖（OUI 前缀表为 BSD-2 数据）。详细调研见 docs/5.3.3-research.md。") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("为什么用系统网络接口实现")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("调研结论：Swift / iOS 没有成熟的 WS-Discovery / NetBIOS 现成库。Shiny.Net.Discovery 是 .NET 库；flutter_local_device_discovery 是 Flutter 插件；TOSMBClient / libDSM 老旧，且 SMB 本体已用 AMSMB2；mDNSShark 不包含 WS-Discovery / NetBIOS。因此 WS-Discovery、NetBIOS 名称服务（UDP 137）、LLMNR（UDP 5355）按公开规范用系统 BSD socket 实现，不引入新依赖。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("多路发现与名称优先级")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("借鉴 Android 版 Network Scanner（GPL-3.0）的多路发现归并与名称优先级思路：扫描页合并 Bonjour（读取 TXT 补型号/类型）、SSDP、WSD 单播 Probe、LLMNR TCP 单播 PTR 与子网端口扫描；NetBIOS NBSTAT 保留网卡 MAC 并按 IEEE MA-L OUI 表识别厂商。打印机页合并 Bonjour、WSD 单播 Probe（wprt:PrintDeviceType）、631/9100/515 端口扫描和 SMB 共享打印队列（MS-SRVS 共享类型），按 IP 归并，名称优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。只借思路不抄代码，不引入其 GPL 代码。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("组播权限与兜底")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("iOS 组播需要 Apple 签发的 multicast entitlement，自签安装大概率没有，所以以单播探测 + mDNS（Bonjour）+ TCP 端口扫描兜底，组播只作 best-effort。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("ONVIF 摄像头发现与取流")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("摄像头页以本机网段逐 IP 并发单播 WS-Discovery Probe（UDP 3702）为主，组播试发为辅（没有 multicast entitlement 时不报错），554/88 端口扫描兜底；点选后填账号密码，由 swift2rtc 的 OnvifClient 自动取 Profile 和 rtsp:// 地址，播放仍复用现有 FFmpeg。小米/米家现行机型没有 ONVIF/RTSP，无法自动发现或播放。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("Windows 共享打印机与 SMB 库评估")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("SMB 共享枚举已保留 MS-SRVS 共享类型（磁盘/打印队列/IPC）：打印页对 445 开放主机按 Guest 空密码→匿名枚举，筛出 Printer 打印队列列出。iOS 系统打印面板不能直接向 SMB 队列出纸，因此只展示并提示改用 AirPrint 队列。SMB 替代库对比后继续使用 libsmb2（AMSMB2 封装），不换纯 Swift SMB2-only 实现；详见 docs/5.3.3-research.md。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("SMB 免密与 RDP 旧版 CredSSP")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("点电脑先试 Guest 空密码、再试匿名，免密连接最高用 SMB 3.0.2 且不签名；需要账号才展开表单。RDP 服务器 CredSSP 低于 v5 时先确认，仅本次允许连接。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("SMB 大文件流式下载（5.3.4）")
-                                .font(MDType.bodyStrong)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
                             Text("单文件下载改用 AMSMB2 的 contents(atPath:offset:fetchedData:) 分块流式读，落盘到 Application Support 的 .part，不把 929MB 这类大文件整块放进内存；进度条显示百分比、已下载/总大小与断点续传标记。取消或失败会保留 .part，下次点同一文件按大小和修改时间校验后从断点继续；传输阶段把单个 SMB 请求超时从 10 秒放宽到 120 秒，完成后原子移入 Documents。后台用 beginBackgroundTask 争取系统宽限期并暂停自动锁屏；宽限期用完会暂停并保留断点，回到前台重新点下载继续（iOS 不允许第三方 SMB socket 长时间后台常驻，不承诺无限后台跑完）。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    MDSection("开源组件",
+                    AppSection("开源组件",
                               footer: "各组件协议不同；完整声明与许可文本见仓库 THIRD_PARTY_NOTICES.md。点按组件打开项目主页。") {
                         ForEach(Array(Self.components.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             componentRow(item)
                         }
                     }
 
-                    MDSection("调研与参考",
+                    AppSection("调研与参考",
                               footer: "名称与许可证可点击跳转；仅作调研结论或思路参考，未复制代码，也未作为依赖引入。") {
                         ForEach(Array(Self.references.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             componentRow(item)
                         }
                     }
 
-                    MDSection("配对数据") {
+                    AppSection("配对数据") {
                         HStack(alignment: .top, spacing: 14) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("清除本机配对数据")
-                                    .font(MDType.bodyStrong)
-                                    .foregroundStyle(Color.md3OnSurface)
+                                    .font(AppType.bodyStrong)
+                                    .foregroundStyle(Color.appLabel)
                                 Text("删除 ADB 私钥、TLS 证书、镜像通道密钥和全部历史设备。设备端的配对记录需在安卓机上手动取消。")
-                                    .font(MDType.labelSmall)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 6)
-                            MDButton(title: "清除", style: .destructive) { confirmClear = true }
+                            AppButton(title: "清除", style: .destructive) { confirmClear = true }
                         }
                         .padding(16)
                     }
 
-                    MDSection("本项目") {
+                    AppSection("本项目") {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("MIT License © 2026 Adb Toolkit contributors")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                             Text("协议层来自开源，业务命令层（截图、录屏、安装、文件、遥控）为本项目实现。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,13 +305,13 @@ struct AboutView: View {
                 .padding(.bottom, 32)
             }
             .background(AppBackground())
-            .md3Dialog(
+            .appDialog(
                 title: "清除配对数据",
                 message: "将断开当前连接，并删除本机 ADB 私钥、TLS 证书、镜像通道密钥和全部历史设备。设备端已配对记录不受影响，需在安卓机上取消。此操作不能撤销。",
                 isPresented: $confirmClear,
                 actions: [
-                    MDDialogAction(title: "取消") { confirmClear = false },
-                    MDDialogAction(title: "清除", destructive: true) {
+                    AppDialogAction(title: "取消") { confirmClear = false },
+                    AppDialogAction(title: "清除", destructive: true) {
                         do {
                             try adb.clearPairingData()
                             clearResult = "本机配对数据已清除"
@@ -321,22 +321,22 @@ struct AboutView: View {
                     }
                 ]
             )
-            .md3Dialog(
+            .appDialog(
                 title: "配对数据",
                 message: clearResult ?? "",
                 isPresented: Binding(
                     get: { clearResult != nil }, set: { if !$0 { clearResult = nil } }
                 ),
-                actions: [MDDialogAction(title: "好") { clearResult = nil }]
+                actions: [AppDialogAction(title: "好") { clearResult = nil }]
             )
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top) {
                 HStack {
                     Text("关于")
                         .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                     Spacer()
-                    MDIconAction("xmark", "关闭") { dismiss() }
+                    AppIconAction("xmark", "关闭") { dismiss() }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -349,10 +349,10 @@ struct AboutView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Adb Toolkit")
                 .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(Color.md3OnSurface)
+                .foregroundStyle(Color.appLabel)
             Text("iOS 上的 ADB 控制台：设备信息、应用、文件、日志、遥控、终端，投屏为附属能力。")
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -376,30 +376,30 @@ struct AboutView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(item.name)
-                    .font(MDType.bodyStrong)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
                 Text(item.license)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3Primary)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appAccent)
                 Spacer(minLength: 4)
                 Image(systemName: "arrow.up.right.square")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .accessibilityHidden(true)
             }
             Text(item.url.replacingOccurrences(of: "https://", with: ""))
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(item.use)
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
             if let note = item.note {
                 Text(note)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

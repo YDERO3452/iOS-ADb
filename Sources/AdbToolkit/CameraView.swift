@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - RTSP 监控摄像头界面（MD3）
+// MARK: - RTSP 监控摄像头界面（系统原生）
 //
 // 摄像头列表 → 编辑（品牌/通道/主副码流/自定义路径）→ 预览（默认子码流）
 // → 全屏（主码流）。播放走 RTSPPlayer（Vendor FFmpeg）。
@@ -67,15 +67,15 @@ struct CameraSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         editorSeed = CameraEditorSeed(config: nil, host: "", port: 554)
                     } label: {
                         Image(systemName: "plus")
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                     }
                     .accessibilityLabel("添加摄像头")
                 }
@@ -105,7 +105,7 @@ struct CameraSheet: View {
                 }
             )
         }
-        .md3Dialog(
+        .appDialog(
             title: "删除摄像头",
             message: pendingDelete.map {
                 "删除「\($0.name)」和本机保存的密码？不会影响摄像头本身。"
@@ -115,8 +115,8 @@ struct CameraSheet: View {
                 set: { if !$0 { pendingDelete = nil } }
             ),
             actions: [
-                MDDialogAction(title: "取消") { pendingDelete = nil },
-                MDDialogAction(title: "删除", destructive: true) {
+                AppDialogAction(title: "取消") { pendingDelete = nil },
+                AppDialogAction(title: "删除", destructive: true) {
                     if let config = pendingDelete {
                         store.remove(config)
                     }
@@ -167,44 +167,44 @@ private struct CameraListView: View {
                 introCard
                 discoverySection
                 HStack(spacing: 10) {
-                    MDButton(title: discovery.isScanning ? "停止扫描" : (discovery.didScan ? "重新发现" : "发现摄像头"),
+                    AppButton(title: discovery.isScanning ? "停止扫描" : (discovery.didScan ? "重新发现" : "发现摄像头"),
                              symbol: discovery.isScanning ? "stop.fill" : "dot.radiowaves.left.and.right",
                              style: .filled) {
                         if discovery.isScanning { discovery.stopScan() } else { discovery.startScan() }
                     }
                     Spacer(minLength: 0)
                 }
-                MDSection("摄像头", footer: store.cameras.isEmpty ? nil : "点摄像头进入预览（默认子码流）；长按可编辑或删除。") {
+                AppSection("摄像头", footer: store.cameras.isEmpty ? nil : "点摄像头进入预览（默认子码流）；长按可编辑或删除。") {
                     if store.cameras.isEmpty {
-                        MDRow("还没有添加摄像头", symbol: "video") { EmptyView() }
+                        AppRow("还没有添加摄像头", symbol: "video") { EmptyView() }
                     } else {
                         ForEach(Array(store.cameras.enumerated()), id: \.element.id) { index, config in
-                            if index > 0 { MDDivider() }
+                            if index > 0 { AppDivider() }
                             Button {
                                 onOpen(config)
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "video.fill")
                                         .font(.system(size: 22))
-                                        .foregroundStyle(Color.md3Primary)
+                                        .foregroundStyle(Color.appAccent)
                                         .frame(width: 28)
                                         .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(config.name)
-                                            .font(MDType.body)
-                                            .foregroundStyle(Color.md3OnSurface)
+                                            .font(AppType.body)
+                                            .foregroundStyle(Color.appLabel)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Text(config.summary)
-                                            .font(MDType.labelSmall)
-                                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                                            .font(AppType.labelSmall)
+                                            .foregroundStyle(Color.appSecondaryLabel)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                     }
                                     Spacer(minLength: 8)
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                         .accessibilityHidden(true)
                                 }
                                 .padding(.horizontal, 16)
@@ -228,20 +228,20 @@ private struct CameraListView: View {
                     }
                 }
                 HStack {
-                    MDButton(title: "添加摄像头", symbol: "plus", style: .filled) {
+                    AppButton(title: "添加摄像头", symbol: "plus", style: .filled) {
                         onAdd()
                     }
                     Spacer(minLength: 0)
                 }
-                MDSection("地址说明", footer: "RTSP 默认端口 554（Foscam 常用 88）。小米/米家现行机型没有 RTSP/ONVIF，无法直接连接；萤石密码是机身标签验证码；乐橙需先在 App/网页开启本地访问；Tapo 需先在 Tapo App 创建摄像头账户。") {
+                AppSection("地址说明", footer: "RTSP 默认端口 554（Foscam 常用 88）。小米/米家现行机型没有 RTSP/ONVIF，无法直接连接；萤石密码是机身标签验证码；乐橙需先在 App/网页开启本地访问；Tapo 需先在 Tapo App 创建摄像头账户。") {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("播放复用 App 已内置的 FFmpeg 解码，不额外引入播放器。密码只保存在本机 Keychain，不进日志。")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("只连接你自己确认添加的设备；不批量试密码、不扫全网默认口令。")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(16)
@@ -254,23 +254,23 @@ private struct CameraListView: View {
     }
 
     private var discoverySection: some View {
-        MDSection("发现摄像头", footer: discoveryFooter) {
+        AppSection("发现摄像头", footer: discoveryFooter) {
             VStack(alignment: .leading, spacing: 0) {
                 if discovery.isScanning {
                     HStack(spacing: 12) {
-                        ProgressView().tint(Color.md3Primary)
+                        ProgressView().tint(Color.appAccent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("正在发现摄像头…")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                             Text(discovery.stage.isEmpty ? "本机网段 ONVIF 单播探测 + 554/88 端口扫描" : discovery.stage)
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(2)
                             if !discovery.networkSummary.isEmpty {
                                 Text(discovery.networkSummary)
-                                    .font(MDType.labelSmall)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .lineLimit(1)
                             }
                         }
@@ -279,7 +279,7 @@ private struct CameraListView: View {
                     .padding(16)
                     if discovery.progress > 0 {
                         ProgressView(value: discovery.progress)
-                            .tint(Color.md3Primary)
+                            .tint(Color.appAccent)
                             .padding(.horizontal, 16)
                             .padding(.bottom, 12)
                     }
@@ -287,26 +287,26 @@ private struct CameraListView: View {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: discovery.permissionDenied ? "wifi.exclamationmark" : "video")
                             .font(.system(size: 22))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .frame(width: 28)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(discoveryEmptyTitle)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                             if let message = discovery.statusMessage, !message.isEmpty {
                                 Text(message)
-                                    .font(MDType.labelSmall)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
                                 Text("点「发现摄像头」扫描同一 Wi-Fi 下的 ONVIF 摄像头，点选后只需填账号密码。")
-                                    .font(MDType.labelSmall)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             if discovery.permissionDenied {
-                                MDButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
+                                AppButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
                                     if let url = URL(string: UIApplication.openSettingsURLString) {
                                         UIApplication.shared.open(url)
                                     }
@@ -319,32 +319,32 @@ private struct CameraListView: View {
                     .padding(16)
                 } else {
                     ForEach(Array(discovery.devices.enumerated()), id: \.element.id) { index, device in
-                        if index > 0 { MDDivider() }
+                        if index > 0 { AppDivider() }
                         Button {
                             onSelectDiscovered(device)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: device.hasONVIF ? "video.fill" : "video")
                                     .font(.system(size: 22))
-                                    .foregroundStyle(Color.md3Primary)
+                                    .foregroundStyle(Color.appAccent)
                                     .frame(width: 28)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(device.displayName)
-                                        .font(MDType.body)
-                                        .foregroundStyle(Color.md3OnSurface)
+                                        .font(AppType.body)
+                                        .foregroundStyle(Color.appLabel)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Text(device.subtitle)
-                                        .font(MDType.labelSmall)
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .font(AppType.labelSmall)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                 }
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .accessibilityHidden(true)
                             }
                             .padding(.horizontal, 16)
@@ -356,14 +356,14 @@ private struct CameraListView: View {
                         .accessibilityHint("填写账号密码，通过 ONVIF 自动获取地址并预览")
                     }
                     if let message = discovery.statusMessage, !message.isEmpty {
-                        MDDivider()
+                        AppDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             Text(message)
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             if discovery.permissionDenied {
-                                MDButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
+                                AppButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
                                     if let url = URL(string: UIApplication.openSettingsURLString) {
                                         UIApplication.shared.open(url)
                                     }
@@ -407,28 +407,28 @@ private struct CameraListView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "video")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("RTSP 监控")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("ONVIF 发现免输 IP，或按品牌自动拼地址；预览默认子码流、全屏切主码流")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 }
 
@@ -532,7 +532,7 @@ private struct CameraEditorView: View {
                     connectionSection
                     pathSection
                     HStack {
-                        MDButton(title: "保存摄像头", symbol: "checkmark", style: .filled) {
+                        AppButton(title: "保存摄像头", symbol: "checkmark", style: .filled) {
                             save()
                         }
                         Spacer(minLength: 0)
@@ -549,24 +549,24 @@ private struct CameraEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }
-        .md3Dialog(
+        .appDialog(
             title: "无法保存",
             message: errorText ?? "",
             isPresented: Binding(
                 get: { errorText != nil },
                 set: { if !$0 { errorText = nil } }
             ),
-            actions: [MDDialogAction(title: "好") { errorText = nil }]
+            actions: [AppDialogAction(title: "好") { errorText = nil }]
         )
     }
 
     private var brandSection: some View {
-        MDSection("品牌与地址", footer: brand.note) {
+        AppSection("品牌与地址", footer: brand.note) {
             VStack(alignment: .leading, spacing: 12) {
                 Menu {
                     ForEach(CameraBrand.allCases.filter { $0 != .onvif }) { option in
@@ -584,52 +584,52 @@ private struct CameraEditorView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "camera")
                             .font(.system(size: 20))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("品牌")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                             Text(brand.title)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                         }
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 56)
-                    .background(Color.md3ContainerHighest)
+                    .background(Color.appCardTop)
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("选择摄像头品牌")
                 .padding(.top, 12)
 
-                MDFilledField(label: "名称（可空）", placeholder: "例如 门口摄像头", text: $name)
-                MDFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
+                AppFilledField(label: "名称（可空）", placeholder: "例如 门口摄像头", text: $name)
+                AppFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
                 if brand == .onvif {
                     Text("端口、通道和码流路径由 ONVIF 自动获取；要手改请在上方改选品牌。")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 4)
                 } else {
                     HStack(spacing: 12) {
-                        MDFilledField(label: "端口", placeholder: "554", text: $portText,
+                        AppFilledField(label: "端口", placeholder: "554", text: $portText,
                                       keyboard: .numberPad, mono: true)
-                        MDFilledField(label: "通道", placeholder: "1", text: $channelText,
+                        AppFilledField(label: "通道", placeholder: "1", text: $channelText,
                                       keyboard: .numberPad, mono: true)
                     }
                     if brand == .custom || brand.supportsSubstream {
                         HStack(spacing: 8) {
                             Text("预览码流")
-                                .font(MDType.label)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.label)
+                                .foregroundStyle(Color.appSecondaryLabel)
                             Spacer(minLength: 8)
                             ForEach(CameraStream.allCases, id: \.self) { stream in
-                                MDChip(title: stream.title, selected: effectivePreviewStream == stream) {
+                                AppChip(title: stream.title, selected: effectivePreviewStream == stream) {
                                     previewStream = stream
                                 }
                             }
@@ -643,10 +643,10 @@ private struct CameraEditorView: View {
     }
 
     private var connectionSection: some View {
-        MDSection("账号与密码", footer: "密码只保存到 Keychain，不写进 UserDefaults、日志或界面预览。\(brand.passwordHint)。") {
+        AppSection("账号与密码", footer: "密码只保存到 Keychain，不写进 UserDefaults、日志或界面预览。\(brand.passwordHint)。") {
             VStack(alignment: .leading, spacing: 12) {
-                MDFilledField(label: "账号", placeholder: brand.defaultUsername, text: $username)
-                MDFilledField(label: "密码", placeholder: brand.passwordHint,
+                AppFilledField(label: "账号", placeholder: brand.defaultUsername, text: $username)
+                AppFilledField(label: "密码", placeholder: brand.passwordHint,
                               text: $password, secure: true)
             }
             .padding(.vertical, 12)
@@ -656,20 +656,20 @@ private struct CameraEditorView: View {
     @ViewBuilder
     private var pathSection: some View {
         if brand == .onvif {
-            MDSection("ONVIF 地址", footer: "由摄像头 ONVIF GetProfiles / GetStreamUri 自动获取；修改 IP、账号或密码后仍按这个路径拼接。") {
+            AppSection("ONVIF 地址", footer: "由摄像头 ONVIF GetProfiles / GetStreamUri 自动获取；修改 IP、账号或密码后仍按这个路径拼接。") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(effectivePreviewStream == .main ? "主码流地址" : "子码流地址")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Text(CameraURLBuilder.maskedURLString(for: currentConfig,
                                                          stream: effectivePreviewStream))
-                        .font(MDType.mono)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.mono)
+                        .foregroundStyle(Color.appLabel)
                         .fixedSize(horizontal: false, vertical: true)
                     if !onvifDeviceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("设备服务：\(onvifDeviceURL)")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -681,29 +681,29 @@ private struct CameraEditorView: View {
     }
 
     private var manualPathSection: some View {
-        MDSection("路径预览", footer: "地址里的账号密码会自动做百分号编码（@ : / # % 等不会拼坏地址）。") {
+        AppSection("路径预览", footer: "地址里的账号密码会自动做百分号编码（@ : / # % 等不会拼坏地址）。") {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(effectivePreviewStream == .main ? "主码流地址" : "子码流地址")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Text(CameraURLBuilder.maskedURLString(for: currentConfig,
                                                          stream: effectivePreviewStream))
-                        .font(MDType.mono)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.mono)
+                        .foregroundStyle(Color.appLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("自定义路径")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appLabel)
                         Text("品牌路径不对或老固件时手动填写")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     Spacer(minLength: 8)
-                    MDSwitch(isOn: Binding(
+                    AppSwitch(isOn: Binding(
                         get: { useCustomPath || brand == .custom },
                         set: { newValue in
                             guard brand != .custom else { return }
@@ -718,14 +718,14 @@ private struct CameraEditorView: View {
                     .accessibilityLabel("自定义路径")
                 }
                 if useCustomPath || brand == .custom {
-                    MDFilledField(label: "路径 / 查询参数",
+                    AppFilledField(label: "路径 / 查询参数",
                                   placeholder: "/Streaming/Channels/101",
                                   text: $customPath, keyboard: .asciiCapable, mono: true)
                 } else if let path = brand.defaultPath(channel: max(1, parsedChannel),
                                                        stream: effectivePreviewStream) {
                     Text("自动路径：\(path)")
-                        .font(MDType.mono)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.mono)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -806,37 +806,37 @@ private struct CameraPreviewView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     if let notice {
-                        MDToast(text: notice)
+                        AppToast(text: notice)
                     }
-                    MDSection("摄像头") {
-                        MDRow("名称") {
+                    AppSection("摄像头") {
+                        AppRow("名称") {
                             Text(config.name)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
-                        MDDivider()
-                        MDRow("地址") {
+                        AppDivider()
+                        AppRow("地址") {
                             Text(config.endpoint)
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
-                        MDDivider()
-                        MDRow(config.brand == .onvif ? "连接方式" : "品牌 / 通道") {
+                        AppDivider()
+                        AppRow(config.brand == .onvif ? "连接方式" : "品牌 / 通道") {
                             Text(config.brand == .onvif
                                  ? "ONVIF 自动 · \(config.hasSubstream ? "主/子码流" : "单码流")"
                                  : "\(config.brand.title) · 通道 \(config.channel)")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(1)
                         }
                     }
-                    MDSection("码流", footer: streamTip) {
+                    AppSection("码流", footer: streamTip) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 ForEach(CameraStream.allCases, id: \.self) { option in
-                                    MDChip(title: option.title, selected: stream == option) {
+                                    AppChip(title: option.title, selected: stream == option) {
                                         selectStream(option)
                                     }
                                     .disabled(option == .sub && !config.hasSubstream)
@@ -844,15 +844,15 @@ private struct CameraPreviewView: View {
                                 }
                             }
                             Text(CameraURLBuilder.maskedURLString(for: config, stream: stream))
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 10) {
-                                MDButton(title: "全屏（主码流）", symbol: "arrow.up.left.and.arrow.down.right",
+                                AppButton(title: "全屏（主码流）", symbol: "arrow.up.left.and.arrow.down.right",
                                          style: .filled) {
                                     showFullScreen = true
                                 }
-                                MDButton(title: "编辑", symbol: "pencil", style: .tonal) {
+                                AppButton(title: "编辑", symbol: "pencil", style: .tonal) {
                                     onEdit()
                                 }
                                 Spacer(minLength: 0)
@@ -861,8 +861,8 @@ private struct CameraPreviewView: View {
                         .padding(16)
                     }
                     Text(config.brand.note)
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 4)
                 }
@@ -881,7 +881,7 @@ private struct CameraPreviewView: View {
                     onBack()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .foregroundStyle(Color.md3Primary)
+                        .foregroundStyle(Color.appAccent)
                 }
                 .accessibilityLabel("返回摄像头列表")
             }
@@ -949,9 +949,9 @@ private struct CameraFullScreenView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.md3OnSurface)
+                            .foregroundStyle(Color.appLabel)
                             .frame(width: 38, height: 38)
-                            .background(Circle().fill(Color.md3ContainerHigh))
+                            .background(Circle().fill(Color.appCardRaised))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("退出全屏")
@@ -961,11 +961,11 @@ private struct CameraFullScreenView: View {
                 Spacer()
                 if let notice {
                     Text(notice)
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appLabel)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.md3ContainerHigh))
+                        .background(Capsule().fill(Color.appCardRaised))
                         .padding(.bottom, 24)
                 }
             }
@@ -1022,7 +1022,7 @@ private struct CameraPlaybackPane: View {
                     ProgressView()
                         .tint(.white)
                     Text(player.state == .stopped ? "已停止" : "正在连接 \(stream.title)…")
-                        .font(MDType.label)
+                        .font(AppType.label)
                         .foregroundStyle(.white.opacity(0.9))
                 }
                 .padding(16)
@@ -1046,17 +1046,17 @@ private struct CameraPlaybackPane: View {
         VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 28))
-                .foregroundStyle(Color.md3Error)
+                .foregroundStyle(Color.appError)
             Text(failure.title)
-                .font(MDType.title)
+                .font(AppType.title)
                 .foregroundStyle(.white)
             Text(failure.message(host: config.host, port: config.port,
                                  stream: stream, detail: activeDetail))
-                .font(MDType.label)
+                .font(AppType.label)
                 .foregroundStyle(.white.opacity(0.82))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            MDButton(title: "重试", symbol: "arrow.clockwise", style: .filled) {
+            AppButton(title: "重试", symbol: "arrow.clockwise", style: .filled) {
                 retryToken += 1
             }
             .padding(.top, 4)

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - 打印入口（MD3）
+// MARK: - 打印入口（系统原生）
 //
 // 局域网打印机发现（Bonjour + WSD + 631/9100/515 端口 + SMB 共享打印队列）
 // + 本机/文件 App 选文件 + 系统 AirPrint 面板。
@@ -29,10 +29,10 @@ struct PrintSheet: View {
                     fileSection
                     printerSection
                     if let notice = store.notice {
-                        MDToast(text: notice)
+                        AppToast(text: notice)
                     }
                     HStack {
-                        MDButton(title: store.printing ? "正在打开打印面板…" : "打印所选文件",
+                        AppButton(title: store.printing ? "正在打开打印面板…" : "打印所选文件",
                                  symbol: "printer.fill", style: .filled) {
                             store.printSelected { _ in }
                         }
@@ -51,15 +51,15 @@ struct PrintSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if store.scanning { store.stopScan() } else { store.startScan() }
                     } label: {
                         Image(systemName: store.scanning ? "stop.circle" : "arrow.clockwise")
-                            .foregroundStyle(Color.md3Primary)
+                            .foregroundStyle(Color.appAccent)
                     }
                     .accessibilityLabel(store.scanning ? "停止扫描" : "重新扫描打印机")
                 }
@@ -97,73 +97,73 @@ struct PrintSheet: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "printer")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("AirPrint / IPP 打印")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("选择 PDF、图片或文本，调用系统打印面板输出到局域网打印机")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !initialHost.isEmpty {
                 Text("已从局域网扫描带入 \(initialHost)\(initialPort == 631 ? "" : ":\(initialPort)")；在系统打印面板里选择它即可。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 
     // MARK: 文件
 
     private var fileSection: some View {
-        MDSection("要打印的文件",
+        AppSection("要打印的文件",
                   footer: "支持 PDF、JPG/PNG/HEIC 等图片、TXT/MD/JSON/CSV 等纯文本（前 2MB）。打印动作走系统 AirPrint，非 AirPrint 打印机不保证可用。") {
             VStack(alignment: .leading, spacing: 0) {
                 if let url = store.selectedURL, let kind = store.selectedKind {
                     selectedRow(url: url, kind: kind)
-                    MDDivider()
+                    AppDivider()
                 }
                 Button {
                     showPicker = true
                 } label: {
-                    MDRow("从「文件」选择…", symbol: "folder") {
+                    AppRow("从「文件」选择…", symbol: "folder") {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
                 .buttonStyle(.plain)
                 if store.localFiles.isEmpty {
-                    MDDivider()
-                    MDRow("App 文件区没有可打印文件", symbol: "doc") { EmptyView() }
+                    AppDivider()
+                    AppRow("App 文件区没有可打印文件", symbol: "doc") { EmptyView() }
                 } else {
                     ForEach(store.localFiles.prefix(12), id: \.path) { url in
-                        MDDivider()
+                        AppDivider()
                         Button {
                             store.select(url: url)
                         } label: {
-                            MDRow(url.lastPathComponent, symbol: symbol(for: url)) {
+                            AppRow(url.lastPathComponent, symbol: symbol(for: url)) {
                                 if store.selectedURL?.path == url.path {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.md3Primary)
+                                        .foregroundStyle(Color.appAccent)
                                 } else {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                 }
                             }
                         }
@@ -178,21 +178,21 @@ struct PrintSheet: View {
         HStack(spacing: 12) {
             Image(systemName: symbol(for: url))
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(url.lastPathComponent)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(selectedSubtitle(url: url, kind: kind))
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 8)
-            MDTextAction("取消", tint: Color.md3Error) {
+            AppTextAction("取消", tint: Color.appError) {
                 store.clearSelection()
             }
         }
@@ -236,17 +236,17 @@ struct PrintSheet: View {
     }
 
     private var printerSection: some View {
-        MDSection("局域网打印机", footer: printerFooter) {
+        AppSection("局域网打印机", footer: printerFooter) {
             if store.scanning && store.printers.isEmpty {
                 HStack(spacing: 12) {
-                    ProgressView().tint(Color.md3Primary)
+                    ProgressView().tint(Color.appAccent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("正在查找局域网打印机…")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appLabel)
                         Text("Bonjour 广播 + WSD 单播探测 + 631/9100/515 端口扫描 + SMB 共享打印机")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                     Spacer(minLength: 0)
                 }
@@ -255,18 +255,18 @@ struct PrintSheet: View {
                 HStack(spacing: 12) {
                     Image(systemName: "printer")
                         .font(.system(size: 22))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 28)
                         .accessibilityHidden(true)
                     Text(emptyPrinterTitle)
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Spacer(minLength: 0)
                 }
                 .padding(16)
             } else {
                 ForEach(Array(store.printers.enumerated()), id: \.element.id) { index, printer in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         store.choosePrinter(printer) { _ in }
@@ -275,30 +275,30 @@ struct PrintSheet: View {
                             Image(systemName: store.selectedPrinterID == printer.id
                                   ? "printer.fill" : "printer")
                                 .font(.system(size: 22))
-                                .foregroundStyle(Color.md3Primary)
+                                .foregroundStyle(Color.appAccent)
                                 .frame(width: 28)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(printer.name)
-                                    .font(MDType.body)
-                                    .foregroundStyle(Color.md3OnSurface)
+                                    .font(AppType.body)
+                                    .foregroundStyle(Color.appLabel)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Text("\(printer.kindLabel) · \(printer.endpoint)")
-                                    .font(MDType.labelSmall)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
                             Spacer(minLength: 8)
                             if store.selectedPrinterID == printer.id {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(Color.md3Primary)
+                                    .foregroundStyle(Color.appAccent)
                                     .accessibilityHidden(true)
                             } else {
                                 Image(systemName: "printer")
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                                     .accessibilityHidden(true)
                             }
                         }

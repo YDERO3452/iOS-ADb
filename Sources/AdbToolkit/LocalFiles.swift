@@ -21,10 +21,10 @@ struct LocalFilesSheet: View {
                         VStack(spacing: 8) {
                             Image(systemName: "tray")
                                 .font(.system(size: 28))
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .foregroundStyle(Color.appSecondaryLabel)
                             Text("还没有下载过的文件")
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
                         .padding(.top, 60)
                     } else {
@@ -41,8 +41,8 @@ struct LocalFilesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }
@@ -53,7 +53,7 @@ struct LocalFilesSheet: View {
             ActivityShareSheet(items: [file.url])
                 .presentationDetents([.medium, .large])
         }
-        .md3Dialog(
+        .appDialog(
             title: "删除",
             message: pendingDelete.map { "删除「\($0.name)」？文件会从本机移除。" } ?? "",
             isPresented: Binding(
@@ -61,8 +61,8 @@ struct LocalFilesSheet: View {
                 set: { if !$0 { pendingDelete = nil } }
             ),
             actions: [
-                MDDialogAction(title: "取消") { pendingDelete = nil },
-                MDDialogAction(title: "删除", destructive: true) {
+                AppDialogAction(title: "取消") { pendingDelete = nil },
+                AppDialogAction(title: "删除", destructive: true) {
                     if let entry = pendingDelete {
                         adb.deleteLocalFile(entry)
                     }
@@ -85,17 +85,17 @@ struct LocalFilesSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: symbol(for: entry.name))
                         .font(.system(size: 14))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(width: 26)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
                             .font(.system(size: 13))
-                            .foregroundStyle(Color.md3OnSurface)
+                            .foregroundStyle(Color.appLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text("\(FileFormat.size(entry.size)) · \(FileFormat.date(entry.modificationDate))")
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Color.md3Outline)
+                            .foregroundStyle(Color.appStroke)
                     }
                     Spacer()
                 }
@@ -108,7 +108,7 @@ struct LocalFilesSheet: View {
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .frame(width: 34, height: 36)
             }
             .buttonStyle(PressScaleStyle())
@@ -118,7 +118,7 @@ struct LocalFilesSheet: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.md3Error)
+                    .foregroundStyle(Color.appError)
                     .frame(width: 34, height: 36)
                     .padding(.trailing, 4)
             }
@@ -127,7 +127,7 @@ struct LocalFilesSheet: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color.md3ContainerLow))
+            .fill(Color.appCard))
     }
 
     private func symbol(for name: String) -> String {

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Home Assistant 界面（MD3）
+// MARK: - Home Assistant 界面（系统原生）
 
 struct HomeAssistantSheet: View {
     @StateObject private var store = HomeAssistantStore()
@@ -23,8 +23,8 @@ struct HomeAssistantSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
                 if store.isConnected {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -32,7 +32,7 @@ struct HomeAssistantSheet: View {
                             Task { await store.refresh() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(Color.md3Primary)
+                                .foregroundStyle(Color.appAccent)
                         }
                         .disabled(store.loadingStates)
                         .accessibilityLabel("刷新实体")
@@ -40,14 +40,14 @@ struct HomeAssistantSheet: View {
                 }
             }
         }
-        .md3Dialog(
+        .appDialog(
             title: store.error?.title ?? "提示",
             message: store.error?.detail ?? "",
             isPresented: Binding(
                 get: { store.error != nil },
                 set: { if !$0 { store.error = nil } }
             ),
-            actions: [MDDialogAction(title: "好") { store.error = nil }]
+            actions: [AppDialogAction(title: "好") { store.error = nil }]
         )
         .onDisappear { store.close() }
     }
@@ -65,29 +65,29 @@ private struct HASetupView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
                 intro
-                MDSection("连接 Home Assistant",
+                AppSection("连接 Home Assistant",
                           footer: "通过官方 REST + WebSocket API 连接；令牌只存本机 Keychain，不写日志。https 自签证书会被 iOS 拒绝，家用建议先用 http://局域网IP:8123。") {
                     VStack(alignment: .leading, spacing: 12) {
-                        MDFilledField(label: "地址", placeholder: "http://192.168.1.10:8123",
+                        AppFilledField(label: "地址", placeholder: "http://192.168.1.10:8123",
                                       text: $urlText, keyboard: .URL, mono: true)
-                        MDFilledField(label: "长期访问令牌",
+                        AppFilledField(label: "长期访问令牌",
                                       placeholder: store.hasSavedToken ? "已保存，留空沿用" : "在「个人资料 → 安全」创建",
                                       text: $token, secure: true)
                         if store.hasSavedToken {
                             Text("本机已保存令牌；要更换直接粘贴新令牌。")
-                                .font(MDType.labelSmall)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
                         if store.connecting {
                             VStack(alignment: .leading, spacing: 8) {
-                                MDIndeterminateBar()
+                                AppIndeterminateBar()
                                 Text(store.statusText.isEmpty ? "正在连接…" : store.statusText)
-                                    .font(MDType.label)
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .font(AppType.label)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                             }
                         }
                         HStack {
-                            MDButton(title: store.connecting ? "连接中…" : "连接",
+                            AppButton(title: store.connecting ? "连接中…" : "连接",
                                      symbol: "link", style: .filled) {
                                 let address = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let effectiveAddress = address.isEmpty ? store.savedBaseURL : address
@@ -102,15 +102,15 @@ private struct HASetupView: View {
                     .padding(16)
                 }
                 if store.hasSavedToken || !store.savedBaseURL.isEmpty {
-                    MDSection("本机配置") {
+                    AppSection("本机配置") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(store.savedBaseURL.isEmpty ? "未保存地址" : store.savedBaseURL)
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(2)
                                 .truncationMode(.middle)
                             HStack {
-                                MDButton(title: "清除已保存的地址和令牌",
+                                AppButton(title: "清除已保存的地址和令牌",
                                          symbol: "trash", style: .destructive) {
                                     pendingClear = true
                                 }
@@ -128,13 +128,13 @@ private struct HASetupView: View {
         .onAppear {
             if urlText.isEmpty { urlText = store.savedBaseURL }
         }
-        .md3Dialog(
+        .appDialog(
             title: "清除 Home Assistant 配置",
             message: "会删除本机保存的地址和长期访问令牌，不影响 Home Assistant 服务器。",
             isPresented: $pendingClear,
             actions: [
-                MDDialogAction(title: "取消") { pendingClear = false },
-                MDDialogAction(title: "清除", destructive: true) {
+                AppDialogAction(title: "取消") { pendingClear = false },
+                AppDialogAction(title: "清除", destructive: true) {
                     pendingClear = false
                     token = ""
                     urlText = ""
@@ -149,28 +149,28 @@ private struct HASetupView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "house.fill")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Home Assistant")
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                     Text("查看实体状态，开关灯、插座、风扇等；状态通过 WebSocket 实时刷新")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 }
 
@@ -215,11 +215,11 @@ private struct HADashboardView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 summaryCard
-                MDSearchField(text: $query, placeholder: "搜索名称或实体 ID")
+                AppSearchField(text: $query, placeholder: "搜索名称或实体 ID")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(HAEntityFilter.allCases, id: \.self) { option in
-                            MDChip(title: option.rawValue, selected: filter == option) {
+                            AppChip(title: option.rawValue, selected: filter == option) {
                                 filter = option
                                 visibleCount = 200
                             }
@@ -237,12 +237,12 @@ private struct HADashboardView: View {
                     VStack(spacing: 8) {
                         Image(systemName: query.isEmpty ? "house" : "magnifyingglass")
                             .font(.system(size: 28))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                         Text(query.isEmpty ? "没有符合条件的实体" : "没有匹配的实体")
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
                         if filter != .all {
-                            MDTextAction("查看全部") {
+                            AppTextAction("查看全部") {
                                 filter = .all
                                 visibleCount = 200
                             }
@@ -256,7 +256,7 @@ private struct HADashboardView: View {
                             entityRow(entity)
                         }
                         if all.count > visibleCount {
-                            MDButton(title: "加载更多（\(visibleCount)/\(all.count)）",
+                            AppButton(title: "加载更多（\(visibleCount)/\(all.count)）",
                                      style: .tonal) {
                                 visibleCount += 200
                             }
@@ -281,48 +281,48 @@ private struct HADashboardView: View {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3PrimaryContainer)
+                        .fill(Color.appAccentSoft)
                     Image(systemName: "house.fill")
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.md3OnPrimaryContainer)
+                        .foregroundStyle(Color.appAccentSoftText)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.savedBaseURL.isEmpty ? "Home Assistant" : store.savedBaseURL)
-                        .font(MDType.title)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text("\(store.entityCountText)\(store.lastUpdatedText.isEmpty ? "" : " · \(store.lastUpdatedText)")")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                MDTextAction("断开") { store.disconnect() }
+                AppTextAction("断开") { store.disconnect() }
             }
             HStack(spacing: 8) {
                 Circle()
-                    .fill(store.liveConnected ? Color.md3Tertiary : Color.md3Error)
+                    .fill(store.liveConnected ? Color.appTertiary : Color.appError)
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 Text(store.liveConnected
                      ? "实时更新已连接"
                      : (store.statusText.isEmpty ? "实时更新未连接" : store.statusText))
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if !store.liveConnected {
-                    MDTextAction("重连") { store.reconnectLive() }
+                    AppTextAction("重连") { store.reconnectLive() }
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 
     private func entityRow(_ entity: HAEntity) -> some View {
@@ -334,25 +334,25 @@ private struct HADashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(entity.isOn && entity.isToggleable
-                                  ? Color.md3PrimaryContainer : Color.md3ContainerHigh)
+                                  ? Color.appAccentSoft : Color.appCardRaised)
                         Image(systemName: entity.symbol)
                             .font(.system(size: 18))
                             .foregroundStyle(entity.isOn && entity.isToggleable
-                                             ? Color.md3OnPrimaryContainer : Color.md3OnSurfaceVariant)
+                                             ? Color.appAccentSoftText : Color.appSecondaryLabel)
                     }
                     .frame(width: 40, height: 40)
                     .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entity.friendlyName)
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text("\(entity.entityId) · \(entity.displayState)")
-                            .font(MDType.labelSmall)
+                            .font(AppType.labelSmall)
                             .foregroundStyle(entity.isUnavailable
-                                             ? Color.md3Error : Color.md3OnSurfaceVariant)
+                                             ? Color.appError : Color.appSecondaryLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -363,7 +363,7 @@ private struct HADashboardView: View {
             .buttonStyle(.plain)
 
             if entity.isToggleable {
-                MDSwitch(isOn: Binding(
+                AppSwitch(isOn: Binding(
                     get: { entity.isOn },
                     set: { newValue in
                         guard newValue != entity.isOn else { return }
@@ -374,9 +374,9 @@ private struct HADashboardView: View {
                 .accessibilityLabel("切换 \(entity.friendlyName)")
             } else {
                 Text(entity.displayState)
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .foregroundStyle(entity.isUnavailable
-                                     ? Color.md3Error : Color.md3OnSurfaceVariant)
+                                     ? Color.appError : Color.appSecondaryLabel)
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 96, alignment: .trailing)
@@ -384,8 +384,8 @@ private struct HADashboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: MDShape.medium, style: .continuous)
-            .fill(Color.md3ContainerLow))
+        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
+            .fill(Color.appCard))
     }
 }
 
@@ -404,43 +404,43 @@ private struct HAEntityDetailView: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    MDSection("状态") {
-                        MDRow("名称") {
+                    AppSection("状态") {
+                        AppRow("名称") {
                             Text(entity.friendlyName)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.trailing)
                         }
-                        MDDivider()
-                        MDRow("状态") {
+                        AppDivider()
+                        AppRow("状态") {
                             Text(entity.displayState)
-                                .font(MDType.body)
+                                .font(AppType.body)
                                 .foregroundStyle(entity.isUnavailable
-                                                 ? Color.md3Error : Color.md3OnSurface)
+                                                 ? Color.appError : Color.appLabel)
                         }
-                        MDDivider()
-                        MDRow("实体 ID") {
+                        AppDivider()
+                        AppRow("实体 ID") {
                             Text(entity.entityId)
-                                .font(MDType.mono)
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .font(AppType.mono)
+                                .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
                     }
-                    MDSection("属性", footer: attributeKeys.isEmpty ? "没有额外属性" : nil) {
+                    AppSection("属性", footer: attributeKeys.isEmpty ? "没有额外属性" : nil) {
                         if attributeKeys.isEmpty {
-                            MDRow("—") { EmptyView() }
+                            AppRow("—") { EmptyView() }
                         } else {
                             ForEach(Array(attributeKeys.enumerated()), id: \.element) { index, key in
-                                if index > 0 { MDDivider() }
+                                if index > 0 { AppDivider() }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(key)
-                                        .font(MDType.labelSmall)
-                                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                                        .font(AppType.labelSmall)
+                                        .foregroundStyle(Color.appSecondaryLabel)
                                     Text(entity.attributes[key] ?? "—")
-                                        .font(MDType.body)
-                                        .foregroundStyle(Color.md3OnSurface)
+                                        .font(AppType.body)
+                                        .foregroundStyle(Color.appLabel)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .padding(.horizontal, 16)
@@ -450,7 +450,7 @@ private struct HAEntityDetailView: View {
                         }
                     }
                     HStack {
-                        MDButton(title: copied ? "已复制" : "复制实体 ID",
+                        AppButton(title: copied ? "已复制" : "复制实体 ID",
                                  symbol: copied ? "checkmark" : "doc.on.doc", style: .tonal) {
                             UIPasteboard.general.string = entity.entityId
                             copied = true
@@ -469,8 +469,8 @@ private struct HAEntityDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3Primary)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appAccent)
                 }
             }
         }

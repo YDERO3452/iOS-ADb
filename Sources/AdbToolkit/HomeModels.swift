@@ -27,25 +27,25 @@ struct UnifiedDeviceRow: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(row.adbConnected || row.casting
-                          ? Color.md3PrimaryContainer
-                          : Color.md3ContainerHigh)
+                          ? Color.appAccentSoft
+                          : Color.appCardRaised)
                 Image(systemName: "tv")
                     .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(row.adbConnected || row.casting
-                                     ? Color.md3Primary
-                                     : Color.md3OnSurfaceVariant)
+                                     ? Color.appAccent
+                                     : Color.appSecondaryLabel)
             }
             .frame(width: 42, height: 42)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.name)
-                    .font(MDType.title)
-                    .foregroundStyle(row.online ? Color.md3OnSurface : Color.md3OnSurfaceVariant)
+                    .font(AppType.title)
+                    .foregroundStyle(row.online ? Color.appLabel : Color.appSecondaryLabel)
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     Text(row.ip)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     if row.casting { tag("投屏中") }
                     if row.cast == nil, row.castChannelCount > 0 { tag("仅可停止") }
                     if row.castChannelCount > 1 { tag("\(row.castChannelCount) 个通道") }
@@ -57,10 +57,10 @@ struct UnifiedDeviceRow: View {
             Spacer(minLength: 4)
 
             if row.cast != nil {
-                MDTextAction("投屏") { onCast() }
+                AppTextAction("投屏") { onCast() }
             }
             if row.adbHost != nil {
-                MDTextAction(row.adbConnected ? "控制" : "连接") { onControl() }
+                AppTextAction(row.adbConnected ? "控制" : "连接") { onControl() }
             }
         }
         .padding(.horizontal, 14)
@@ -70,10 +70,10 @@ struct UnifiedDeviceRow: View {
     private func tag(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.md3OnSecondaryContainer)
+            .foregroundStyle(Color.appSecondarySoftText)
             .padding(.horizontal, 6)
             .frame(height: 16)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.md3SecondaryContainer))
+                .fill(Color.appSecondarySoft))
     }
 }

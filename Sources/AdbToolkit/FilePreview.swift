@@ -121,10 +121,10 @@ struct FilePreviewScreen: View {
                     Spacer()
                     Text(notice)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(Capsule().fill(Color.md3ContainerHigh))
+                        .background(Capsule().fill(Color.appCardRaised))
                         .padding(.bottom, 84)
                 }
                 .allowsHitTesting(false)
@@ -176,9 +176,9 @@ struct FilePreviewScreen: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.md3OnSurface)
+                    .foregroundStyle(Color.appLabel)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.md3ContainerHigh))
+                    .background(Circle().fill(Color.appCardRaised))
             }
             .buttonStyle(.plain)
         }
@@ -196,9 +196,9 @@ struct FilePreviewScreen: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.md3ContainerHigh))
+                        .background(Circle().fill(Color.appCardRaised))
                 }
                 .buttonStyle(.plain)
                 .disabled(imageIndex <= 0 || imageLoading)
@@ -213,9 +213,9 @@ struct FilePreviewScreen: View {
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.md3ContainerHigh))
+                        .background(Circle().fill(Color.appCardRaised))
                 }
                 .buttonStyle(.plain)
                 .disabled(imageIndex >= target.siblings.count - 1 || imageLoading)
@@ -227,10 +227,10 @@ struct FilePreviewScreen: View {
             } label: {
                 Label("存到相册", systemImage: "square.and.arrow.down")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.md3OnPrimary)
+                    .foregroundStyle(Color.appAccentText)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .background(Capsule().fill(Color.md3Primary))
+                    .background(Capsule().fill(Color.appAccent))
             }
             .buttonStyle(.plain)
         }
@@ -243,7 +243,7 @@ struct FilePreviewScreen: View {
         VStack(spacing: 18) {
             Image(systemName: "play.rectangle")
                 .font(.system(size: 44, weight: .regular))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
 
             VStack(spacing: 6) {
                 Text(target.entry.name)
@@ -267,7 +267,7 @@ struct FilePreviewScreen: View {
                 VStack(spacing: 10) {
                     ProgressView(value: percent)
                         .progressViewStyle(.linear)
-                        .tint(Color.md3Primary)
+                        .tint(Color.appAccent)
                         .frame(width: 220)
                     Text(verbatim: "正在拷到 iPhone \(Int(percent * 100))%")
                         .font(.system(size: 11, design: .monospaced))
@@ -280,10 +280,10 @@ struct FilePreviewScreen: View {
                 } label: {
                     Label("下载并播放", systemImage: "arrow.down.circle")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.md3OnPrimary)
+                        .foregroundStyle(Color.appAccentText)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 12)
-                        .background(Capsule().fill(Color.md3Primary))
+                        .background(Capsule().fill(Color.appAccent))
                 }
                 .buttonStyle(.plain)
 

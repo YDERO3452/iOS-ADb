@@ -16,7 +16,7 @@ struct RemoteKeyBar: View {
                 modifierChip("Shift", .shift)
                 modifierChip(commandTitle, .command)
                 Rectangle()
-                    .fill(Color.md3OutlineVariant)
+                    .fill(Color.appSeparator)
                     .frame(width: 1, height: 22)
                     .padding(.horizontal, 2)
                     .accessibilityHidden(true)
@@ -25,16 +25,16 @@ struct RemoteKeyBar: View {
                         onKey(key)
                     } label: {
                         Text(key.title)
-                            .font(MDType.label)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appLabel)
                             .padding(.horizontal, 9)
                             .frame(minWidth: 34, minHeight: 32)
-                            .background(RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)
-                                .fill(Color.md3ContainerHigh))
+                            .background(RoundedRectangle(cornerRadius: AppShape.small, style: .continuous)
+                                .fill(Color.appCardRaised))
                     }
-                    .buttonStyle(MDStateLayerStyle(
-                        stateLayer: Color.md3Primary,
-                        shape: RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)))
+                    .buttonStyle(AppInteractionStyle(
+                        stateLayer: Color.appAccent,
+                        shape: RoundedRectangle(cornerRadius: AppShape.small, style: .continuous)))
                     .accessibilityLabel("发送 \(key.title)")
                 }
             }
@@ -47,7 +47,7 @@ struct RemoteKeyBar: View {
     }
 
     private func modifierChip(_ title: String, _ bit: RemoteModifiers) -> some View {
-        MDChip(title: title, selected: modifiers.contains(bit)) {
+        AppChip(title: title, selected: modifiers.contains(bit)) {
             if modifiers.contains(bit) {
                 modifiers.remove(bit)
             } else {

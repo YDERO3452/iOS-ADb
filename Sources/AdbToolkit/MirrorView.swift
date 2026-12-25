@@ -3,7 +3,7 @@ import UIKit
 @preconcurrency import ScrcpyBridge
 
 /// scrcpy-mobile 的 ADB / server / 解码 / 触控实现原样复用。
-/// 这里只负责把它的 SDL 画面接入 Adb Toolkit，并盖一层 MD3 退出与导航按钮。
+/// 这里只负责把它的 SDL 画面接入 Adb Toolkit，并盖一层 系统原生 退出与导航按钮。
 @MainActor
 final class MirrorSession: ObservableObject {
     @Published var message = "正在启动镜像…"
@@ -614,7 +614,7 @@ private final class MirrorPassThroughView: UIView {
 
 /// 给 UIButton.Configuration 提供确定的固有尺寸，避免底栏只有容器高度、按钮内容为零高。
 private final class MirrorCapsuleButton: UIButton {
-    /// MD3 state layer：按下压暗并轻微缩放，替代系统的整体淡出
+    /// 系统原生 state layer：按下压暗并轻微缩放，替代系统的整体淡出
     override var isHighlighted: Bool {
         didSet {
             let on = isHighlighted
@@ -879,7 +879,7 @@ private final class MirrorOverlayController: UIViewController {
     func setCompat(_ on: Bool) {
         passThroughView?.interceptAll = on
         guard let button = compatButton else { return }
-        button.configuration?.baseForegroundColor = on ? UIColor(Color.md3Primary) : .white
+        button.configuration?.baseForegroundColor = on ? UIColor(Color.appAccent) : .white
         button.accessibilityValue = on ? "已开启" : "已关闭"
     }
 
@@ -932,19 +932,19 @@ struct MirrorView: View {
                     if session.failed {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(Color.md3Error)
+                            .foregroundStyle(Color.appError)
                         Text(session.message)
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurface)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appLabel)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 32)
-                        MDButton(title: "返回", symbol: "chevron.left", style: .tonal) { close() }
+                        AppButton(title: "返回", symbol: "chevron.left", style: .tonal) { close() }
                     } else {
                         ProgressView()
-                            .tint(Color.md3OnSurface)
+                            .tint(Color.appLabel)
                         Text(session.message)
-                            .font(MDType.body)
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
             }

@@ -153,18 +153,18 @@ struct MirrorQualitySheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    MDSection("当前生效值", footer: "改完在下次进入镜像时生效，已经开着的镜像不会中途换参数。") {
+                    AppSection("当前生效值", footer: "改完在下次进入镜像时生效，已经开着的镜像不会中途换参数。") {
                         HStack {
                             Text(verbatim: settings.summaryText)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
                         .frame(minHeight: 48)
                     }
 
-                    MDSection("预设") {
+                    AppSection("预设") {
                         VStack(spacing: 0) {
                             ForEach(MirrorQuality.allCases) { quality in
                                 Button {
@@ -173,17 +173,17 @@ struct MirrorQualitySheet: View {
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(quality.title)
-                                                .font(MDType.bodyStrong)
-                                                .foregroundStyle(Color.md3OnSurface)
+                                                .font(AppType.bodyStrong)
+                                                .foregroundStyle(Color.appLabel)
                                             Text(quality.subtitle)
-                                                .font(MDType.labelSmall)
-                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .font(AppType.labelSmall)
+                                                .foregroundStyle(Color.appSecondaryLabel)
                                         }
                                         Spacer()
                                         if settings.matches(quality) {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(Color.md3Primary)
+                                                .foregroundStyle(Color.appAccent)
                                         }
                                     }
                                     .padding(.horizontal, 16)
@@ -192,13 +192,13 @@ struct MirrorQualitySheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 if quality != MirrorQuality.allCases.last {
-                                    MDDivider()
+                                    AppDivider()
                                 }
                             }
                         }
                     }
 
-                    MDSection("自定义", footer: "拖滑杆后按下面的值下发，预设勾选会消失；scrcpy 的分辨率按长边算，和手机标称的分辨率不是一回事。") {
+                    AppSection("自定义", footer: "拖滑杆后按下面的值下发，预设勾选会消失；scrcpy 的分辨率按长边算，和手机标称的分辨率不是一回事。") {
                         VStack(spacing: 16) {
                             sliderRow("码率", value: $settings.bitRate, range: 1...20, unit: "M")
                             sliderRow("长边分辨率", value: $settings.maxSize, range: 480...2160, step: 120, unit: "")
@@ -207,7 +207,7 @@ struct MirrorQualitySheet: View {
                         .padding(.vertical, 14)
                     }
 
-                    MDSection("编码器", footer: "H.265 / AV1 要设备端有对应的硬编。选了以后黑屏或连不上，换回 H.264。") {
+                    AppSection("编码器", footer: "H.265 / AV1 要设备端有对应的硬编。选了以后黑屏或连不上，换回 H.264。") {
                         VStack(spacing: 10) {
                             ForEach(MirrorQualitySettings.codecOptions, id: \.value) { option in
                                 Button {
@@ -215,13 +215,13 @@ struct MirrorQualitySheet: View {
                                 } label: {
                                     HStack {
                                         Text(option.label)
-                                            .font(MDType.body)
-                                            .foregroundStyle(Color.md3OnSurface)
+                                            .font(AppType.body)
+                                            .foregroundStyle(Color.appLabel)
                                         Spacer()
                                         if settings.codec == option.value {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(Color.md3Primary)
+                                                .foregroundStyle(Color.appAccent)
                                         }
                                     }
                                     .padding(.horizontal, 16)
@@ -252,14 +252,14 @@ struct MirrorQualitySheet: View {
                            step: Double = 1, unit: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(title).font(MDType.body).foregroundStyle(Color.md3OnSurface)
+                Text(title).font(AppType.body).foregroundStyle(Color.appLabel)
                 Spacer()
                 Text(verbatim: "\(Int(value.wrappedValue))\(unit)")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3Primary)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appAccent)
             }
             Slider(value: value, in: range, step: step)
-                .tint(Color.md3Primary)
+                .tint(Color.appAccent)
         }
         .padding(.horizontal, 16)
     }

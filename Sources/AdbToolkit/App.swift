@@ -10,7 +10,7 @@ struct AdbToolkitApp: App {
         WindowGroup {
             AdbView(model: model, adb: adb)
             .background(AppBackground())
-            .tint(Color.md3Primary)
+            .tint(Color.appAccent)
         }
     }
 }

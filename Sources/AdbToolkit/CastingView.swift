@@ -48,7 +48,7 @@ struct CastingView: View {
             // 控制页盖住了列表页的 toast，这里得自己再挂一份，不然拖进度/调音量失败用户看不到
             VStack {
                 if let toast = model.toast {
-                    MDToast(text: toast)
+                    AppToast(text: toast)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 Spacer()
@@ -57,23 +57,23 @@ struct CastingView: View {
             .padding(.top, 54)
             .allowsHitTesting(false)
         }
-        .md3Menu(
+        .appMenu(
             title: "睡眠定时",
             isPresented: $showSleepMenu,
             items: [
-                MDDialogAction(title: "关闭定时") { Task { await model.setSleepTimer(minutes: nil) } },
-                MDDialogAction(title: "15 分钟") { Task { await model.setSleepTimer(minutes: 15) } },
-                MDDialogAction(title: "30 分钟") { Task { await model.setSleepTimer(minutes: 30) } },
-                MDDialogAction(title: "60 分钟") { Task { await model.setSleepTimer(minutes: 60) } }
+                AppDialogAction(title: "关闭定时") { Task { await model.setSleepTimer(minutes: nil) } },
+                AppDialogAction(title: "15 分钟") { Task { await model.setSleepTimer(minutes: 15) } },
+                AppDialogAction(title: "30 分钟") { Task { await model.setSleepTimer(minutes: 30) } },
+                AppDialogAction(title: "60 分钟") { Task { await model.setSleepTimer(minutes: 60) } }
             ]
         )
-.md3Dialog(
+.appDialog(
             title: "停止其他设备上的投屏？",
             message: "这会向同一 Wi-Fi 下除你正在投的设备之外的所有可控制电视/音箱发送停止指令，别人正在看的内容会被打断。只有走 DLNA 投的内容能停，AirPlay/Chromecast/厂商投屏和电视自带播放器不在控制范围内。只在你自己的网络、且确认没人在用时再操作。",
             isPresented: $confirmStopOthers,
             actions: [
-                MDDialogAction(title: "取消") { confirmStopOthers = false },
-                MDDialogAction(title: "停止其他设备", destructive: true) {
+                AppDialogAction(title: "取消") { confirmStopOthers = false },
+                AppDialogAction(title: "停止其他设备", destructive: true) {
                     Task { _ = await model.stopOtherDevices() }
                 }
             ]
@@ -124,7 +124,7 @@ struct CastingView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(isPrimary ? Color.md3Primary : Color.md3Primary.opacity(0.45))
+                                .fill(isPrimary ? Color.appAccent : Color.appAccent.opacity(0.45))
                                 .frame(width: 5, height: 5)
                             Text(device.name)
                                 .font(.system(size: 11.5, weight: .medium))
@@ -132,13 +132,13 @@ struct CastingView: View {
                                 .frame(maxWidth: 110)
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                .foregroundStyle(Color.appSecondaryLabel)
                         }
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background {
-                            Capsule().fill(Color.md3ContainerHigh)
+                            Capsule().fill(Color.appCardRaised)
                         }
                     }
                     .buttonStyle(.plain)
@@ -153,7 +153,7 @@ struct CastingView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            MDIconButton(symbol: "chevron.down", size: 44, style: .tonal) {
+            AppIconButton(symbol: "chevron.down", size: 44, style: .tonal) {
                 dismiss()
             }
             .accessibilityLabel("收起控制页")
@@ -162,32 +162,32 @@ struct CastingView: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(Color.md3Primary)
+                    .fill(Color.appAccent)
                     .frame(width: 5, height: 5)
                 Text(model.castedExtraCount > 0
                      ? "\(model.playingDevice?.name ?? "未连接设备") 等 \(model.castedExtraCount + 1) 台"
                      : (model.playingDevice?.name ?? "未连接设备"))
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .lineLimit(1)
             }
-            .foregroundStyle(Color.md3OnSurfaceVariant)
+            .foregroundStyle(Color.appSecondaryLabel)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background { Capsule().fill(Color.md3Container) }
+            .background { Capsule().fill(Color.appCardMid) }
 
             Spacer(minLength: 0)
 
-            MDIconButton(symbol: "list.bullet", size: 44, style: .tonal) {
+            AppIconButton(symbol: "list.bullet", size: 44, style: .tonal) {
                 showQueue = true
             }
             .overlay(alignment: .topTrailing) {
                 if model.queue.count > 1 {
                     Text(verbatim: "\((model.queueIndex ?? 0) + 1)/\(model.queue.count)")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.md3ContainerHigh)
+                        .background(Color.appCardRaised)
                         .clipShape(Capsule())
                         .offset(x: 8, y: -6)
                 }
@@ -205,27 +205,27 @@ struct CastingView: View {
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .font(.system(size: 12, weight: .medium))
                 Text("正在换成 MP4 容器")
-                    .font(MDType.label)
+                    .font(AppType.label)
                 Spacer(minLength: 0)
                 Text(verbatim: "\(Int(model.prepareFraction * 100))%")
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.md3Outline.opacity(0.24))
-                    Capsule().fill(Color.md3Primary)
+                    Capsule().fill(Color.appStroke.opacity(0.24))
+                    Capsule().fill(Color.appAccent)
                         .frame(width: geo.size.width * min(max(model.prepareFraction, 0), 1))
                 }
             }
             .frame(height: 4)
         }
-        .foregroundStyle(Color.md3OnSurfaceVariant)
+        .foregroundStyle(Color.appSecondaryLabel)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3Container)
+                .fill(Color.appCardMid)
         }
     }
 
@@ -237,11 +237,11 @@ struct CastingView: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12))
                 Text(note)
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(Color.md3OnSurfaceVariant)
+            .foregroundStyle(Color.appSecondaryLabel)
         }
     }
 
@@ -256,17 +256,17 @@ struct CastingView: View {
                         .scaledToFit()
                         .frame(maxWidth: .infinity)
                         .frame(height: 140)
-                        .background(Color.md3ContainerHigh)
+                        .background(Color.appCardRaised)
                 } else {
                     LinearGradient(
-                        colors: [Color.md3PrimaryContainer,
-                                 Color.md3ContainerHigh],
+                        colors: [Color.appAccentSoft,
+                                 Color.appCardRaised],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing)
                     .overlay {
                         Image(systemName: heroSymbol)
                             .font(.system(size: 52, weight: .regular))
-                            .foregroundStyle(Color.md3Primary.opacity(0.55))
+                            .foregroundStyle(Color.appAccent.opacity(0.55))
                     }
                 }
             }
@@ -280,11 +280,11 @@ struct CastingView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.nowPlaying?.title ?? "正在投屏")
-                    .font(MDType.headline)
+                    .font(AppType.headline)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                 Text(model.transport.label)
-                    .font(MDType.label)
+                    .font(AppType.label)
                     .foregroundStyle(.white.opacity(0.8))
             }
             .padding(16)
@@ -305,7 +305,7 @@ struct CastingView: View {
     private var progressBlock: some View {
         if model.duration > 0 {
             VStack(spacing: 6) {
-                MDSlider(
+                AppSlider(
                     value: Binding(
                         get: { model.duration > 0 ? min(max(model.elapsed / model.duration, 0), 1) : 0 },
                         set: { model.elapsed = $0 * model.duration }
@@ -325,9 +325,9 @@ struct CastingView: View {
                     Spacer()
                     Text(model.duration.timecode)
                 }
-                .font(MDType.label)
+                .font(AppType.label)
                 .monospacedDigit()
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
             }
         }
     }
@@ -336,7 +336,7 @@ struct CastingView: View {
 
     private var transportBlock: some View {
         HStack(spacing: 28) {
-            MDIconButton(symbol: "gobackward.10", size: 52, style: .plain) {
+            AppIconButton(symbol: "gobackward.10", size: 52, style: .plain) {
                 Task { await model.seek(by: -10) }
             }
 
@@ -345,16 +345,16 @@ struct CastingView: View {
             } label: {
                 Image(systemName: model.transport == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(Color.md3OnPrimary)
+                    .foregroundStyle(Color.appAccentText)
                     .frame(width: 72, height: 72)
                     .background {
-                        Circle().fill(Color.md3Primary)
+                        Circle().fill(Color.appAccent)
                     }
             }
             .buttonStyle(PressScaleStyle())
             .accessibilityLabel(model.transport == .playing ? "暂停" : "播放")
 
-            MDIconButton(symbol: "goforward.10", size: 52, style: .plain) {
+            AppIconButton(symbol: "goforward.10", size: 52, style: .plain) {
                 Task { await model.seek(by: 10) }
             }
         }
@@ -381,17 +381,17 @@ struct CastingView: View {
                         .font(.system(size: 15, weight: .medium))
                     if let minutes = model.sleepTimerMinutes {
                         Text(verbatim: "\(minutes)")
-                            .font(MDType.label)
+                            .font(AppType.label)
                     }
                 }
                 .foregroundStyle(model.sleepTimerMinutes == nil
-                                 ? Color.md3OnSurfaceVariant : Color.md3Primary)
+                                 ? Color.appSecondaryLabel : Color.appAccent)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(model.sleepTimerMinutes == nil
-                              ? Color.md3ContainerHigh : Color.md3PrimaryContainer)
+                              ? Color.appCardRaised : Color.appAccentSoft)
                 }
             }
             .buttonStyle(PressScaleStyle())
@@ -408,12 +408,12 @@ struct CastingView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(active ? Color.md3Primary : Color.md3OnSurfaceVariant)
+                .foregroundStyle(active ? Color.appAccent : Color.appSecondaryLabel)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(active ? Color.md3PrimaryContainer : Color.md3ContainerHigh)
+                        .fill(active ? Color.appAccentSoft : Color.appCardRaised)
                 }
         }
         .buttonStyle(PressScaleStyle())
@@ -425,13 +425,13 @@ struct CastingView: View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.wave.2")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
 
-            MDIconButton(symbol: "minus", size: 32, style: .tonal) {
+            AppIconButton(symbol: "minus", size: 32, style: .tonal) {
                 Task { await model.adjustVolume(by: -8) }
             }
 
-            MDSlider(value: Binding(
+            AppSlider(value: Binding(
                 get: { Double(model.volume) / 100 },
                 set: { model.volume = Int(($0 * 100).rounded()) }
             ), onEditingChanged: { editing in
@@ -443,21 +443,21 @@ struct CastingView: View {
                 }
             })
 
-            MDIconButton(symbol: "plus", size: 32, style: .tonal) {
+            AppIconButton(symbol: "plus", size: 32, style: .tonal) {
                 Task { await model.adjustVolume(by: 8) }
             }
 
             Text(verbatim: "\(Int(model.volume))")
-                .font(MDType.label)
+                .font(AppType.label)
                 .monospacedDigit()
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 26, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.md3ContainerHigh)
+                .fill(Color.appCardRaised)
         }
     }
 
@@ -472,14 +472,14 @@ struct CastingView: View {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 13, weight: .medium))
                     Text("结束投屏")
-                        .font(MDType.bodyStrong)
+                        .font(AppType.bodyStrong)
                 }
-                .foregroundStyle(Color.md3Error)
+                .foregroundStyle(Color.appError)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
                 .background {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.md3Error.opacity(0.10))
+                        .fill(Color.appError.opacity(0.10))
                 }
             }
             .buttonStyle(PressScaleStyle())
@@ -491,13 +491,13 @@ struct CastingView: View {
                     showPicker = true
                 } label: {
                     Text("换一个内容")
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                         .background {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.md3ContainerHigh)
+                                .fill(Color.appCardRaised)
                         }
                 }
                 .buttonStyle(PressScaleStyle())
@@ -506,13 +506,13 @@ struct CastingView: View {
                     confirmStopOthers = true
                 } label: {
                     Text("停止其他设备")
-                        .font(MDType.body)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                         .background {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.md3ContainerHigh)
+                                .fill(Color.appCardRaised)
                         }
                 }
                 .buttonStyle(PressScaleStyle())
@@ -523,13 +523,13 @@ struct CastingView: View {
                     showStopLog = true
                 } label: {
                     Text("查看停止诊断")
-                        .font(MDType.label)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .background {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.md3ContainerHigh)
+                                .fill(Color.appCardRaised)
                         }
                 }
                 .buttonStyle(PressScaleStyle())

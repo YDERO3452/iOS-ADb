@@ -7,7 +7,7 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 <p>
   <img src="https://img.shields.io/badge/Platform-iOS%2017%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Swift-6.0-FA7343?style=flat-square&logo=swift&logoColor=white" alt="Swift" />
-  <img src="https://img.shields.io/badge/UI-Material%20You-6750A4?style=flat-square&logo=materialdesign&logoColor=white" alt="Material You" />
+  <img src="https://img.shields.io/badge/UI-液态玻璃-0A84FF?style=flat-square" alt="液态玻璃" />
   <img src="https://img.shields.io/badge/Core-scrcpy-1F2937?style=flat-square" alt="scrcpy" />
   <img src="https://img.shields.io/badge/Build-xtool-4B5563?style=flat-square" alt="xtool" />
 </p>
@@ -100,9 +100,9 @@ iOS 上直接控制安卓设备的 ADB 工具箱。无线 ADB 与实时镜像为
 
 ## 界面
 
-全部按 Material 3 规范自绘。`MDSection` / `MDRow` / `MDTabRow` / `MDSwitch` / `MDSlider` / `MDChip` / `MDButton` 等组件在 `MD3Kit.swift`，色板在 `Theme.swift`（surface / container / primary 四层语义色，自动适配深色）。
+液态玻璃风格：半透明卡片、渐变高光与细描边，滚动区不用实时模糊以保流畅。`AppSection` / `AppRow` / `AppTabRow` / `AppSwitch` / `AppSlider` / `AppChip` / `AppButton` 等组件在 `AppComponents.swift`，色板在 `Theme.swift`（语义色，自动适配深色）。
 
-除画质设置页的滑杆沿用系统 `Slider` 外，不使用系统 `Form` / `List` / `Toggle` 与毛玻璃材质。
+除画质设置页的滑杆沿用系统 `Slider` 外，优先采用 SwiftUI 系统控件与玻璃材质，业务专用布局由 AppComponents.swift 组合。
 
 ## 构建
 
@@ -135,8 +135,8 @@ Sources/AdbToolkit/
 ├── MirrorQuality.swift    画质预设与自定义参数
 ├── ContentView.swift      投屏全屏面板
 ├── CastingView.swift      投屏播放控制
-├── MD3Kit.swift           Material 3 组件
-├── Theme.swift            MD3 色板
+├── AppComponents.swift           共享组件
+├── Theme.swift                  色板与玻璃卡片
 ├── DocumentPicker.swift   文件选择（UIDocumentPicker）
 ├── QRCodePairingView.swift  二维码配对
 ├── CastModel.swift / CastExtras.swift / CastPanels.swift  投屏模型与面板

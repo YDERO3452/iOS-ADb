@@ -50,7 +50,8 @@ struct FeatureHubView: View {
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 42, height: 42)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .background(Color.accentColor.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .stroke(Color.white.opacity(0.34), lineWidth: 0.7)
@@ -71,7 +72,7 @@ struct FeatureHubView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .frame(minHeight: 64)
-            .md3GlassSurface(cornerRadius: 18)
+            .appGlassSurface(cornerRadius: 18)
         }
         .buttonStyle(.plain)
         .contentShape(cardShape)

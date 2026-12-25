@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - SSH 终端入口（MD3）
+// MARK: - SSH 终端入口（系统原生）
 //
 // 主机列表 → 手动连接（密码 / OpenSSH Ed25519 私钥，凭据存 Keychain）
 // → 主机指纹首次确认/变更提示 → 复用 SwiftTerm 终端界面。
@@ -34,14 +34,14 @@ struct SSHSheet: View {
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("关闭") { dismiss() }
-                                    .font(MDType.label)
-                                    .foregroundStyle(Color.md3Primary)
+                                    .font(AppType.label)
+                                    .foregroundStyle(Color.appAccent)
                             }
                         }
                 }
             }
         }
-        .md3Dialog(
+        .appDialog(
             title: store.hostKeyReview?.isChange == true ? "主机指纹已变更" : "确认主机指纹",
             message: hostKeyMessage,
             isPresented: Binding(
@@ -50,14 +50,14 @@ struct SSHSheet: View {
             ),
             actions: hostKeyActions
         )
-        .md3Dialog(
+        .appDialog(
             title: store.error?.title ?? "提示",
             message: store.error?.detail ?? "",
             isPresented: Binding(
                 get: { store.error != nil },
                 set: { if !$0 { store.dismissError() } }
             ),
-            actions: [MDDialogAction(title: "好") { store.dismissError() }]
+            actions: [AppDialogAction(title: "好") { store.dismissError() }]
         )
         .onDisappear { store.close() }
     }
@@ -71,11 +71,11 @@ struct SSHSheet: View {
         return "首次连接 \(target)。\n\n服务器指纹：\n\(review.newFingerprint)\n\n核对指纹与服务器管理员提供的一致后再信任。"
     }
 
-    private var hostKeyActions: [MDDialogAction] {
+    private var hostKeyActions: [AppDialogAction] {
         guard let review = store.hostKeyReview else { return [] }
         return [
-            MDDialogAction(title: "取消") { store.cancelHostKeyReview() },
-            MDDialogAction(title: review.isChange ? "信任新指纹并连接" : "信任并连接",
+            AppDialogAction(title: "取消") { store.cancelHostKeyReview() },
+            AppDialogAction(title: review.isChange ? "信任新指纹并连接" : "信任并连接",
                            destructive: review.isChange) {
                 store.trustPendingHostKey()
             },
@@ -202,14 +202,14 @@ private struct SSHConnectView: View {
     // MARK: 主机列表
 
     private var hostsSection: some View {
-        MDSection("主机", footer: store.hosts.isEmpty
+        AppSection("主机", footer: store.hosts.isEmpty
                   ? nil
                   : "点按或长按主机可编辑；长按可删除主机、凭据和已信任指纹。") {
             if store.hosts.isEmpty {
                 emptyHosts
             } else {
                 ForEach(Array(store.hosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { MDDivider() }
+                    if index > 0 { AppDivider() }
                     Button {
                         fill(record)
                     } label: {
@@ -237,16 +237,16 @@ private struct SSHConnectView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "terminal")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("还没有保存的主机")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text("在下方填写地址并连接成功后会出现在这里，下次点一下就能回来。")
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -258,25 +258,25 @@ private struct SSHConnectView: View {
         HStack(spacing: 12) {
             Image(systemName: "terminal")
                 .font(.system(size: 20))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.label)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(hostSubtitle(record))
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 16)
@@ -314,17 +314,17 @@ private struct SSHConnectView: View {
     // MARK: 连接表单
 
     private var connectSection: some View {
-        MDSection("连接", footer: "密码和私钥只保存在本机 Keychain；首次连接会核对主机指纹，指纹变更时会拦下提示。") {
+        AppSection("连接", footer: "密码和私钥只保存在本机 Keychain；首次连接会核对主机指纹，指纹变更时会拦下提示。") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
-                    MDFilledField(
+                    AppFilledField(
                         label: "主机",
                         placeholder: "192.168.1.10 或主机名",
                         text: $host,
                         keyboard: .URL,
                         mono: true
                     )
-                    MDFilledField(
+                    AppFilledField(
                         label: "端口",
                         placeholder: "22",
                         text: $portText,
@@ -334,7 +334,7 @@ private struct SSHConnectView: View {
                     .frame(width: 92)
                 }
 
-                MDFilledField(
+                AppFilledField(
                     label: "用户名",
                     placeholder: "root / ubuntu",
                     text: $username,
@@ -355,13 +355,13 @@ private struct SSHConnectView: View {
                 }
 
                 HStack(spacing: 12) {
-                    MDButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
+                    AppButton(title: "保存主机", symbol: "bookmark", style: .tonal) {
                         store.saveHost(SSHConnectionRequest(host: host, port: portValue,
                                                             username: username, auth: auth,
                                                             savePassword: savePassword,
                                                             saveKey: saveKey))
                     }
-                    MDButton(
+                    AppButton(
                         title: store.connecting ? "连接中…" : "连接",
                         symbol: "terminal",
                         style: .filled
@@ -379,14 +379,14 @@ private struct SSHConnectView: View {
     private var authPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("登录方式")
-                .font(MDType.labelSmall)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .padding(.leading, 4)
             HStack(spacing: 8) {
-                MDChip(title: "密码", selected: auth == .password) {
+                AppChip(title: "密码", selected: auth == .password) {
                     auth = .password
                 }
-                MDChip(title: "私钥", selected: auth == .privateKey) {
+                AppChip(title: "私钥", selected: auth == .privateKey) {
                     auth = .privateKey
                 }
                 Spacer(minLength: 0)
@@ -396,7 +396,7 @@ private struct SSHConnectView: View {
 
     private var passwordSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            MDFilledField(
+            AppFilledField(
                 label: "密码",
                 placeholder: savedPasswordExists ? "已保存，留空沿用" : "密码",
                 text: $password,
@@ -416,13 +416,13 @@ private struct SSHConnectView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("OpenSSH Ed25519 私钥")
-                        .font(MDType.labelSmall)
-                        .foregroundStyle(Color.md3OnSurfaceVariant)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
                     Spacer(minLength: 8)
                     if savedKeyExists {
                         Text("已保存")
-                            .font(MDType.labelSmall)
-                            .foregroundStyle(Color.md3Primary)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appAccent)
                     }
                 }
                 ZStack(alignment: .topLeading) {
@@ -430,7 +430,7 @@ private struct SSHConnectView: View {
                         .font(.system(size: 12, design: .monospaced))
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .foregroundStyle(Color.md3OnSurface)
+                        .foregroundStyle(Color.appLabel)
                         .scrollContentBackground(.hidden)
                         .padding(4)
                     if privateKeyText.isEmpty {
@@ -438,26 +438,26 @@ private struct SSHConnectView: View {
                              ? "已保存私钥，留空沿用；粘贴新私钥可替换"
                              : "-----BEGIN OPENSSH PRIVATE KEY-----")
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant.opacity(0.8))
+                            .foregroundStyle(Color.appSecondaryLabel.opacity(0.8))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 12)
                             .allowsHitTesting(false)
                     }
                 }
                 .frame(height: 132)
-                .background(Color.md3ContainerHighest)
-                .clipShape(RoundedRectangle(cornerRadius: MDShape.small, style: .continuous))
+                .background(Color.appCardTop)
+                .clipShape(RoundedRectangle(cornerRadius: AppShape.small, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: MDShape.small, style: .continuous)
-                        .strokeBorder(Color.md3OutlineVariant, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: AppShape.small, style: .continuous)
+                        .strokeBorder(Color.appSeparator, lineWidth: 1)
                 }
             }
 
             HStack(spacing: 8) {
-                MDButton(title: "从文件导入", symbol: "doc.badge.plus", style: .tonal) {
+                AppButton(title: "从文件导入", symbol: "doc.badge.plus", style: .tonal) {
                     showKeyPicker = true
                 }
-                MDButton(title: "粘贴", symbol: "doc.on.clipboard", style: .tonal) {
+                AppButton(title: "粘贴", symbol: "doc.on.clipboard", style: .tonal) {
                     pasteKey()
                 }
                 Spacer(minLength: 0)
@@ -465,13 +465,13 @@ private struct SSHConnectView: View {
 
             if let keyImportMessage {
                 Text(keyImportMessage)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 4)
             }
 
-            MDFilledField(
+            AppFilledField(
                 label: "私钥口令（没有可留空）",
                 placeholder: "口令",
                 text: $keyPassphrase,
@@ -489,15 +489,15 @@ private struct SSHConnectView: View {
 
     private var connectingStatus: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MDIndeterminateBar()
+            AppIndeterminateBar()
             HStack(spacing: 8) {
                 Text("正在连接 \(store.connectingHost ?? "\(trimmedUser)@\(trimmedHost)")…（最多 \(Int(SSHStore.connectTimeout)) 秒）")
-                    .font(MDType.label)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                MDTextAction("取消", tint: Color.md3Error) {
+                AppTextAction("取消", tint: Color.appError) {
                     store.cancelConnect()
                 }
             }
@@ -510,20 +510,20 @@ private struct SSHConnectView: View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.system(size: 20))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurface)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
                 Text(subtitle)
-                    .font(MDType.labelSmall)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            MDSwitch(isOn: isOn)
+            AppSwitch(isOn: isOn)
                 .accessibilityLabel(title)
         }
         .padding(.horizontal, 4)

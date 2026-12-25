@@ -28,9 +28,9 @@ struct QRCodePairingView: View {
 
     private var statusColor: Color {
         switch phase {
-        case .connected: return Color.md3Primary
-        case .failed: return Color.md3Error
-        default: return Color.md3OnSurfaceVariant
+        case .connected: return Color.appAccent
+        case .failed: return Color.appError
+        default: return Color.appSecondaryLabel
         }
     }
 
@@ -57,32 +57,32 @@ struct QRCodePairingView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
-                MDSection("手机侧操作", footer: "配对一次即可，之后同一网络会自动连上。") {
+                AppSection("手机侧操作", footer: "配对一次即可，之后同一网络会自动连上。") {
                     step("1", "开发者选项 › 无线调试")
-                    MDDivider()
+                    AppDivider()
                     step("2", "点「使用二维码配对设备」")
-                    MDDivider()
+                    AppDivider()
                     step("3", "扫下方二维码")
                 }
 
                 qrCard
 
-                MDSection("状态") {
-                    MDRow("当前") {
+                AppSection("状态") {
+                    AppRow("当前") {
                         Text(status)
-                            .font(MDType.body)
+                            .font(AppType.body)
                             .foregroundStyle(statusColor)
                             .multilineTextAlignment(.trailing)
                     }
-                    MDDivider()
-                    MDRow("服务名") {
+                    AppDivider()
+                    AppRow("服务名") {
                         Text(serviceName)
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color.md3OnSurfaceVariant)
+                            .foregroundStyle(Color.appSecondaryLabel)
                     }
                 }
 
-                MDButton(title: buttonTitle,
+                AppButton(title: buttonTitle,
                          symbol: "qrcode",
                          style: .filled) {
                     regenerate()
@@ -99,9 +99,9 @@ struct QRCodePairingView: View {
             HStack {
                 Text("二维码配对")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color.md3OnSurface)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
-                MDIconAction("xmark", "关闭") {
+                AppIconAction("xmark", "关闭") {
                     task?.cancel()
                     dismiss()
                 }
@@ -127,12 +127,12 @@ struct QRCodePairingView: View {
                         .fill(Color.white))
             } else {
                 Text("二维码生成失败")
-                    .font(MDType.body)
-                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appSecondaryLabel)
             }
             Text(payload)
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .truncationMode(.middle)
@@ -140,19 +140,19 @@ struct QRCodePairingView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 20)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color.md3ContainerLow))
+            .fill(Color.appCard))
     }
 
     private func step(_ index: String, _ text: String) -> some View {
         HStack(spacing: 12) {
             Text(index)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.md3Primary)
+                .foregroundStyle(Color.appAccent)
                 .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.md3Primary.opacity(0.12)))
+                .background(Circle().fill(Color.appAccent.opacity(0.12)))
             Text(text)
-                .font(MDType.body)
-                .foregroundStyle(Color.md3OnSurface)
+                .font(AppType.body)
+                .foregroundStyle(Color.appLabel)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)

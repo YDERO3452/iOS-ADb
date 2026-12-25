@@ -89,9 +89,9 @@ struct AdbPairingSheet: View {
             HStack {
                 Text("配对设备")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color.md3OnSurface)
+                    .foregroundStyle(Color.appLabel)
                 Spacer()
-                MDIconAction("xmark", "关闭") { adb.showPairing = false }
+                AppIconAction("xmark", "关闭") { adb.showPairing = false }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -99,7 +99,7 @@ struct AdbPairingSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    MDSection(footer: "手机：开发者选项 › 无线调试 › 使用二维码配对设备，扫这个码。") {
+                    AppSection(footer: "手机：开发者选项 › 无线调试 › 使用二维码配对设备，扫这个码。") {
                         Button {
                             // 二维码 sheet 与配对 sheet 平级，都挂在 AdbView 根上。
                             // 注意不能在同一帧里"关配对 + 开二维码"：UIKit 正在 dismiss 时收到
@@ -113,15 +113,15 @@ struct AdbPairingSheet: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "qrcode")
                                     .font(.system(size: 16))
-                                    .foregroundStyle(Color.md3Primary)
+                                    .foregroundStyle(Color.appAccent)
                                     .frame(width: 24)
                                 Text("二维码配对")
-                                    .font(MDType.body)
-                                    .foregroundStyle(Color.md3OnSurface)
+                                    .font(AppType.body)
+                                    .foregroundStyle(Color.appLabel)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12))
-                                    .foregroundStyle(Color.md3OnSurfaceVariant)
+                                    .foregroundStyle(Color.appSecondaryLabel)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 14)
@@ -132,9 +132,9 @@ struct AdbPairingSheet: View {
 
                     let candidates = adb.discovered.filter { $0.pairingPort != nil }
                     if !candidates.isEmpty {
-                        MDSection("广播里发现") {
+                        AppSection("广播里发现") {
                             ForEach(Array(candidates.enumerated()), id: \.element.id) { index, device in
-                                if index > 0 { MDDivider() }
+                                if index > 0 { AppDivider() }
                                 Button {
                                     pairHost = device.host
                                     pairPort = String(device.pairingPort ?? 0)
@@ -142,18 +142,18 @@ struct AdbPairingSheet: View {
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(device.name)
-                                                .font(MDType.body)
-                                                .foregroundStyle(Color.md3OnSurface)
+                                                .font(AppType.body)
+                                                .foregroundStyle(Color.appLabel)
                                             Text(verbatim: device.pairingPort.map { "\(device.host):\($0)" } ?? device.host)
                                                 .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(Color.md3OnSurfaceVariant)
+                                                .foregroundStyle(Color.appSecondaryLabel)
                                         }
                                         Spacer(minLength: 8)
                                         if pairHost == device.host,
                                            pairPort == String(device.pairingPort ?? 0) {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(Color.md3Primary)
+                                                .foregroundStyle(Color.appAccent)
                                         }
                                     }
                                     .padding(.horizontal, 14)
@@ -165,15 +165,15 @@ struct AdbPairingSheet: View {
                         }
                     }
 
-                    MDSection("手动配对", footer: "电视上打开无线调试后会显示配对端口和 6 位配对码。") {
+                    AppSection("手动配对", footer: "电视上打开无线调试后会显示配对端口和 6 位配对码。") {
                         mdField("设备 IP", text: $pairHost, keyboard: .numbersAndPunctuation)
-                        MDDivider()
+                        AppDivider()
                         mdField("配对端口", text: $pairPort, keyboard: .numberPad)
-                        MDDivider()
+                        AppDivider()
                         mdField("配对码", text: $pairCode, keyboard: .numberPad)
                     }
 
-                    MDButton(title: adb.busy ? "配对中…" : "开始配对",
+                    AppButton(title: adb.busy ? "配对中…" : "开始配对",
                              symbol: "link",
                              style: .filled) {
                         guard let port = UInt16(pairPort), port > 0 else {
@@ -189,10 +189,10 @@ struct AdbPairingSheet: View {
                             Image(systemName: notice.hasPrefix("已配对")
                                   ? "checkmark.circle.fill" : "exclamationmark.circle")
                                 .font(.system(size: 14))
-                                .foregroundStyle(notice.hasPrefix("已配对") ? Color.md3Primary : Color.md3Error)
+                                .foregroundStyle(notice.hasPrefix("已配对") ? Color.appAccent : Color.appError)
                             Text(notice)
-                                .font(MDType.body)
-                                .foregroundStyle(Color.md3OnSurface)
+                                .font(AppType.body)
+                                .foregroundStyle(Color.appLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.horizontal, 14)
@@ -200,7 +200,7 @@ struct AdbPairingSheet: View {
                         .background {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(notice.hasPrefix("已配对")
-                                      ? Color.md3PrimaryContainer : Color.md3Error.opacity(0.08))
+                                      ? Color.appAccentSoft : Color.appError.opacity(0.08))
                         }
                     }
 
@@ -234,12 +234,12 @@ struct AdbPairingSheet: View {
                          keyboard: UIKeyboardType = .default) -> some View {
         HStack(spacing: 10) {
             Text(label)
-                .font(MDType.body)
-                .foregroundStyle(Color.md3OnSurfaceVariant)
+                .font(AppType.body)
+                .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 96, alignment: .leading)
             TextField("", text: text)
-                .font(MDType.body)
-                .foregroundStyle(Color.md3OnSurface)
+                .font(AppType.body)
+                .foregroundStyle(Color.appLabel)
                 .keyboardType(keyboard)
                 .multilineTextAlignment(.trailing)
                 .autocorrectionDisabled()
