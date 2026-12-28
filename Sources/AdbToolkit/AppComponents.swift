@@ -197,7 +197,7 @@ struct AppTopBar<Trailing: View>: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 64)
-        .background(.ultraThinMaterial)
+        .background(Color.appBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.white.opacity(0.22))

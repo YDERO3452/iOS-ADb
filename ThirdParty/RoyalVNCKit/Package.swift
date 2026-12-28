@@ -18,7 +18,7 @@ let package = Package(
 
     platforms: [
         .macOS(.v11),
-        .iOS(.v15),
+        .iOS(.v17),
         .macCatalyst(.v15),
         .tvOS(.v15),
         .visionOS(.v1),
@@ -27,7 +27,6 @@ let package = Package(
     products: [
         .library(
             name: "RoyalVNCKit",
-            type: .dynamic,
             targets: ["RoyalVNCKit"],
         ),
     ],

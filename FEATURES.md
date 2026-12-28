@@ -1,6 +1,6 @@
 # 功能路线图（FEATURES）
 
-> 基线：`main`，营销版本 5.2.8（根 `Info.plist`），提交 `0022592`。
+> 基线：`main`，营销版本 5.3.9（根 `Info.plist`）。本文件只保留仍未实现的功能；已落地项以代码为准。
 > 范围：只列**尚未实现**的功能。逐项对照 `Sources/AdbToolkit`、`Sources/ScrcpyBridge`、`ADBKit/Sources` 和根 `Info.plist`，不把 README / FOLLOW-UP 的历史描述当现状。
 > 约束：优先复用现有 ADBKit、scrcpy-mobile、UPnPCast、FlyingFox，以及系统框架（AVFoundation、AVKit、LocalAuthentication、Photos、Vision、CoreImage）；SSH 终端按任务要求引入成熟库 Citadel / SwiftNIO SSH，远程桌面按任务要求引入 RoyalVNCKit / RDPKit 并锁定版本（见 `THIRD_PARTY_NOTICES.md`），其余功能仍不新增依赖。
 > 成本：S 约 0.5–2 天；M 约 3–7 天；L 两周以上，含真机验证或架构调整。排序先看用户价值，再看成本和依赖，不是纯算术。
@@ -68,7 +68,7 @@
 | 18 | Face ID / 应用锁 | 打磨 | 3 | S | 可选，不是安全边界 |
 | 19 | 扫安卓屏幕上的配对二维码 | ADB | 3 | M | 补另一种配对方向 |
 | 20 | 投屏队列持久化 | 投屏 | 3 | S | 现在杀进程即丢 |
-| 21 | 日志过滤增强 | ADB | 3 | M | tag/pid/包名/崩溃过滤 |
+| 21 | 日志过滤增强（已实现） | ADB | 3 | S | 支持全文、tag、pid、level、消息正文组合过滤 |
 | 22 | 一键 bugreport / 诊断包 | ADB | 3 | S/M | 注意体积和隐私 |
 | 23 | 画中画镜像 | 镜像 | 5 | L | 差异化强，但需改视频输出路径 |
 | 24 | 传输队列与重试 | ADB | 4 | L | 依赖 AdbModel 拆分 |
@@ -355,19 +355,9 @@
 
 **风险**：临时文件会被系统清理；安全作用域 URL 不能长期保存；恢复后自动播放会吓到用户；队列很大时 JSON 体积要限制。
 
-## 21. 日志过滤增强 · ADB · 3/M
+## 21. 日志过滤增强 · ADB · 3/S（已实现）
 
-**做什么**：在现有等级 + 关键字过滤上，增加按 tag、pid、包名过滤，崩溃/ANR 快捷筛选，以及保存常用过滤预设。
-
-**为什么**：`logcat -v threadtime` 输出量很大，现在只能按等级和关键字粗筛。排查某个应用或某个 tag 时，关键字会误匹配正文。
-
-**实现**：
-- `LogcatLine` 已经解析 threadtime；补充 tag/pid 字段，或按行做结构化解析。
-- 包名 → pid 用 `pidof <pkg>`；pid 变化时刷新。
-- `AdbModel.logcatQuery` / `logcatLevel` 旁边加 tag/pid 输入和预设菜单，预设存 UserDefaults。
-- 导出沿用 `exportLogcat`，只是过滤条件更多。
-
-**风险**：高吞吐时正则/多条件过滤会卡主线程；不同 Android 版本的 logcat 格式略有差异；pid 复用；预设要能一键清空。
+> `LogcatStore` 已支持普通关键字与 `tag:`、`pid:`、`level:`、`msg:` 条件组合过滤；多个条件按 AND 处理。
 
 ## 22. 一键 bugreport / 诊断包 · ADB · 3/S/M
 

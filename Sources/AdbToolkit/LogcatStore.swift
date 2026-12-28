@@ -24,14 +24,38 @@ final class LogcatStore: ObservableObject {
 
     var filteredLogcat: [LogcatLine] {
         var result = logcatLines
-        let query = logcatQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !query.isEmpty {
-            result = result.filter { $0.text.localizedCaseInsensitiveContains(query) }
-        }
         if logcatLevel != "全部" {
-            result = result.filter { $0.text.contains(" \(logcatLevel) ") }
+            result = result.filter { $0.level.map(String.init) == logcatLevel }
         }
-        return result
+        return Self.filter(result, query: logcatQuery)
+    }
+
+    static func filter(_ lines: [LogcatLine], query: String) -> [LogcatLine] {
+        let terms = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !terms.isEmpty else { return lines }
+
+        return lines.filter { line in
+            terms.allSatisfy { term in
+                let parts = term.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: true)
+                guard parts.count == 2 else {
+                    return line.text.localizedCaseInsensitiveContains(term)
+                }
+                let key = parts[0].lowercased()
+                let value = String(parts[1])
+                switch key {
+                case "tag":
+                    return line.tag?.localizedCaseInsensitiveContains(value) == true
+                case "pid":
+                    return line.pid == value
+                case "level", "优先级":
+                    return line.level.map(String.init)?.localizedCaseInsensitiveCompare(value) == .orderedSame
+                case "msg", "message", "消息":
+                    return line.message.localizedCaseInsensitiveContains(value)
+                default:
+                    return line.text.localizedCaseInsensitiveContains(term)
+                }
+            }
+        }
     }
 
     func toggleLogcat() async {

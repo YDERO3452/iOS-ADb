@@ -31,7 +31,7 @@ struct TorrentSheet: View {
             .background(AppBackground())
             .navigationTitle("磁力 / 种子下载")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(Color.appBackground, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }

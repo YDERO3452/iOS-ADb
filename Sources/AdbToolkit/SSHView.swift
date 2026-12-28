@@ -30,7 +30,7 @@ struct SSHSheet: View {
                         .background(AppBackground())
                         .navigationTitle("SSH 终端")
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+                        .toolbarBackground(Color.appBackground, for: .navigationBar)
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("关闭") { dismiss() }

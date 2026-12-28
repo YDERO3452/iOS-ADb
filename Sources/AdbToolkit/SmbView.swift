@@ -34,7 +34,7 @@ struct SmbSheet: View {
                                  ? (store.connectedTitle ?? "共享文件夹")
                                  : "SMB 局域网文件"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(Color.appBackground, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if store.activeShare != nil {

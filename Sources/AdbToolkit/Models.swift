@@ -211,13 +211,40 @@ struct LogcatLine: Identifiable, Equatable {
     let id: Int
     let text: String
 
+    private var threadtimeParts: [Substring] {
+        text.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+    }
+
     /// `logcat -v threadtime`：`MM-DD HH:MM:SS.mmm  PID  TID L TAG: 消息`
     var level: Character? {
-        let parts = text.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+        let parts = threadtimeParts
         guard parts.count > 4, let level = parts[4].first, "VDIWEFA".contains(level) else {
             return nil
         }
         return level
+    }
+
+    var pid: String? {
+        let parts = threadtimeParts
+        guard parts.count > 2, parts[2].allSatisfy(\.isNumber) else { return nil }
+        return String(parts[2])
+    }
+
+    var tag: String? {
+        let parts = threadtimeParts
+        guard parts.count > 5 else { return nil }
+        let field = parts[5]
+        guard let separator = field.firstIndex(of: ":") else { return nil }
+        let value = field[..<separator].trimmingCharacters(in: .whitespaces)
+        return value.isEmpty ? nil : String(value)
+    }
+
+    var message: String {
+        let parts = threadtimeParts
+        guard parts.count > 5 else { return text }
+        let field = parts[5]
+        guard let separator = field.firstIndex(of: ":") else { return String(field) }
+        return String(field[field.index(after: separator)...]).trimmingCharacters(in: .whitespaces)
     }
 }
 

@@ -228,14 +228,57 @@ struct AdbView: View {
     }
 
     private var topSubtitle: String {
-        guard let host = adb.connectedHost else { return "未连接" }
+        guard let host = adb.connectedHost else { return "设备控制 · 局域网工具" }
         return "\(host):\(adb.connectedPort)"
+    }
+
+    private var connectedDeviceHeader: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(Color.green.opacity(0.14))
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Color.green)
+            }
+            .frame(width: 48, height: 48)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text("已连接设备")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.appLabel)
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 6, height: 6)
+                }
+                Text(topSubtitle)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.appSecondaryLabel)
+            }
+
+            Spacer(minLength: 8)
+            Text("在线")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color.green)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.12), in: Capsule())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .background(Color.appCard.opacity(0.72))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.appStroke.opacity(0.22))
+                .frame(height: 0.7)
+        }
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                AppTopBar(adb.connectedHost == nil ? "控制台" : "设备",
+                AppTopBar(adb.connectedHost == nil ? "Adb Toolkit" : "设备",
                          subtitle: topSubtitle) {
                     HStack(spacing: 0) {
                         topBarIcon("link", "配对设备") {
@@ -265,6 +308,7 @@ struct AdbView: View {
                 }
 
                 if adb.connectedHost != nil {
+                    connectedDeviceHeader
                     AppTabRow(items: AdbPage.allCases,
                              title: { $0.title },
                              selection: $page)
@@ -295,8 +339,6 @@ struct AdbView: View {
                                 .transition(.opacity)
                                 .animation(.easeOut(duration: 0.2), value: page)
                         } else {
-                            deviceList
-                            scanStatus
                             FeatureHubView(adb: adb,
                                            openADB: { adb.showPairing = true },
                                            openCast: { showCast = true },
@@ -304,6 +346,8 @@ struct AdbView: View {
                                                remoteInitialKind = kind
                                                adb.showRemoteDesktop = true
                                            })
+                            deviceList
+                            scanStatus
                         }
                         // 已连接时整个未连接区块都不渲染，灰字不会残留
                     }
@@ -1710,7 +1754,9 @@ struct AdbView: View {
                 Spacer(minLength: 0)
             }
 
-            AppSearchField(text: $adb.logcatQuery, placeholder: "按 tag 或关键字过滤", mono: true)
+            AppSearchField(text: $adb.logcatQuery,
+                           placeholder: "关键字；支持 tag:、pid:、level:、msg:",
+                           mono: true)
 
             let lines = adb.filteredLogcat
             ScrollViewReader { proxy in

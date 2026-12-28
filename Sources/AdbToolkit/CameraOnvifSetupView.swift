@@ -71,7 +71,7 @@ struct CameraOnvifSetupSheet: View {
             .background(AppBackground())
             .navigationTitle("连接摄像头")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(Color.appBackground, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") {

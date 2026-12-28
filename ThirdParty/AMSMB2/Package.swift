@@ -10,7 +10,7 @@ extension [Platform] {
 let package = Package(
     name: "AMSMB2",
     platforms: [
-        .iOS(.v14),
+        .iOS(.v17),
         .macOS(.v11),
         .macCatalyst(.v14),
         .tvOS(.v14),
@@ -20,7 +20,6 @@ let package = Package(
     products: [
         .library(
             name: "AMSMB2",
-            type: .dynamic,
             targets: ["AMSMB2"]
         ),
     ],

@@ -34,7 +34,7 @@ struct RemoteDesktopSheet: View {
                         .background(AppBackground())
                         .navigationTitle("远程桌面")
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+                        .toolbarBackground(Color.appBackground, for: .navigationBar)
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("关闭") { dismiss() }

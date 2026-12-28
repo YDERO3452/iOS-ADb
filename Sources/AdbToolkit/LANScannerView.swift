@@ -31,7 +31,7 @@ struct LANScannerSheet: View {
             .background(AppBackground())
             .navigationTitle("局域网扫描")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(Color.appBackground, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -375,7 +375,7 @@ private struct LANHostDetailView: View {
         .background(AppBackground())
         .navigationTitle(host.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .toolbarBackground(Color.appBackground, for: .navigationBar)
         .fullScreenCover(item: $connectTarget) { target in
             connectSheet(for: target)
         }
