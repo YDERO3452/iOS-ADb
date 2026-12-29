@@ -231,6 +231,8 @@ struct AdbProcessCard: View {
 struct AdbAppDetailSheet: View {
     @ObservedObject var adb: AdbModel
     let package: String
+    @State var tab: AdbAppDetailTab = .manage
+    @State private var confirmUninstall = false
     @Environment(\.dismiss) private var dismiss
     @State private var confirmFreeze = false
     @State private var confirmSuspend = false
@@ -248,208 +250,58 @@ struct AdbAppDetailSheet: View {
     private var isFrozen: Bool { adb.disabledPackages.contains(package) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("应用详情")
-                    .font(AppType.headline)
-                    .foregroundStyle(Color.appLabel)
-                Spacer()
-                AppIconAction("arrow.clockwise", "刷新") {
-                    Task { await adb.loadAppDetail(package) }
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                AdbPackageIcon(package: package, size: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(AdbPackageIcon.title(for: package))
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appLabel)
+                        .lineLimit(1)
+                    Text(package)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let detail = adb.appDetail {
+                        HStack(spacing: 6) {
+                            Text(detail.isSystem ? "系统应用" : "用户应用")
+                                .font(AppType.label)
+                                .foregroundStyle(Color.appSecondaryLabel)
+                            statusBadge(detail)
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                AppIconAction("arrow.clockwise", "刷新") {
+                    Task { await adb.loadAppDetail(package, force: true) }
+                }
+                .disabled(adb.detailLoading || actionRunning != nil)
                 AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
-            .padding(.bottom, 8)
+
+            Picker("应用详情", selection: $tab) {
+                ForEach(AdbAppDetailTab.allCases, id: \.self) { section in
+                    Text(section.rawValue).tag(section)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
-                    if adb.detailLoading && adb.appDetail == nil {
-                        HStack(spacing: 10) {
-                            AppIndeterminateBar().frame(width: 54)
-                            Text("读取中…")
-                                .font(AppType.body)
-                                .foregroundStyle(Color.appSecondaryLabel)
+                VStack(alignment: .leading, spacing: 16) {
+                    if let detail = adb.appDetail {
+                        switch tab {
+                        case .manage: management(detail)
+                        case .permissions: permissions(detail)
+                        case .info: information(detail)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
-                    } else if let detail = adb.appDetail {
-                        AppSection("基本信息") {
-                            row("包名", detail.package)
-                            if !detail.versionName.isEmpty {
-                                AppDivider()
-                                row("版本名", detail.versionName)
-                            }
-                            if !detail.versionCode.isEmpty {
-                                AppDivider()
-                                row("versionCode", detail.versionCode)
-                            }
-                            if !detail.targetSdk.isEmpty {
-                                AppDivider()
-                                row("targetSdk", detail.targetSdk)
-                            }
-                            if !detail.minSdk.isEmpty {
-                                AppDivider()
-                                row("minSdk", detail.minSdk)
-                            }
-                            AppDivider()
-                            row("类型", detail.isSystem ? "系统应用" : "第三方应用")
-                            AppDivider()
-                            HStack {
-                                Text("状态")
-                                    .font(AppType.body)
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                Spacer(minLength: 12)
-                                statusBadge(detail)
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            if !detail.size.isEmpty { AppDivider(); row("安装包大小", detail.size) }
-                            if !detail.dataSize.isEmpty { AppDivider(); row("数据目录大小", detail.dataSize) }
-                            if !detail.installed.isEmpty { AppDivider(); row("安装时间", detail.installed) }
-                            if !detail.updated.isEmpty { AppDivider(); row("更新时间", detail.updated) }
-                        }
-
-                        AppSection("冻结 / 恢复", footer: "冻结会禁用应用但保留数据；恢复需要这台设备仍能连上 ADB。") {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("冻结应用")
-                                        .font(AppType.body)
-                                        .foregroundStyle(Color.appLabel)
-                                    Text(isFrozen ? "已冻结，数据保留" : "禁用应用，数据保留")
-                                        .font(AppType.labelSmall)
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                }
-                                Spacer(minLength: 12)
-                                AppSwitch(isOn: Binding(
-                                    get: { isFrozen },
-                                    set: { wantsFrozen in
-                                        guard wantsFrozen else {
-                                            Task {
-                                                if let reason = await adb.setAppEnabled(package, enabled: true) {
-                                                    actionNotice = AppNotice(title: "操作未完成", message: reason)
-                                                } else {
-                                                    adb.append("已恢复 \(package)")
-                                                    // 以设备回读为准，别让开关停在命令回显上
-                                                    await adb.loadDisabledPackages()
-                                                }
-                                            }
-                                            return
-                                        }
-                                        if let reason = adb.freezeRefusalReason(for: package) {
-                                            actionNotice = AppNotice(title: "不能冻结", message: reason)
-                                        } else {
-                                            confirmFreeze = true
-                                        }
-                                    }
-                                ))
-                                .accessibilityLabel("冻结应用")
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 56)
-                            if !isFrozen, let reason = adb.freezeRefusalReason(for: package) {
-                                Text(reason)
-                                    .font(AppType.labelSmall)
-                                    .foregroundStyle(Color.appError)
-                                    .padding(.horizontal, 14)
-                                    .padding(.bottom, 10)
-                            }
-                        }
-
-                        AppSection("暂停 / 清缓存", footer: "暂停后应用从桌面隐藏、不能启动，数据保留；恢复需要设备仍能连上 ADB。清缓存只删缓存文件。") {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("暂停应用")
-                                        .font(AppType.body)
-                                        .foregroundStyle(Color.appLabel)
-                                    Text(suspendSubtitle(detail))
-                                        .font(AppType.labelSmall)
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                }
-                                Spacer(minLength: 8)
-                                AppTextAction("暂停", tint: Color.appError) {
-                                    confirmSuspend = true
-                                }
-                                .disabled(detail.suspended == true || actionRunning != nil)
-                                .opacity(detail.suspended == true || actionRunning != nil ? 0.38 : 1)
-                                AppTextAction("恢复", tint: Color.appAccent) {
-                                    Task { await runSuspend(false) }
-                                }
-                                .disabled(detail.suspended == false || actionRunning != nil)
-                                .opacity(detail.suspended == false || actionRunning != nil ? 0.38 : 1)
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 56)
-                            AppDivider()
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("清除缓存")
-                                        .font(AppType.body)
-                                        .foregroundStyle(Color.appLabel)
-                                    Text("只删缓存文件，保留登录状态与数据")
-                                        .font(AppType.labelSmall)
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                }
-                                Spacer(minLength: 8)
-                                if actionRunning == "clearCache" {
-                                    AppIndeterminateBar().frame(width: 32)
-                                } else {
-                                    AppTextAction("清缓存", tint: Color.appError) {
-                                        confirmClearCache = true
-                                    }
-                                    .disabled(actionRunning != nil)
-                                    .opacity(actionRunning != nil ? 0.38 : 1)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 56)
-                        }
-
-                        if !detail.codePath.isEmpty || !detail.dataDir.isEmpty {
-                            AppSection("路径") {
-                                if !detail.codePath.isEmpty { row("APK 路径", detail.codePath); AppDivider() }
-                                if !detail.dataDir.isEmpty { row("数据目录", detail.dataDir) }
-                            }
-                        }
-
-                        if !detail.runtimePermissions.isEmpty {
-                            let permissions = detail.runtimePermissions.sorted {
-                                if $0.granted != $1.granted { return $0.granted }
-                                return $0.name < $1.name
-                            }
-                            AppSection("运行时权限（\(permissions.count)）", footer: runtimePermissionFooter(detail)) {
-                                ForEach(Array(permissions.enumerated()), id: \.element.id) { index, permission in
-                                    if index > 0 { AppDivider() }
-                                    permissionRow(permission)
-                                }
-                            }
-                        }
-
-                        if !detail.flags.isEmpty {
-                            AppSection("标记") {
-                                Text(detail.flags)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .padding(14)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-
-                        if !detail.permissions.isEmpty {
-                            AppSection("声明权限（\(detail.permissions.count)）") {
-                                ForEach(Array(detail.permissions.enumerated()), id: \.offset) { index, permission in
-                                    if index > 0 { AppDivider() }
-                                    Text(permission.replacingOccurrences(of: "android.permission.", with: ""))
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                }
-                            }
-                        }
+                    } else if adb.detailLoading {
+                        AppIndeterminateBar().padding(.vertical, 48)
                     } else {
-                        Text("没有读到应用信息")
+                        Text("未读取到应用信息")
                             .font(AppType.body)
                             .foregroundStyle(Color.appSecondaryLabel)
                             .padding(.vertical, 48)
@@ -458,36 +310,43 @@ struct AdbAppDetailSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
+            .id(tab)
         }
         .background(AppBackground())
         .presentationDetents([.medium, .large])
         .task { await adb.loadAppDetail(package) }
         .appDialog(
+            title: "卸载应用",
+            message: PendingAppAction.uninstall(package).message,
+            isPresented: $confirmUninstall,
+            actions: [
+                AppDialogAction(title: "取消") { confirmUninstall = false },
+                AppDialogAction(title: "卸载", destructive: true) {
+                    confirmUninstall = false
+                    dismiss()
+                    Task { await adb.uninstall(package) }
+                }
+            ]
+        )
+        .appDialog(
             title: "冻结应用",
-            message: "冻结 \(package) 后它会从桌面消失、停止后台运行，数据保留。\n恢复需要设备仍能连上 ADB。",
+            message: "冻结 \(package) 后将停用应用并保留数据。恢复需连接 ADB。",
             isPresented: $confirmFreeze,
             actions: [
                 AppDialogAction(title: "取消") { confirmFreeze = false },
                 AppDialogAction(title: "冻结", destructive: true) {
                     confirmFreeze = false
-                    Task {
-                        if let reason = await adb.setAppEnabled(package, enabled: false) {
-                            actionNotice = AppNotice(title: "不能冻结", message: reason)
-                        } else {
-                            adb.append("已冻结 \(package)")
-                            await adb.loadDisabledPackages()
-                        }
-                    }
+                    Task { await changeEnabled(false) }
                 }
             ]
         )
         .appDialog(
-            title: "暂停应用",
-            message: "暂停 \(package) 后它会从桌面隐藏、不能启动，数据保留。\n恢复需要设备仍能连上 ADB。",
+            title: "挂起应用",
+            message: PendingAppAction.suspend(package).message,
             isPresented: $confirmSuspend,
             actions: [
                 AppDialogAction(title: "取消") { confirmSuspend = false },
-                AppDialogAction(title: "暂停", destructive: true) {
+                AppDialogAction(title: "挂起", destructive: true) {
                     confirmSuspend = false
                     Task { await runSuspend(true) }
                 }
@@ -495,7 +354,7 @@ struct AdbAppDetailSheet: View {
         )
         .appDialog(
             title: "清除缓存",
-            message: "只清理 \(package) 的缓存文件，保留登录状态与应用数据。\n设备不支持 --cache-only 时会提示，不会自动清除全部数据。",
+            message: PendingAppAction.clearCache(package).message,
             isPresented: $confirmClearCache,
             actions: [
                 AppDialogAction(title: "取消") { confirmClearCache = false },
@@ -526,10 +385,128 @@ struct AdbAppDetailSheet: View {
     }
 
     @ViewBuilder
+    private func management(_ detail: AppDetail) -> some View {
+        AppSection {
+            AppRow(isFrozen ? "已冻结" : "冻结应用", symbol: "snowflake") {
+                AppTextAction(isFrozen ? "恢复" : "冻结") {
+                    if isFrozen {
+                        Task { await changeEnabled(true) }
+                    } else if let reason = adb.freezeRefusalReason(for: package) {
+                        actionNotice = AppNotice(title: "不能冻结", message: reason)
+                    } else {
+                        confirmFreeze = true
+                    }
+                }
+            }
+            if !isFrozen, let reason = adb.freezeRefusalReason(for: package) {
+                Text(reason)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appError)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+            AppDivider()
+            AppRow(suspendSubtitle(detail), symbol: "pause.circle") {
+                if detail.suspended != true {
+                    AppTextAction("挂起") { confirmSuspend = true }
+                }
+                if detail.suspended != false {
+                    AppTextAction("解除") { Task { await runSuspend(false) } }
+                }
+            }
+            AppDivider()
+            AppRow("应用缓存", symbol: "internaldrive") {
+                AppTextAction("清缓存") { confirmClearCache = true }
+            }
+            if actionRunning != nil { AppIndeterminateBar() }
+        }
+        .disabled(actionRunning != nil)
+        AppButton(title: "卸载应用", symbol: "trash", style: .destructive) { confirmUninstall = true }
+            .disabled(actionRunning != nil)
+    }
+
+    @ViewBuilder
+    private func permissions(_ detail: AppDetail) -> some View {
+        let runtime = detail.runtimePermissions.sorted {
+            if $0.granted != $1.granted { return $0.granted }
+            return $0.name < $1.name
+        }
+        if runtime.isEmpty {
+            Text("无运行时权限")
+                .font(AppType.body)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+        } else {
+            AppSection("运行时权限 · \(runtime.count)", footer: runtimePermissionFooter(detail)) {
+                ForEach(Array(runtime.enumerated()), id: \.element.id) { index, permission in
+                    if index > 0 { AppDivider() }
+                    permissionRow(permission)
+                }
+            }
+        }
+        if !detail.permissions.isEmpty {
+            AppSection("声明权限 · \(detail.permissions.count)") {
+                ForEach(Array(detail.permissions.enumerated()), id: \.offset) { index, permission in
+                    if index > 0 { AppDivider() }
+                    Text(permission.replacingOccurrences(of: "android.permission.", with: ""))
+                        .font(AppType.mono)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func information(_ detail: AppDetail) -> some View {
+        AppSection("基本信息") {
+            row("包名", detail.package)
+            if !detail.versionName.isEmpty { AppDivider(); row("版本名", detail.versionName) }
+            if !detail.versionCode.isEmpty { AppDivider(); row("版本号", detail.versionCode) }
+            if !detail.targetSdk.isEmpty { AppDivider(); row("目标 SDK", detail.targetSdk) }
+            if !detail.minSdk.isEmpty { AppDivider(); row("最低 SDK", detail.minSdk) }
+            if !detail.size.isEmpty { AppDivider(); row("安装包大小", detail.size) }
+            if !detail.dataSize.isEmpty { AppDivider(); row("数据目录大小", detail.dataSize) }
+            if !detail.installed.isEmpty { AppDivider(); row("安装时间", detail.installed) }
+            if !detail.updated.isEmpty { AppDivider(); row("更新时间", detail.updated) }
+        }
+        if !detail.codePath.isEmpty || !detail.dataDir.isEmpty {
+            AppSection("路径") {
+                if !detail.codePath.isEmpty { row("APK 路径", detail.codePath) }
+                if !detail.codePath.isEmpty && !detail.dataDir.isEmpty { AppDivider() }
+                if !detail.dataDir.isEmpty { row("数据目录", detail.dataDir) }
+            }
+        }
+        if !detail.flags.isEmpty {
+            AppSection("标记") {
+                Text(detail.flags)
+                    .font(AppType.mono)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func changeEnabled(_ enabled: Bool) async {
+        guard actionRunning == nil else { return }
+        actionRunning = "enabled"
+        defer { actionRunning = nil }
+        if let reason = await adb.setAppEnabled(package, enabled: enabled) {
+            actionNotice = AppNotice(title: enabled ? "恢复失败" : "不能冻结", message: reason)
+        } else {
+            adb.append(enabled ? "已恢复 \(package)" : "已冻结 \(package)")
+            await adb.loadDisabledPackages()
+        }
+    }
+
+    @ViewBuilder
     private func statusBadge(_ detail: AppDetail) -> some View {
         let labels = [
             isFrozen ? "已冻结" : nil,
-            detail.suspended == true ? "已暂停" : nil
+            detail.suspended == true ? "已挂起" : nil
         ].compactMap { $0 }
         let abnormal = !labels.isEmpty
         Text(labels.isEmpty ? "正常" : labels.joined(separator: " · "))
@@ -544,9 +521,9 @@ struct AdbAppDetailSheet: View {
 
     private func suspendSubtitle(_ detail: AppDetail) -> String {
         if let suspended = detail.suspended {
-            return suspended ? "当前已暂停，数据保留" : "当前正常运行"
+            return suspended ? "已挂起" : "未挂起"
         }
-        return "设备未报告暂停状态"
+        return "挂起状态未知"
     }
 
     private func runtimePermissionFooter(_ detail: AppDetail) -> String {

@@ -17,6 +17,14 @@ struct AdbView: View {
     @State private var showSortMenu = false
     @State private var showFileMenu = false
     @State private var fileMenuTarget: FileEntry?
+    @State private var selectingFiles = false
+    @State private var selectedFilePaths: Set<String> = []
+    @State private var pendingDeletion: [FileEntry] = []
+    @State private var deletingFiles = false
+    @AppStorage("adb.appGrid") private var usePackageGrid = false
+    @State private var systemPackages: Set<String>?
+    @State private var loadingPackages = false
+    @State private var detailTab: AdbAppDetailTab = .manage
     /// 等待确认的冻结目标；非空时弹出 AppDialog，确认后才执行
     @State private var pendingFreeze: [String] = []
     @State private var freezeMessage = ""
@@ -67,9 +75,7 @@ struct AdbView: View {
             fileMenuTarget = nil
         })
         items.append(AppDialogAction(title: "删除", destructive: true) {
-            if let e = fileMenuTarget {
-                Task { await adb.deleteEntry(e) }
-            }
+            if let target = fileMenuTarget { pendingDeletion = [target] }
             fileMenuTarget = nil
         })
         items.append(AppDialogAction(title: "取消") { fileMenuTarget = nil })
@@ -331,6 +337,8 @@ struct AdbView: View {
                             }
                         }
                     }
+                } else if adb.connectedHost != nil, page == .logs {
+                    pageContent
                 } else {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
@@ -355,10 +363,18 @@ struct AdbView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 24)
                 }
-                    }
+                .id(page == .files ? adb.currentPath : "")
+                .safeAreaInset(edge: .bottom, spacing: 0) { batchBar }
+                }
             }
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: topSubtitle) { _, _ in
+                systemPackages = nil
+                finishFileSelection()
+                finishPackageSelection()
+            }
+            .onChange(of: adb.currentPath) { _, _ in finishFileSelection() }
             .fullScreenCover(isPresented: $showCast) {
                 ContentView(model: model, adb: adb)
             }
@@ -394,7 +410,7 @@ struct AdbView: View {
             .sheet(isPresented: $adb.showRecordOptions) { AdbRecordOptionsSheet(adb: adb) }
             .sheet(isPresented: $adb.showInstallOptions) { AdbInstallOptionsSheet(adb: adb) }
             .sheet(item: $adb.appDetail) { detail in
-                AdbAppDetailSheet(adb: adb, package: detail.package)
+                AdbAppDetailSheet(adb: adb, package: detail.package, tab: detailTab)
             }
             .onAppear {
                 adb.closeQRPairing = { showQRPairing = false }
@@ -547,6 +563,18 @@ struct AdbView: View {
             .appMenu(
                 isPresented: $showFileMenu,
                 items: fileMenuActions()
+            )
+            .appDialog(
+                title: "删除 \(pendingDeletion.count) 项？",
+                message: deletionMessage,
+                isPresented: Binding(
+                    get: { !pendingDeletion.isEmpty },
+                    set: { if !$0 { pendingDeletion = [] } }
+                ),
+                actions: [
+                    AppDialogAction(title: "取消") { pendingDeletion = [] },
+                    AppDialogAction(title: "删除", destructive: true) { deleteFiles() }
+                ]
             )
         }
     }
@@ -1289,531 +1317,579 @@ struct AdbView: View {
 
     // MARK: 应用管理
 
+    private enum PackageFilter: String, CaseIterable {
+        case user = "用户"
+        case system = "系统"
+        case all = "全部"
+    }
+
+    private var packageFilter: PackageFilter {
+        guard adb.showSystemApps else { return .user }
+        return systemPackages == nil ? .all : .system
+    }
+
+    private func selectPackageFilter(_ filter: PackageFilter) async {
+        guard !loadingPackages, filter != packageFilter, let client = adb.client else { return }
+        let host = adb.connectedHost
+        let port = adb.connectedPort
+        loadingPackages = true
+        defer { loadingPackages = false }
+        var system: Set<String>?
+        if filter == .system {
+            do {
+                let output = try await client.shell("pm list packages -s", timeout: 15)
+                guard adb.connectedHost == host, adb.connectedPort == port else { return }
+                let names = output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+                    guard line.hasPrefix("package:") else { return nil }
+                    return String(line.dropFirst("package:".count))
+                }
+                guard !names.isEmpty else {
+                    adb.notice = AppNotice(title: "系统应用", message: "未读取到系统应用")
+                    return
+                }
+                system = Set(names)
+            } catch {
+                guard adb.connectedHost == host, adb.connectedPort == port else { return }
+                adb.notice = AppNotice(title: "读取失败", message: error.localizedDescription)
+                return
+            }
+        }
+        adb.selectedPackages.removeAll()
+        if adb.showSystemApps != (filter != .user) {
+            await adb.toggleSystemApps()
+        }
+        guard adb.connectedHost == host, adb.connectedPort == port else { return }
+        systemPackages = system
+    }
+
     private var visiblePackages: [String] {
         let query = adb.packageQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return adb.packages }
-        return adb.packages.filter { $0.localizedCaseInsensitiveContains(query) }
+        let system = adb.showSystemApps ? systemPackages : nil
+        guard system != nil || !query.isEmpty else { return adb.packages }
+        return adb.packages.filter { package in
+            (system?.contains(package) ?? true) && (query.isEmpty || package.localizedCaseInsensitiveContains(query))
+        }
+    }
+
+    private func openPackage(_ package: String, tab: AdbAppDetailTab = .manage) {
+        detailTab = tab
+        Task { await adb.loadAppDetail(package) }
+    }
+
+    private func toggleFreeze(_ package: String) {
+        if adb.disabledPackages.contains(package) {
+            Task { await adb.restorePackages([package]) }
+        } else {
+            requestFreeze([package])
+        }
+    }
+
+    private func finishPackageSelection() {
+        adb.batchMode = false
+        adb.selectedPackages.removeAll()
     }
 
     private var packageSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let packages = visiblePackages
+        return VStack(alignment: .leading, spacing: 12) {
             AppPageHeader("应用") {
-                AppTextAction(adb.showSystemApps ? "含系统" : "去系统") {
-                    Task { await adb.toggleSystemApps() }
-                }
-                AppTextAction(adb.batchMode ? "完成" : "批量") {
-                    adb.batchMode.toggle()
-                    if !adb.batchMode { adb.selectedPackages.removeAll() }
+                AppTextAction("安装 APK") { adb.requestPicker(.installApk) }
+                    .accessibilityHint("可多选安装拆分 APK")
+                    .disabled(adb.installName != nil)
+                AppIconAction(usePackageGrid ? "list.bullet" : "square.grid.2x2",
+                              usePackageGrid ? "列表" : "网格") { usePackageGrid.toggle() }
+                AppTextAction(adb.batchMode ? "完成" : "选择") {
+                    if adb.batchMode { finishPackageSelection() } else { adb.batchMode = true }
                 }
             }
-
             AppSearchField(text: $adb.packageQuery, placeholder: "搜索包名", mono: true)
-
-            if adb.batchMode {
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: "已选 \(adb.selectedPackages.count)")
-                            .font(AppType.label)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                        Spacer()
-                        miniButton("全选") { adb.selectedPackages = Set(visiblePackages) }
-                        miniButton("清空") { adb.selectedPackages.removeAll() }
-                    }
-                    HStack(spacing: 8) {
-                        miniButton("冻结") { requestFreeze(Array(adb.selectedPackages)) }
-                        let frozenSelected = adb.selectedPackages.filter {
-                            adb.disabledPackages.contains($0)
-                        }
-                        if !frozenSelected.isEmpty {
-                            miniButton("恢复") {
-                                Task { await adb.restorePackages(Array(frozenSelected)) }
-                            }
-                        }
-                        miniButton("导出") {
-                            Task { await adb.exportSelected(Array(adb.selectedPackages)) }
-                        }
-                        Spacer(minLength: 8)
-                        miniButton("卸载", destructive: true) {
-                            let targets = Array(adb.selectedPackages)
-                            if !targets.isEmpty { pendingAppAction = .uninstallBatch(targets) }
-                        }
-                    }
+            Picker("应用类型", selection: Binding(
+                get: { packageFilter },
+                set: { filter in Task { await selectPackageFilter(filter) } }
+            )) {
+                ForEach(PackageFilter.allCases, id: \.self) { filter in
+                    Text(filter.rawValue).tag(filter)
                 }
             }
+            .pickerStyle(.segmented)
+            .disabled(loadingPackages)
 
-            if !adb.recentFrozen.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "pause.circle")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .accessibilityHidden(true)
-                    Text("最近冻结 \(adb.recentFrozen.count) 个")
-                        .font(AppType.label)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                    Spacer(minLength: 8)
-                    miniButton("恢复…") { showRecentFrozen = true }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.appCard))
-            }
-
-            if adb.packages.isEmpty {
-                Text("没有读取到应用包")
-                    .font(AppType.body)
+            HStack(spacing: 8) {
+                Text("\(packages.count) 个应用")
+                    .font(AppType.label)
                     .foregroundStyle(Color.appSecondaryLabel)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.appCard))
-            } else {
-                let list = visiblePackages
-                // 应用可能几百个，LazyVStack 只构建可见行，别一次性全建
-                LazyVStack(spacing: 0) {
-                    if list.isEmpty {
-                        Text("没有匹配的应用")
-                            .font(AppType.body)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if !adb.recentFrozen.isEmpty {
+                    Button { showRecentFrozen = true } label: {
+                        Label("最近冻结 · \(adb.recentFrozen.count)", systemImage: "snowflake")
+                            .font(AppType.label)
+                            .foregroundStyle(Color.appAccent)
+                            .padding(.vertical, 6)
                     }
-                    ForEach(Array(list.enumerated()), id: \.offset) { index, package in
-                        let frozen = adb.disabledPackages.contains(package)
-                        VStack(spacing: 8) {
-                            HStack(spacing: 8) {
-                                if adb.batchMode {
-                                    Image(systemName: adb.selectedPackages.contains(package)
-                                          ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(adb.selectedPackages.contains(package)
-                                                         ? Color.appAccent : Color.appStroke)
-                                }
-                                Text(package)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if frozen {
-                                    Text("已冻结")
-                                        .font(AppType.labelSmall)
-                                        .foregroundStyle(Color.appTertiarySoftText)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.appTertiarySoft))
-                                        .lineLimit(1)
-                                }
-                                if !adb.batchMode {
-                                    miniButton(frozen ? "恢复" : "冻结") {
-                                        if frozen {
-                                            Task { await adb.restorePackages([package]) }
-                                        } else {
-                                            requestFreeze([package])
-                                        }
-                                    }
-                                }
-                                Button {
-                                    Task { await adb.loadAppDetail(package) }
-                                } label: {
-                                    Image(systemName: "info.circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("应用详情")
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if adb.batchMode {
-                                    adb.toggleSelection(package)
-                                } else {
-                                    Task { await adb.loadAppDetail(package) }
-                                }
-                            }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 4)
 
-                            if !adb.batchMode {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        miniButton("停止") { Task { await adb.forceStop(package) } }
-                                        miniButton("清缓存") { pendingAppAction = .clearCache(package) }
-                                        miniButton("挂起") { pendingAppAction = .suspend(package) }
-                                        miniButton("恢复挂起") {
-                                            Task {
-                                                if let reason = await adb.setAppSuspended(package, suspended: false) {
-                                                    adb.notice = AppNotice(title: "操作未完成", message: reason)
-                                                }
-                                            }
-                                        }
-                                        miniButton("清除数据") { pendingAppAction = .clearData(package) }
-                                        miniButton(adb.exportingPackage == package ? "导出中…" : "导出 APK") {
-                                            Task { await adb.exportApk(package) }
-                                        }
-                                        miniButton("卸载", destructive: true) {
-                                            pendingAppAction = .uninstall(package)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-
-                        if index < list.count - 1 { AppDivider() }
+            if loadingPackages {
+                AppIndeterminateBar().padding(.vertical, 28)
+            } else if packages.isEmpty {
+                browserEmptyState("square.grid.2x2", adb.packages.isEmpty ? "未读取到应用" : "没有匹配的应用")
+            } else if usePackageGrid {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
+                    ForEach(packages, id: \.self) { package in
+                        packageTile(package)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.appCard))
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(packages, id: \.self) { package in
+                        packageRow(package)
+                        if package != packages.last { AppDivider().padding(.leading, 64) }
+                    }
+                }
+                .background(Color.appCard.opacity(0.76), in: RoundedRectangle(cornerRadius: AppShape.medium))
             }
         }
+        .onChange(of: adb.packageQuery) { _, _ in adb.selectedPackages.formIntersection(packages) }
     }
 
-    private func miniButton(_ title: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(destructive ? Color.appError : Color.appLabel)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.appCardRaised))
+    private func packageRow(_ package: String) -> some View {
+        let frozen = adb.disabledPackages.contains(package)
+        let selected = adb.batchMode && adb.selectedPackages.contains(package)
+        return HStack(spacing: 4) {
+            Button {
+                if adb.batchMode { adb.toggleSelection(package) } else { openPackage(package) }
+            } label: {
+                HStack(spacing: 10) {
+                    if adb.batchMode { selectionMark(selected) }
+                    AdbPackageIcon(package: package)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text(AdbPackageIcon.title(for: package))
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
+                                .lineLimit(1)
+                            if frozen { frozenMark }
+                        }
+                        Text(package)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !adb.batchMode {
+                AppTextAction(frozen ? "恢复" : "冻结") { toggleFreeze(package) }
+                packageMenu(package)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .background(selected ? Color.appAccent.opacity(0.10) : Color.clear)
     }
 
+    private func packageTile(_ package: String) -> some View {
+        let selected = adb.batchMode && adb.selectedPackages.contains(package)
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                if adb.batchMode { adb.toggleSelection(package) } else { openPackage(package) }
+            } label: {
+                VStack(spacing: 5) {
+                    AdbPackageIcon(package: package, size: 52)
+                        .overlay(alignment: .bottomLeading) {
+                            if adb.disabledPackages.contains(package) { frozenMark }
+                        }
+                    Text(AdbPackageIcon.title(for: package))
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
+                        .lineLimit(1)
+                    Text(package)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 22)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle())
+            if adb.batchMode {
+                selectionMark(selected).padding(8).allowsHitTesting(false)
+            } else {
+                packageMenu(package)
+            }
+        }
+        .background(selected ? Color.appAccent.opacity(0.14) : Color.appCard.opacity(0.76),
+                    in: RoundedRectangle(cornerRadius: AppShape.medium))
+    }
+
+    private var frozenMark: some View {
+        Image(systemName: "snowflake")
+            .font(AppType.label)
+            .foregroundStyle(Color.appTertiarySoftText)
+            .padding(4)
+            .background(Color.appTertiarySoft, in: Circle())
+            .accessibilityLabel("已冻结")
+    }
+
+    private func packageMenu(_ package: String) -> some View {
+        let frozen = adb.disabledPackages.contains(package)
+        return Menu {
+            Button { openPackage(package, tab: .permissions) } label: {
+                Label("权限", systemImage: "hand.raised")
+            }
+            if usePackageGrid {
+                Button { toggleFreeze(package) } label: {
+                    Label(frozen ? "恢复" : "冻结", systemImage: frozen ? "sun.max" : "snowflake")
+                }
+            }
+            Button { Task { await adb.exportApk(package) } } label: {
+                Label(adb.exportingPackage == package ? "导出中…" : "导出 APK", systemImage: "square.and.arrow.up")
+            }
+            Divider()
+            Button("停止") { Task { await adb.forceStop(package) } }
+            Button("挂起") { pendingAppAction = .suspend(package) }
+            Button("解除挂起") {
+                Task {
+                    if let reason = await adb.setAppSuspended(package, suspended: false) {
+                        adb.notice = AppNotice(title: "操作未完成", message: reason)
+                    }
+                }
+            }
+            Button("清缓存") { pendingAppAction = .clearCache(package) }
+            Button("清除数据", role: .destructive) { pendingAppAction = .clearData(package) }
+            Divider()
+            Button(role: .destructive) { pendingAppAction = .uninstall(package) } label: {
+                Label("卸载", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.appSecondaryLabel)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("应用操作")
+    }
+
+    @ViewBuilder
+    private var batchBar: some View {
+        if adb.connectedHost != nil, page == .files, selectingFiles {
+            fileBatchBar
+        } else if adb.connectedHost != nil, page == .apps, adb.batchMode {
+            let packages = visiblePackages
+            let selected = packages.filter { adb.selectedPackages.contains($0) }
+            let all = !selected.isEmpty && selected.count == packages.count
+            let frozen = selected.filter { adb.disabledPackages.contains($0) }
+            AdbBatchBar(count: selected.count, allSelected: all, toggleAll: {
+                adb.selectedPackages = all ? [] : Set(packages)
+            }, done: finishPackageSelection) {
+                if selected.isEmpty || frozen.count < selected.count {
+                    AdbBatchAction(title: "冻结", symbol: "snowflake") { requestFreeze(selected) }
+                }
+                if !frozen.isEmpty {
+                    AdbBatchAction(title: "恢复", symbol: "sun.max") { Task { await adb.restorePackages(frozen) } }
+                }
+                AdbBatchAction(title: "导出", symbol: "square.and.arrow.up") { Task { await adb.exportSelected(selected) } }
+                AdbBatchAction(title: "卸载", symbol: "trash", destructive: true) {
+                    pendingAppAction = .uninstallBatch(selected)
+                }
+            }
+            .disabled(loadingPackages)
+        }
+    }
+
+    private func selectionMark(_ selected: Bool) -> some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 20))
+            .foregroundStyle(selected ? Color.appAccent : Color.appSecondaryLabel)
+            .accessibilityLabel(selected ? "已选" : "未选")
+    }
+
+    private func browserEmptyState(_ symbol: String, _ title: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(AppType.headline)
+            Text(title).font(AppType.body)
+        }
+        .foregroundStyle(Color.appSecondaryLabel)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .appGlassSurface(cornerRadius: AppShape.medium)
+    }
 
     // MARK: 文件管理
 
     private var fileSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let entries = adb.filteredFiles()
+        return VStack(alignment: .leading, spacing: 10) {
             AppPageHeader("文件") {
-                AppIconAction("square.and.arrow.up", "上传文件") { adb.requestPicker(.uploadFile) }
-                AppIconAction("folder.badge.plus", "传文件夹") { adb.requestPicker(.uploadFolder) }
-                AppIconAction("folder.badge.plus", "新建目录") { adb.showNewDir = true }
-                if adb.currentPath != "/" && adb.currentPath != "/sdcard" {
-                    AppIconAction("arrow.up.left", "上级目录") {
-                        Task { await adb.browse(path: adb.parentDir(adb.currentPath)) }
+                Menu {
+                    Button { adb.requestPicker(.uploadFile) } label: {
+                        Label("上传文件", systemImage: "doc")
                     }
+                    Button { adb.requestPicker(.uploadFolder) } label: {
+                        Label("上传文件夹", systemImage: "folder")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.appAccent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("上传")
+                AppIconAction("folder.badge.plus", "新建目录", tint: .appAccent) { adb.showNewDir = true }
+                AppTextAction(selectingFiles ? "完成" : "选择") {
+                    if selectingFiles { finishFileSelection() } else { selectingFiles = true }
                 }
             }
-
+            AdbFilePathBar(path: adb.currentPath) { path in
+                Task { await adb.browse(path: path) }
+            }
             HStack(spacing: 8) {
-                Text(adb.currentPath)
-                    .font(.system(size: 12, design: .monospaced))
+                AppSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
+                Button { showSortMenu = true } label: {
+                    Label(adb.fileSort.rawValue, systemImage: "arrow.up.arrow.down")
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appLabel)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Color.appCardRaised, in: Capsule())
+                }
+                .buttonStyle(PressScaleStyle())
+            }
+            HStack(spacing: 16) {
+                Text("\(entries.count) 项")
                     .foregroundStyle(Color.appSecondaryLabel)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
                 Button {
                     adb.loadLocalFiles()
                     adb.showLocalFiles = true
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "internaldrive")
-                            .font(.system(size: 10, weight: .medium))
-                        Text("本机")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.appCardRaised))
+                    Label("本机", systemImage: "internaldrive")
                 }
-                .buttonStyle(PressScaleStyle())
-                Button {
-                    adb.showSmb = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "externaldrive.connected.to.line.below")
-                            .font(.system(size: 10, weight: .medium))
-                        Text("SMB")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.appCardRaised))
+                Button { adb.showSmb = true } label: {
+                    Label("SMB", systemImage: "externaldrive.connected.to.line.below")
                 }
-                .buttonStyle(PressScaleStyle())
             }
-            .padding(.leading, 4)
+            .font(AppType.label)
+            .tint(Color.appAccent)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 28)
 
-            if let name = adb.downloadingName {
+            if deletingFiles {
+                AppIndeterminateBar()
+            } else if adb.downloadingName != nil {
+                HStack {
+                    ProgressView(value: adb.downloadPercent).tint(Color.appAccent)
+                    AppIconAction("xmark.circle", "取消下载", tint: .appError) { adb.cancelDownload() }
+                }
+            }
+            if entries.isEmpty {
+                browserEmptyState("folder", adb.files.isEmpty ? "目录为空或无权限" : "没有匹配的文件")
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(entries, id: \.fullPath) { entry in
+                        fileRow(entry)
+                        if entry.fullPath != entries.last?.fullPath { AppDivider().padding(.leading, 62) }
+                    }
+                }
+                .background(Color.appCard.opacity(0.76), in: RoundedRectangle(cornerRadius: AppShape.medium))
+            }
+        }
+        .disabled(deletingFiles)
+        .onChange(of: adb.fileQuery) { _, _ in
+            selectedFilePaths.formIntersection(entries.map(\.fullPath))
+        }
+    }
+
+    private func openFile(_ entry: FileEntry) {
+        if selectingFiles {
+            if !selectedFilePaths.insert(entry.fullPath).inserted { selectedFilePaths.remove(entry.fullPath) }
+        } else if entry.isDirectory {
+            Task { await adb.browse(path: entry.fullPath) }
+        } else {
+            adb.startPreview(entry)
+        }
+    }
+
+    private func fileRow(_ entry: FileEntry) -> some View {
+        let selected = selectedFilePaths.contains(entry.fullPath)
+        let previewing = !entry.isDirectory && adb.previewBusyName == entry.name
+        return HStack(spacing: 0) {
+            Button { openFile(entry) } label: {
                 HStack(spacing: 10) {
-                    ProgressView(value: adb.downloadPercent)
-                        .tint(Color.appAccent)
-                        .frame(maxWidth: .infinity)
-                    Text(verbatim: "\(name) \(Int(adb.downloadPercent * 100))%")
-                        .font(.system(size: 11, design: .monospaced))
+                    if selectingFiles { selectionMark(selected) }
+                    fileIcon(entry).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(entry.name)
+                            .font(AppType.bodyStrong)
+                            .foregroundStyle(Color.appLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            if !entry.isDirectory {
+                                Text(FileFormat.size(entry.size))
+                                Text("·")
+                            }
+                            Text(FileFormat.date(entry.modificationDate))
+                        }
+                        .font(AppType.labelSmall)
+                        .monospacedDigit()
                         .foregroundStyle(Color.appSecondaryLabel)
                         .lineLimit(1)
-                    Button {
-                        adb.cancelDownload()
-                    } label: {
-                        Text("取消")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.appError)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.appCardRaised))
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 4)
-            }
-
-            HStack(spacing: 8) {
-                AppSearchField(text: $adb.fileQuery, placeholder: "搜索文件")
-                Button { showSortMenu = true } label: {
-                    HStack(spacing: 3) {
-                        Text(adb.fileSort.rawValue)
-                        Image(systemName: "chevron.down").font(.system(size: 9))
-                    }
-                    .font(AppType.label)
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .padding(.horizontal, 12)
-                    .frame(height: 48)
-                    .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(Color.appCardRaised))
-                }
-                .buttonStyle(PressScaleStyle())
-            }
-
-            if adb.files.isEmpty {
-                Text("目录为空或没有访问权限")
-                    .font(AppType.body)
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.appCard))
-            } else {
-                let list = adb.filteredFiles()
-                // 目录里文件可能上千，LazyVStack 只构建可见行
-                LazyVStack(spacing: 0) {
-                    if list.isEmpty {
-                        Text("没有匹配的文件")
-                            .font(AppType.body)
+                    if previewing {
+                        ProgressView().controlSize(.small).tint(Color.appAccent)
+                    } else if entry.isDirectory && !selectingFiles {
+                        Image(systemName: "chevron.right")
+                            .font(AppType.label)
                             .foregroundStyle(Color.appSecondaryLabel)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    ForEach(list) { entry in
-                        HStack(spacing: 8) {
-                            Button {
-                                if entry.isDirectory {
-                                    Task { await adb.browse(path: entry.fullPath) }
-                                } else {
-                                    // 走 startPreview：它会登记 previewTask，顶部「取消」才真的能取消。
-                                    // 之前直接 Task { await adb.preview(entry) }，previewTask 永远是 nil，取消按钮点了没反应
-                                    adb.startPreview(entry)
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    fileIcon(entry)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.name)
-                                            .font(.system(size: 13))
-                                            .lineLimit(1)
-                                        if !entry.isDirectory {
-                                            Text(FileFormat.date(entry.modificationDate))
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(Color.appStroke)
-                                        }
-                                    }
-                                    Spacer()
-                                    if !entry.isDirectory {
-                                        if adb.previewBusyName == entry.name {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                                .tint(Color.appAccent)
-                                        } else {
-                                            Text(FileFormat.size(entry.size))
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(Color.appSecondaryLabel)
-                                        }
-                                    }
-                                }
-                                .padding(.leading, 14)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if !entry.isDirectory {
-                                Button {
-                                    adb.startDownload(entry)
-                                } label: {
-                                    Group {
-                                        if adb.downloadingName == entry.name {
-                                            Text(verbatim: "\(Int(adb.downloadPercent * 100))%")
-                                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(Color.appAccent)
-                                        } else {
-                                            Image(systemName: "arrow.down.to.line")
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(Color.appSecondaryLabel)
-                                        }
-                                    }
-                                    .frame(width: 34, height: 36)
-                                }
-                                .buttonStyle(PressScaleStyle())
-                                .disabled(adb.downloadingName != nil || adb.previewBusyName != nil)
-                            }
-
-                            Button {
-                                fileMenuTarget = entry
-                                showFileMenu = true
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .frame(width: 36, height: 36)
-                                    .padding(.trailing, 8)
-                            }
-                            .buttonStyle(PressScaleStyle())
-                        }
-                        .task {
-                            if !entry.isDirectory {
-                                await adb.loadThumbnail(entry)
-                            }
-                        }
+                            .frame(width: 44)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.appCard))
+                .padding(.vertical, 11)
+                .padding(.leading, 12)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            if !selectingFiles {
+                if previewing {
+                    AppIconAction("xmark.circle", "取消预览", tint: .appError) { adb.cancelPreview() }
+                } else if !entry.isDirectory {
+                    if adb.downloadingName == entry.name {
+                        Text(verbatim: "\(Int(adb.downloadPercent * 100))%")
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appAccent)
+                            .frame(width: 44)
+                    } else {
+                        AppIconAction("arrow.down.circle", "下载", tint: .appAccent) { adb.startDownload(entry) }
+                            .disabled(adb.downloadingName != nil || adb.previewBusyName != nil)
+                    }
+                }
+                AppIconAction("ellipsis", "更多操作") {
+                    fileMenuTarget = entry
+                    showFileMenu = true
+                }
+            }
+        }
+        .padding(.trailing, 4)
+        .background(selected ? Color.appAccent.opacity(0.10) : Color.clear)
+        .task(id: entry.fullPath) {
+            if !entry.isDirectory { await adb.loadThumbnail(entry) }
         }
     }
 
     @ViewBuilder
     private func fileIcon(_ entry: FileEntry) -> some View {
         if entry.isDirectory {
-            Image(systemName: "folder")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.appSecondaryLabel)
-                .frame(width: 26)
+            Image(systemName: "folder.fill")
+                .font(.system(size: 31))
+                .foregroundStyle(Color.appAccent)
         } else if let thumb = adb.thumbnails[entry.fullPath] {
             if thumb.size.width > 0 {
                 Image(uiImage: thumb)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 26, height: 26)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             } else {
-                AppIndeterminateBar()
-                    .frame(width: 22)
+                AppIndeterminateBar().frame(width: 26)
             }
         } else {
-            Image(systemName: "doc.text")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.appSecondaryLabel)
-                .frame(width: 26)
+            let style = fileStyle(entry.name)
+            Image(systemName: style.symbol)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(style.color)
+                .frame(width: 40, height: 40)
+                .background(style.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
+    private func fileStyle(_ name: String) -> (symbol: String, color: Color) {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "heic", "webp", "gif": return ("photo", .teal)
+        case "mp4", "mov", "m4v", "3gp", "mkv": return ("film", .indigo)
+        case "mp3", "m4a", "flac", "wav", "ogg": return ("music.note", .pink)
+        case "zip", "7z", "rar", "gz", "tar": return ("doc.zipper", .orange)
+        case "apk", "apks": return ("shippingbox", .green)
+        case "pdf": return ("doc.richtext", .appError)
+        default: return ("doc.text", .appSecondaryLabel)
+        }
+    }
 
+    private var fileBatchBar: some View {
+        let entries = adb.filteredFiles()
+        let selected = entries.filter { selectedFilePaths.contains($0.fullPath) }
+        let all = !selected.isEmpty && selected.count == entries.count
+        return AdbBatchBar(count: selected.count, allSelected: all, toggleAll: {
+            selectedFilePaths = all ? [] : Set(entries.map(\.fullPath))
+        }, done: finishFileSelection) {
+            AdbBatchAction(title: "复制路径", symbol: "doc.on.doc") {
+                UIPasteboard.general.string = selected.map(\.fullPath).joined(separator: "\n")
+                finishFileSelection()
+            }
+            if selected.count == 1, let entry = selected.first {
+                if !entry.isDirectory {
+                    AdbBatchAction(title: "下载", symbol: "arrow.down.circle") {
+                        finishFileSelection()
+                        adb.startDownload(entry)
+                    }
+                    .disabled(adb.downloadingName != nil || adb.previewBusyName != nil)
+                }
+                AdbBatchAction(title: "重命名", symbol: "pencil") {
+                    finishFileSelection()
+                    renameName = entry.name
+                    adb.renameTarget = entry
+                }
+            }
+            AdbBatchAction(title: "删除", symbol: "trash", destructive: true) { pendingDeletion = selected }
+        }
+        .disabled(deletingFiles)
+    }
 
+    private func finishFileSelection() {
+        selectingFiles = false
+        selectedFilePaths.removeAll()
+        pendingDeletion = []
+    }
+
+    private var deletionMessage: String {
+        let names = pendingDeletion.prefix(4).map(\.name).joined(separator: "\n")
+        let more = pendingDeletion.count > 4 ? "\n…另有 \(pendingDeletion.count - 4) 项" : ""
+        return "\(names)\(more)\n删除后无法恢复。"
+    }
+
+    private func deleteFiles() {
+        guard let host = adb.connectedHost, !pendingDeletion.isEmpty, !deletingFiles else { return }
+        let targets = pendingDeletion
+        let port = adb.connectedPort
+        let path = adb.currentPath
+        finishFileSelection()
+        deletingFiles = true
+        Task {
+            defer { deletingFiles = false }
+            for entry in targets {
+                guard adb.connectedHost == host, adb.connectedPort == port, adb.currentPath == path else { break }
+                await adb.deleteEntry(entry)
+            }
+        }
+    }
 
     // MARK: 日志
 
     private var logcatSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            AppPageHeader("日志") {
-                AppTextAction(adb.logcatOn ? "停止" : "开始",
-                             tint: adb.logcatOn ? Color.appError : Color.appAccent) {
-                    Task { await adb.toggleLogcat() }
-                }
-            }
-
-            HStack(spacing: 8) {
-                AppChip(title: "清空", selected: false) { adb.clearLogcat() }
-                AppChip(title: "导出过滤", selected: false) { adb.exportLogcat() }
-                AppChip(title: "导出全部", selected: false) { adb.exportAllLogcat() }
-                if let url = adb.logcatExportURL {
-                    ShareLink(item: url) {
-                        Text("分享").font(AppType.label)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.appCardRaised))
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 6) {
-                ForEach(["全部", "V", "I", "W", "E"], id: \.self) { level in
-                    AppChip(title: level, selected: adb.logcatLevel == level) {
-                        adb.logcatLevel = level
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
-            AppSearchField(text: $adb.logcatQuery,
-                           placeholder: "关键字；支持 tag:、pid:、level:、msg:",
-                           mono: true)
-
-            let lines = adb.filteredLogcat
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        if lines.isEmpty {
-                            Text(adb.logcatOn ? "等待日志输出…" : "开启后实时显示 logcat")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(Color.appStroke)
-                        }
-                        ForEach(lines) { line in
-                            Text(line.text)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(logcatColor(line.level))
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                }
-                // 手指往下拖是在往回翻旧日志：暂停跟随，别把用户看的行顶走
-                .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { value in
-                    if value.translation.height > 4 { logcatFollow = false }
-                })
-                .onAppear { scrollLogcat(proxy, to: lines) }
-                .onChange(of: lines.last?.id) { _, _ in
-                    scrollLogcat(proxy, to: lines)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !logcatFollow {
-                        AppChip(title: "回到最新", selected: false) {
-                            logcatFollow = true
-                            scrollLogcat(proxy, to: lines)
-                        }
-                        .padding(8)
-                    }
-                }
-            }
-            .frame(height: 150)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.appCard))
-        }
-    }
-
-    private func scrollLogcat(_ proxy: ScrollViewProxy, to lines: [LogcatLine]) {
-        guard logcatFollow, let last = lines.last else { return }
-        proxy.scrollTo(last.id, anchor: .bottom)
-    }
-
-    private func logcatColor(_ level: Character?) -> Color {
-        guard let level else { return Color.appSecondaryLabel }
-        switch level {
-        case "E", "F", "A": return Color.appError
-        case "W": return Color.appColor(light: 0x8A5100, dark: 0xFFB95C)
-        case "D", "V": return Color.appStroke
-        default: return Color.appSecondaryLabel
-        }
+        AdbLogcatView(adb: adb)
     }
 
     // MARK: 遥控键

@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
-/// 投屏控制页：选中设备、开播之后进入这里，设备列表不在这里出现。
+/// 正在投屏时集中展示当前内容、播放控制和目标设备。
 struct CastingView: View {
 
     @ObservedObject var model: CastModel
@@ -24,20 +24,17 @@ struct CastingView: View {
             AppBackground()
 
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     topBar
                     if model.isPreparing { preparingBlock }
-                    if model.castedExtraCount > 0 { targetsRow }
                     hero
                     mediaNoteRow
-                    progressBlock
-                    transportBlock
-                    secondaryBlock
-                    volumeBlock
+                    playbackPanel
+                    deviceSection
                     actionsBlock
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 6)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
                 .padding(.bottom, 28)
                 // 纵向 ScrollView 不会给内容提宽度，封面图的理想宽度会把整个
                 // VStack 撑到图片原始 pt 宽（长截图能到屏幕的三倍），下面所有
@@ -112,44 +109,7 @@ struct CastingView: View {
         }
     }
 
-    /// 同投的几台设备并排显示，点一下就单独停掉那一台
-    private var targetsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(model.targetDevices) { device in
-                    let isPrimary = device.id == model.nowPlayingDeviceID
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await model.stopTarget(device.id) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(isPrimary ? Color.appAccent : Color.appAccent.opacity(0.45))
-                                .frame(width: 5, height: 5)
-                            Text(device.name)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                                .frame(maxWidth: 110)
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Color.appSecondaryLabel)
-                        }
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background {
-                            Capsule().fill(Color.appCardRaised)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("停止在 \(device.name) 上的投屏")
-                }
-            }
-            .padding(.horizontal, 1)
-        }
-    }
-
-    // MARK: 顶部
+    // MARK: 页面头部
 
     private var topBar: some View {
         HStack(spacing: 12) {
@@ -158,24 +118,23 @@ struct CastingView: View {
             }
             .accessibilityLabel("收起控制页")
 
-            Spacer(minLength: 0)
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color.appAccent)
-                    .frame(width: 5, height: 5)
-                Text(model.castedExtraCount > 0
-                     ? "\(model.playingDevice?.name ?? "未连接设备") 等 \(model.castedExtraCount + 1) 台"
-                     : (model.playingDevice?.name ?? "未连接设备"))
-                    .font(AppType.label)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("正在投屏")
+                    .font(AppType.headline)
+                    .foregroundStyle(Color.appLabel)
+                Text(model.playingDevice?.name ?? "未连接设备")
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
                     .lineLimit(1)
             }
-            .foregroundStyle(Color.appSecondaryLabel)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background { Capsule().fill(Color.appCardMid) }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+
+            AppIconButton(symbol: model.isScanning ? "stop.circle" : "arrow.clockwise",
+                          size: 42, style: .tonal) {
+                if model.isScanning { model.stopScan() } else { model.scan() }
+            }
+            .accessibilityLabel(model.isScanning ? "停止搜索" : "重新搜索设备")
 
             AppIconButton(symbol: "list.bullet", size: 44, style: .tonal) {
                 showQueue = true
@@ -223,10 +182,7 @@ struct CastingView: View {
         .foregroundStyle(Color.appSecondaryLabel)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.appCardMid)
-        }
+        .appGlassSurface(cornerRadius: 16)
     }
 
     /// 换了容器、HLS 播放列表这类说明，常驻一行，不靠 toast 一闪而过
@@ -249,46 +205,65 @@ struct CastingView: View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 if let artwork {
-                    // 手机上只是“投了什么”的提示，真正看的是电视那边，
-                    // 所以缩略图压到 140pt，完整显示不裁，四周留底色
                     Image(uiImage: artwork)
                         .resizable()
-                        .scaledToFit()
+                        .scaledToFill()
                         .frame(maxWidth: .infinity)
-                        .frame(height: 140)
-                        .background(Color.appCardRaised)
+                        .frame(height: 276)
+                        .clipped()
                 } else {
                     LinearGradient(
-                        colors: [Color.appAccentSoft,
+                        colors: [Color.appAccent.opacity(0.82),
+                                 Color.appSecondary.opacity(0.42),
                                  Color.appCardRaised],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing)
                     .overlay {
                         Image(systemName: heroSymbol)
-                            .font(.system(size: 52, weight: .regular))
-                            .foregroundStyle(Color.appAccent.opacity(0.55))
+                            .font(.system(size: 78, weight: .light))
+                            .foregroundStyle(.white.opacity(0.42))
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 140)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(height: 276)
 
-            LinearGradient(colors: [.clear, .black.opacity(0.5)],
-                           startPoint: .center, endPoint: .bottom)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            LinearGradient(colors: [.black.opacity(0.04), .clear, .black.opacity(0.76)],
+                           startPoint: .top, endPoint: .bottom)
 
             VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text("正在播放")
+                        .font(AppType.label)
+                    Spacer()
+                    Image(systemName: heroSymbol)
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .foregroundStyle(.white.opacity(0.86))
+
+                Spacer(minLength: 0)
+
                 Text(model.nowPlaying?.title ?? "正在投屏")
                     .font(AppType.headline)
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                Text(model.transport.label)
+                Text("\(model.transport.label) · \(model.playingDevice?.name ?? "未连接设备")")
                     .font(AppType.label)
                     .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
             }
-            .padding(16)
+            .padding(20)
         }
+        .frame(height: 276)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(0.46), Color.appStroke.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 5)
     }
 
     private var heroSymbol: String {
@@ -297,6 +272,143 @@ struct CastingView: View {
         case .video: return "play.rectangle.fill"
         default: return "photo"
         }
+    }
+
+    private var playbackPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("播放控制")
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
+                Spacer()
+                Text(model.transport.label)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appAccent)
+            }
+            progressBlock
+            transportBlock
+            secondaryBlock
+            volumeBlock
+        }
+        .padding(16)
+        .appGlassSurface(cornerRadius: 24)
+    }
+
+    private var deviceSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("播放设备")
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
+                    Text("\(model.targetDevices.count) 台正在接收")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
+                Spacer()
+                if model.isScanning {
+                    AppIndeterminateBar()
+                        .frame(width: 34)
+                    Text("搜索中")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appAccent)
+                }
+            }
+
+            if model.devices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(model.emptyHint ?? "还没发现设备")
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .lineLimit(3)
+                    Button(model.isScanning ? "停止搜索" : "搜索设备") {
+                        if model.isScanning { model.stopScan() } else { model.scan() }
+                    }
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appAccent)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(model.devices.enumerated()), id: \.element.id) { index, device in
+                        if index > 0 { AppDivider() }
+                        deviceRow(device)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .appGlassSurface(cornerRadius: 24)
+    }
+
+    private func deviceRow(_ device: CastDevice) -> some View {
+        let isSelected = device.id == model.selectedDevice?.id || model.extraTargetIDs.contains(device.id)
+        let isPrimary = device.id == model.selectedDevice?.id
+
+        return HStack(spacing: 8) {
+            Button {
+                model.toggleTarget(device)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "tv")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(isSelected ? Color.appAccent : Color.appSecondaryLabel)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(device.name)
+                            .font(AppType.bodyStrong)
+                            .foregroundStyle(device.isReady ? Color.appLabel : Color.appSecondaryLabel)
+                            .lineLimit(1)
+                        Text(deviceStatus(device))
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(device.id == model.nowPlayingDeviceID ? Color.appAccent : Color.appSecondaryLabel)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 19))
+                        .foregroundStyle(isSelected ? Color.appAccent : Color.appStroke)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!device.isReady || !device.canCast)
+
+            if isSelected && !isPrimary && device.canCast {
+                Button("设为主") {
+                    model.setPrimaryTarget(device)
+                }
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appAccent)
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(Color.appAccentSoft, in: Capsule())
+                .buttonStyle(.plain)
+            }
+
+            if device.isReady, device.controlURL != nil {
+                AppIconButton(symbol: "stop.fill", size: 34, style: .plain, tint: Color.appSecondaryLabel) {
+                    Task { await model.stopPlayback(on: device) }
+                }
+                .accessibilityLabel("停止 \(device.name) 上的播放")
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func deviceStatus(_ device: CastDevice) -> String {
+        if device.id == model.nowPlayingDeviceID { return "正在播放" }
+        if let state = model.targetStatus[device.id] {
+            switch state {
+            case .casting: return "同步播放"
+            case .failed: return "投送失败"
+            case .idle: break
+            }
+        }
+        if !device.canCast { return "仅支持停止" }
+        if !device.isReady { return "设备未就绪" }
+        return device.subtitle.isEmpty ? "可投屏" : device.subtitle
     }
 
     // MARK: 进度
@@ -453,12 +565,6 @@ struct CastingView: View {
                 .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 26, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.appCardRaised)
-        }
     }
 
     // MARK: 底部动作
@@ -535,7 +641,8 @@ struct CastingView: View {
                 .buttonStyle(PressScaleStyle())
             }
         }
-        .padding(.top, 2)
+        .padding(12)
+        .appGlassSurface(cornerRadius: 20)
     }
 
     // MARK: 封面图

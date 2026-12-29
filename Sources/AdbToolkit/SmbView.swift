@@ -110,22 +110,12 @@ private struct SmbConnectView: View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        hostsSection
-                        HStack {
-                            AppButton(title: store.scanning ? "停止扫描" : "重新扫描",
-                                     symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
-                                     style: .tonal) {
-                                if store.scanning { store.stopScan() } else { store.startScan() }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-
-                    if showAccount { accountSection.id("accountForm") }
-                    manualSection
+                    scanHeader
+                    hostsSection
                     if !store.favorites.isEmpty { favoritesSection }
                     if !store.recents.isEmpty { recentsSection }
+                    manualSection
+                    if showAccount { accountSection.id("accountForm") }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -149,8 +139,45 @@ private struct SmbConnectView: View {
 
     // MARK: 收藏 / 最近连接
 
+    private var scanHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: store.scanning ? "wifi" : "desktopcomputer")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Color.appAccent)
+                    .frame(width: 44, height: 44)
+                    .background(Color.appAccentSoft, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.scanning ? "正在扫描局域网" : "SMB 设备")
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
+                    Text("已发现 \(store.discovered.count) 台")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
+                Spacer(minLength: 8)
+                AppButton(title: store.scanning ? "停止" : "重扫",
+                          symbol: store.scanning ? "stop.fill" : "arrow.clockwise",
+                          style: .tonal) {
+                    if store.scanning { store.stopScan() } else { store.startScan() }
+                }
+            }
+            if store.scanning {
+                if store.scanTotal > 0 {
+                    ProgressView(value: min(max(store.scanProgress, 0), 1))
+                        .tint(Color.appAccent)
+                } else {
+                    AppIndeterminateBar()
+                }
+            }
+        }
+        .padding(14)
+        .appGlassSurface(cornerRadius: AppShape.large)
+    }
+
     private var favoritesSection: some View {
-        AppSection("收藏", footer: "点主机进入编辑；点星标取消收藏，长按可编辑或删除") {
+        AppSection("收藏") {
             ForEach(Array(store.favorites.enumerated()), id: \.element.id) { index, recent in
                 if index > 0 { AppDivider() }
                 connectionRow(recent, symbol: "star.fill")
@@ -159,7 +186,7 @@ private struct SmbConnectView: View {
     }
 
     private var recentsSection: some View {
-        AppSection("最近连接", footer: "点主机进入编辑；点星标加入收藏，长按可编辑或删除") {
+        AppSection("最近连接") {
             ForEach(Array(store.recents.enumerated()), id: \.element.id) { index, recent in
                 if index > 0 { AppDivider() }
                 connectionRow(recent, symbol: "clock.arrow.circlepath")
@@ -240,58 +267,62 @@ private struct SmbConnectView: View {
     // MARK: 局域网主机
 
     private var hostsSection: some View {
-        AppSection("网络上的电脑", footer: hostFooter) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("设备")
+                .font(AppType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
             if store.scanning && store.discovered.isEmpty {
                 scanningStatus
             } else if store.discovered.isEmpty {
                 emptyHosts
             } else {
-                ForEach(Array(store.discovered.enumerated()), id: \.element.id) { index, found in
-                    if index > 0 { AppDivider() }
-                    Button {
-                        enter(found)
-                    } label: {
-                        hostRow(found)
+                LazyVStack(spacing: 8) {
+                    ForEach(store.discovered) { found in
+                        Button {
+                            enter(found)
+                        } label: {
+                            hostRow(found)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.connecting)
+                        .accessibilityLabel("\(found.displayName)，\(found.subtitle)")
+                        .accessibilityHint("直接进入，需要账号时再填")
+                        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.connecting)
-                    .accessibilityLabel("\(found.displayName)，\(found.subtitle)")
-                    .accessibilityHint("直接进入，需要账号时再填")
                 }
                 if store.scanning {
-                    AppDivider()
                     scanningStatus
                 }
+            }
+            if let hostFooter {
+                Text(hostFooter)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
             }
         }
     }
 
     private var scanningStatus: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ProgressView()
-                    .tint(Color.appAccent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(store.scanTotal > 0
-                         ? "正在查找电脑 \(store.scanScanned)/\(store.scanTotal)"
-                         : "正在查找电脑…")
-                        .font(AppType.body)
-                        .foregroundStyle(Color.appLabel)
-                    Text(store.discovered.isEmpty
-                         ? "同时用 WS-Discovery、NetBIOS、mDNS 和 445 端口扫描"
-                         : "已发现 \(store.discovered.count) 台电脑")
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(Color.appAccent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.scanTotal > 0
+                     ? "正在查找电脑 \(store.scanScanned)/\(store.scanTotal)"
+                     : "正在查找电脑…")
+                    .font(AppType.body)
+                    .foregroundStyle(Color.appLabel)
+                if store.discovered.isEmpty {
+                    Text("WS-Discovery、NetBIOS、mDNS 和 445 端口")
                         .font(AppType.labelSmall)
                         .foregroundStyle(Color.appSecondaryLabel)
                 }
-                Spacer(minLength: 0)
             }
-            if store.scanTotal > 0 {
-                ProgressView(value: min(max(store.scanProgress, 0), 1))
-                    .progressViewStyle(.linear)
-                    .tint(Color.appAccent)
-            } else {
-                AppIndeterminateBar()
-            }
+            Spacer(minLength: 0)
         }
         .padding(16)
     }
@@ -425,7 +456,7 @@ private struct SmbConnectView: View {
 
     private var manualSection: some View {
         AppSection("手动连接",
-                  footer: "填电脑名或 IP；端口默认 445，可写 IP:端口。") {
+                  footer: "端口默认 445，可填 IP:端口。") {
             VStack(alignment: .leading, spacing: 12) {
                 AppFilledField(label: "电脑名或 IP", placeholder: "192.168.1.10 或 Y30296",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
@@ -587,7 +618,10 @@ private struct SmbSharesView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 4)
+                    .padding(12)
+                    .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
                 }
+                shareBreadcrumbs
                 AppSection("共享文件夹",
                           footer: store.shares.isEmpty
                             ? "没有列出共享。可在下面填共享名（隐藏共享带 $）。"
@@ -673,6 +707,27 @@ private struct SmbSharesView: View {
             .padding(16)
         }
     }
+
+    private var shareBreadcrumbs: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "desktopcomputer")
+                .foregroundStyle(Color.appSecondaryLabel)
+            Text(store.connectedTitle ?? store.connected?.host ?? "SMB")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.appSecondaryLabel)
+            Text("共享")
+                .foregroundStyle(Color.appAccent)
+            Spacer(minLength: 0)
+        }
+        .font(AppType.label)
+        .foregroundStyle(Color.appSecondaryLabel)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 40)
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
+    }
 }
 
 // MARK: - 目录浏览
@@ -746,58 +801,6 @@ private struct SmbDirectoryView: View {
                 .padding(.horizontal, 16)
             }
 
-            if let name = store.downloadingName {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        ProgressView(value: store.downloadProgress)
-                            .tint(Color.appAccent)
-                            .accessibilityLabel("下载进度")
-                        Text("\(Int(store.downloadProgress * 100))%")
-                            .font(AppType.label)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .lineLimit(1)
-                        Button("取消") { store.cancelDownload() }
-                            .font(AppType.label)
-                            .foregroundStyle(Color.appError)
-                    }
-                    Text(downloadHeadline(name))
-                        .font(AppType.labelSmall)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(.horizontal, 16)
-            }
-
-            if let pack = store.packProgress {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        if pack.phase == .downloading {
-                            ProgressView(value: pack.fraction)
-                                .tint(Color.appAccent)
-                        } else {
-                            ProgressView()
-                                .tint(Color.appAccent)
-                        }
-                        Text(packHeadline(pack))
-                            .font(AppType.label)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .lineLimit(1)
-                        Button("取消") { store.cancelPack() }
-                            .font(AppType.label)
-                            .foregroundStyle(Color.appError)
-                    }
-                    if pack.phase == .downloading, !pack.currentItem.isEmpty {
-                        Text(pack.currentItem)
-                            .font(AppType.labelSmall)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
             if store.loadingDirectory {
                 Spacer()
                 ProgressView("读取目录…")
@@ -822,9 +825,12 @@ private struct SmbDirectoryView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 0) {
                         ForEach(visibleEntries) { entry in
                             row(entry)
+                            if entry.id != visibleEntries.last?.id {
+                                AppDivider().padding(.leading, 52)
+                            }
                         }
                         if allEntries.count > visibleCount {
                             AppButton(title: "加载更多（\(visibleCount)/\(allEntries.count)）",
@@ -835,7 +841,9 @@ private struct SmbDirectoryView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, store.downloadingName != nil || store.packProgress != nil ? 112 : 16)
+                    .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
+                    .padding(.horizontal, 16)
                 }
             }
         }
@@ -903,15 +911,24 @@ private struct SmbDirectoryView: View {
             selection.formIntersection(Set(names))
         }
         .overlay(alignment: .bottom) {
-            if let toast {
-                Text(toast)
-                    .font(AppType.label)
-                    .foregroundStyle(Color.appLabel)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.appCardRaised))
-                    .padding(.bottom, 20)
+            VStack(spacing: 8) {
+                if let toast {
+                    Text(toast)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appLabel)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.appCardRaised))
+                        .allowsHitTesting(false)
+                }
+                if let name = store.downloadingName {
+                    downloadProgressBar(name)
+                } else if let pack = store.packProgress {
+                    packProgressBar(pack)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
         }
     }
 
@@ -936,6 +953,62 @@ private struct SmbDirectoryView: View {
             }
             .padding(.horizontal, 16)
         }
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
+        .padding(.horizontal, 16)
+    }
+
+    private func downloadProgressBar(_ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                ProgressView(value: store.downloadProgress)
+                    .tint(Color.appAccent)
+                    .accessibilityLabel("下载进度")
+                Text("\(Int(store.downloadProgress * 100))%")
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .monospacedDigit()
+                Button("取消") { store.cancelDownload() }
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appError)
+            }
+            Text(downloadHeadline(name))
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(12)
+        .appGlassSurface(cornerRadius: AppShape.large)
+    }
+
+    private func packProgressBar(_ pack: SmbPackProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if pack.phase == .downloading {
+                    ProgressView(value: pack.fraction)
+                        .tint(Color.appAccent)
+                } else {
+                    ProgressView()
+                        .tint(Color.appAccent)
+                }
+                Text(packHeadline(pack))
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .lineLimit(1)
+                Button("取消") { store.cancelPack() }
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appError)
+            }
+            if pack.phase == .downloading, !pack.currentItem.isEmpty {
+                Text(pack.currentItem)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(12)
+        .appGlassSurface(cornerRadius: AppShape.large)
     }
 
     @ViewBuilder

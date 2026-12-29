@@ -164,88 +164,11 @@ private struct CameraListView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
-                introCard
                 discoverySection
-                HStack(spacing: 10) {
-                    AppButton(title: discovery.isScanning ? "停止扫描" : (discovery.didScan ? "重新发现" : "发现摄像头"),
-                             symbol: discovery.isScanning ? "stop.fill" : "dot.radiowaves.left.and.right",
-                             style: .filled) {
-                        if discovery.isScanning { discovery.stopScan() } else { discovery.startScan() }
-                    }
-                    Spacer(minLength: 0)
+                if !discovery.isScanning && !discovery.devices.isEmpty {
+                    discoveredCameras
                 }
-                AppSection("摄像头", footer: store.cameras.isEmpty ? nil : "点摄像头进入预览（默认子码流）；长按可编辑或删除。") {
-                    if store.cameras.isEmpty {
-                        AppRow("还没有添加摄像头", symbol: "video") { EmptyView() }
-                    } else {
-                        ForEach(Array(store.cameras.enumerated()), id: \.element.id) { index, config in
-                            if index > 0 { AppDivider() }
-                            Button {
-                                onOpen(config)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "video.fill")
-                                        .font(.system(size: 22))
-                                        .foregroundStyle(Color.appAccent)
-                                        .frame(width: 28)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(config.name)
-                                            .font(AppType.body)
-                                            .foregroundStyle(Color.appLabel)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Text(config.summary)
-                                            .font(AppType.labelSmall)
-                                            .foregroundStyle(Color.appSecondaryLabel)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                        .accessibilityHidden(true)
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 60)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    onEdit(config)
-                                } label: {
-                                    Label("编辑", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    onDelete(config)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-                HStack {
-                    AppButton(title: "添加摄像头", symbol: "plus", style: .filled) {
-                        onAdd()
-                    }
-                    Spacer(minLength: 0)
-                }
-                AppSection("地址说明", footer: "RTSP 默认端口 554（Foscam 常用 88）。小米/米家现行机型没有 RTSP/ONVIF，无法直接连接；萤石密码是机身标签验证码；乐橙需先在 App/网页开启本地访问；Tapo 需先在 Tapo App 创建摄像头账户。") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("播放复用 App 已内置的 FFmpeg 解码，不额外引入播放器。密码只保存在本机 Keychain，不进日志。")
-                            .font(AppType.labelSmall)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("只连接你自己确认添加的设备；不批量试密码、不扫全网默认口令。")
-                            .font(AppType.labelSmall)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(16)
-                }
+                savedCameras
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -254,127 +177,133 @@ private struct CameraListView: View {
     }
 
     private var discoverySection: some View {
-        AppSection("发现摄像头", footer: discoveryFooter) {
-            VStack(alignment: .leading, spacing: 0) {
+        AppGlassSection("添加摄像头", footer: "RTSP 默认端口 554。密码仅存本机钥匙串。") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    AppProtocolBadge(title: "ONVIF")
+                    AppProtocolBadge(title: "RTSP")
+                    Spacer(minLength: 4)
+                    if discovery.isScanning {
+                        AppStatusBadge(title: "扫描中", tint: .appAccent)
+                    } else if discovery.devices.isEmpty {
+                        AppStatusBadge(title: discoveryEmptyTitle,
+                                       tint: discovery.permissionDenied ? .appError : .appSecondaryLabel)
+                    } else {
+                        AppStatusBadge(title: "发现 \(discovery.devices.count) 台", tint: .appTertiary)
+                    }
+                }
                 if discovery.isScanning {
-                    HStack(spacing: 12) {
-                        ProgressView().tint(Color.appAccent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("正在发现摄像头…")
-                                .font(AppType.body)
-                                .foregroundStyle(Color.appLabel)
-                            Text(discovery.stage.isEmpty ? "本机网段 ONVIF 单播探测 + 554/88 端口扫描" : discovery.stage)
-                                .font(AppType.labelSmall)
-                                .foregroundStyle(Color.appSecondaryLabel)
-                                .lineLimit(2)
-                            if !discovery.networkSummary.isEmpty {
-                                Text(discovery.networkSummary)
-                                    .font(AppType.labelSmall)
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(16)
-                    if discovery.progress > 0 {
-                        ProgressView(value: discovery.progress)
-                            .tint(Color.appAccent)
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 12)
-                    }
-                } else if discovery.devices.isEmpty {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: discovery.permissionDenied ? "wifi.exclamationmark" : "video")
-                            .font(.system(size: 22))
+                    Text(discovery.stage.isEmpty ? "正在查找摄像头…" : discovery.stage)
+                        .font(AppType.body)
+                        .foregroundStyle(Color.appLabel)
+                    if !discovery.networkSummary.isEmpty {
+                        Text(discovery.networkSummary)
+                            .font(AppType.labelSmall)
                             .foregroundStyle(Color.appSecondaryLabel)
-                            .frame(width: 28)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(discoveryEmptyTitle)
-                                .font(AppType.body)
-                                .foregroundStyle(Color.appLabel)
-                            if let message = discovery.statusMessage, !message.isEmpty {
-                                Text(message)
-                                    .font(AppType.labelSmall)
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else {
-                                Text("点「发现摄像头」扫描同一 Wi-Fi 下的 ONVIF 摄像头，点选后只需填账号密码。")
-                                    .font(AppType.labelSmall)
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            if discovery.permissionDenied {
-                                AppButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
-                                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                                        UIApplication.shared.open(url)
-                                    }
-                                }
-                                .padding(.top, 4)
-                            }
-                        }
-                        Spacer(minLength: 0)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    .padding(16)
+                    if discovery.progress > 0 {
+                        ProgressView(value: discovery.progress).tint(Color.appAccent)
+                    } else {
+                        AppIndeterminateBar()
+                    }
                 } else {
-                    ForEach(Array(discovery.devices.enumerated()), id: \.element.id) { index, device in
-                        if index > 0 { AppDivider() }
-                        Button {
-                            onSelectDiscovered(device)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: device.hasONVIF ? "video.fill" : "video")
-                                    .font(.system(size: 22))
-                                    .foregroundStyle(Color.appAccent)
-                                    .frame(width: 28)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(device.displayName)
-                                        .font(AppType.body)
-                                        .foregroundStyle(Color.appLabel)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text(device.subtitle)
-                                        .font(AppType.labelSmall)
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .accessibilityHidden(true)
+                    Text(discoveryHint)
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if discovery.permissionDenied {
+                        AppButton(title: "打开系统设置", symbol: "gearshape") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
                             }
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 60)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(device.displayName)，\(device.subtitle)")
-                        .accessibilityHint("填写账号密码，通过 ONVIF 自动获取地址并预览")
                     }
-                    if let message = discovery.statusMessage, !message.isEmpty {
-                        AppDivider()
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(message)
-                                .font(AppType.labelSmall)
-                                .foregroundStyle(Color.appSecondaryLabel)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if discovery.permissionDenied {
-                                AppButton(title: "打开系统设置", symbol: "gearshape", style: .tonal) {
-                                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                                        UIApplication.shared.open(url)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(16)
+                }
+                HStack(spacing: 8) {
+                    AppButton(title: "手动添加", symbol: "plus", style: .filled, action: onAdd)
+                    Spacer(minLength: 0)
+                    AppTextAction(discovery.isScanning ? "停止扫描" : (discovery.didScan ? "重新扫描" : "开始扫描")) {
+                        if discovery.isScanning { discovery.stopScan() } else { discovery.startScan() }
                     }
                 }
             }
         }
+    }
+
+    private var discoveredCameras: some View {
+        AppListSection("局域网设备") {
+            ForEach(discovery.devices) { device in
+                cameraRow(title: device.displayName, subtitle: device.subtitle,
+                          symbol: device.hasONVIF ? "video.fill" : "video", actionTitle: "添加") {
+                    onSelectDiscovered(device)
+                }
+                .accessibilityHint("填写账号密码，通过 ONVIF 自动获取地址并预览")
+            }
+        }
+    }
+
+    private var savedCameras: some View {
+        AppListSection("已保存 · \(store.cameras.count)", footer: store.cameras.isEmpty ? nil : "长按可编辑或删除。") {
+            if store.cameras.isEmpty {
+                AppEmptyState(symbol: "video", title: "还没有摄像头", hint: "从局域网添加或手动填写地址，保存后即可预览。")
+            } else {
+                ForEach(store.cameras) { config in
+                    cameraRow(title: config.name, subtitle: config.summary,
+                              symbol: "play.circle.fill", actionTitle: "预览") {
+                        onOpen(config)
+                    }
+                    .contextMenu {
+                        Button {
+                            onEdit(config)
+                        } label: {
+                            Label("编辑", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            onDelete(config)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func cameraRow(title: String, subtitle: String, symbol: String, actionTitle: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.appAccent)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .lineLimit(2)
+                }
+                .truncationMode(.middle)
+                Spacer(minLength: 0)
+                Text(actionTitle)
+                    .font(AppType.label)
+                    .foregroundStyle(Color.appAccent)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 60)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
     }
 
     private var discoveryEmptyTitle: String {
@@ -388,47 +317,14 @@ private struct CameraListView: View {
         return "没有发现 ONVIF 摄像头"
     }
 
-    private var discoveryFooter: String {
-        if discovery.isScanning {
-            return "先扫 554/88 端口预热局域网，再逐 IP 并发单播 ONVIF Probe（UDP 3702）为主，组播试发为辅；没有组播权限不影响单播探测。"
+    private var discoveryHint: String {
+        if let message = discovery.statusMessage, !message.isEmpty,
+           !message.hasPrefix("没有发现摄像头"), message != discoveryEmptyTitle {
+            return message
         }
-        if !discovery.devices.isEmpty {
-            if let message = discovery.statusMessage, !message.isEmpty { return message }
-            return "按 IP 合并 ONVIF 单播/组播与 554/88 端口扫描；点摄像头只需填账号密码，自动通过 ONVIF 获取主/子码流地址。名字缺失时显示 IP；小米/米家现行机型没有 ONVIF/RTSP，无法发现或播放。"
-        }
-        if !discovery.didScan {
-            return "本机网段逐 IP 并发单播 ONVIF Probe（UDP 3702）为主，组播试发为辅（无组播权限时不报错），554/88 端口扫描兜底；点选后只需填账号密码，ONVIF 自动拿流地址。小米/米家现行机型没有 ONVIF/RTSP，无法自动发现。"
-        }
-        return "ONVIF 单播探测不需要组播权限；组播只作试发，端口扫描兜底。只连接你自己确认添加的摄像头，不批量试密码。"
-    }
-
-    private var introCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.appAccentSoft)
-                    Image(systemName: "video")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.appAccentSoftText)
-                }
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("RTSP 监控")
-                        .font(AppType.title)
-                        .foregroundStyle(Color.appLabel)
-                    Text("ONVIF 发现免输 IP，或按品牌自动拼地址；预览默认子码流、全屏切主码流")
-                        .font(AppType.labelSmall)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
+        return discovery.devices.isEmpty
+            ? "请连接同一 Wi-Fi，确认摄像头已开启 ONVIF 或 RTSP。"
+            : "点选设备，填写账号和密码获取码流地址。"
     }
 }
 
@@ -566,7 +462,7 @@ private struct CameraEditorView: View {
     }
 
     private var brandSection: some View {
-        AppSection("品牌与地址", footer: brand.note) {
+        AppGlassSection("品牌与地址", footer: brand.note) {
             VStack(alignment: .leading, spacing: 12) {
                 Menu {
                     ForEach(CameraBrand.allCases.filter { $0 != .onvif }) { option in
@@ -600,17 +496,16 @@ private struct CameraEditorView: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 56)
-                    .background(Color.appCardTop)
+                    .background(Color.appCardTop, in: RoundedRectangle(cornerRadius: AppShape.small))
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("选择摄像头品牌")
-                .padding(.top, 12)
 
                 AppFilledField(label: "名称（可空）", placeholder: "例如 门口摄像头", text: $name)
                 AppFilledField(label: "主机 IP / 主机名", placeholder: "192.168.1.10",
                               text: $host, keyboard: .numbersAndPunctuation, mono: true)
                 if brand == .onvif {
-                    Text("端口、通道和码流路径由 ONVIF 自动获取；要手改请在上方改选品牌。")
+                    Text("ONVIF 自动获取端口、通道和路径。改选品牌可手动填写。")
                         .font(AppType.labelSmall)
                         .foregroundStyle(Color.appSecondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
@@ -638,25 +533,23 @@ private struct CameraEditorView: View {
                     }
                 }
             }
-            .padding(.bottom, 12)
         }
     }
 
     private var connectionSection: some View {
-        AppSection("账号与密码", footer: "密码只保存到 Keychain，不写进 UserDefaults、日志或界面预览。\(brand.passwordHint)。") {
+        AppGlassSection("账号与密码", footer: "密码仅存本机钥匙串。\(brand.passwordHint)。") {
             VStack(alignment: .leading, spacing: 12) {
                 AppFilledField(label: "账号", placeholder: brand.defaultUsername, text: $username)
                 AppFilledField(label: "密码", placeholder: brand.passwordHint,
                               text: $password, secure: true)
             }
-            .padding(.vertical, 12)
         }
     }
 
     @ViewBuilder
     private var pathSection: some View {
         if brand == .onvif {
-            AppSection("ONVIF 地址", footer: "由摄像头 ONVIF GetProfiles / GetStreamUri 自动获取；修改 IP、账号或密码后仍按这个路径拼接。") {
+            AppGlassSection("ONVIF 地址", footer: "修改 IP、账号或密码后仍沿用此路径。") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(effectivePreviewStream == .main ? "主码流地址" : "子码流地址")
                         .font(AppType.labelSmall)
@@ -673,7 +566,6 @@ private struct CameraEditorView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(16)
             }
         } else {
             manualPathSection
@@ -681,7 +573,7 @@ private struct CameraEditorView: View {
     }
 
     private var manualPathSection: some View {
-        AppSection("路径预览", footer: "地址里的账号密码会自动做百分号编码（@ : / # % 等不会拼坏地址）。") {
+        AppGlassSection("路径预览", footer: "账号和密码中的特殊字符会自动编码。") {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(effectivePreviewStream == .main ? "主码流地址" : "子码流地址")
@@ -729,7 +621,6 @@ private struct CameraEditorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(16)
         }
     }
 
@@ -832,7 +723,7 @@ private struct CameraPreviewView: View {
                                 .lineLimit(1)
                         }
                     }
-                    AppSection("码流", footer: streamTip) {
+                    AppGlassSection("码流", footer: streamTip) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 ForEach(CameraStream.allCases, id: \.self) { option in
@@ -848,7 +739,7 @@ private struct CameraPreviewView: View {
                                 .foregroundStyle(Color.appSecondaryLabel)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 10) {
-                                AppButton(title: "全屏（主码流）", symbol: "arrow.up.left.and.arrow.down.right",
+                                AppButton(title: "全屏", symbol: "arrow.up.left.and.arrow.down.right",
                                          style: .filled) {
                                     showFullScreen = true
                                 }
@@ -858,7 +749,6 @@ private struct CameraPreviewView: View {
                                 Spacer(minLength: 0)
                             }
                         }
-                        .padding(16)
                     }
                     Text(config.brand.note)
                         .font(AppType.labelSmall)
@@ -893,11 +783,9 @@ private struct CameraPreviewView: View {
 
     private var streamTip: String {
         if !config.hasSubstream {
-            return config.brand == .onvif
-                ? "摄像头只返回了一条视频流；预览和全屏都走主码流。"
-                : "这个品牌只用一条码流；预览和全屏都走主码流。"
+            return "预览和全屏均使用主码流。"
         }
-        return "预览默认子码流省带宽；全屏切主码流。子码流不存在会自动回退主码流。"
+        return "预览默认子码流；全屏或子码流不可用时切换到主码流。"
     }
 
     private func selectStream(_ option: CameraStream) {

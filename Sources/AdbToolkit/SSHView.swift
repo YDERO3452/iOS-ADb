@@ -85,18 +85,6 @@ struct SSHSheet: View {
 
 // MARK: - 连接页
 
-private enum SSHTime {
-    static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter
-    }()
-
-    static func lastUsed(_ date: Date) -> String {
-        relative.localizedString(for: date, relativeTo: Date())
-    }
-}
-
 private struct SSHConnectView: View {
     @ObservedObject var store: SSHStore
 
@@ -202,33 +190,44 @@ private struct SSHConnectView: View {
     // MARK: 主机列表
 
     private var hostsSection: some View {
-        AppSection("主机", footer: store.hosts.isEmpty
-                  ? nil
-                  : "点按或长按主机可编辑；长按可删除主机、凭据和已信任指纹。") {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("已保存主机 · 最近连接")
+                .font(AppType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
             if store.hosts.isEmpty {
                 emptyHosts
+                    .appGlassSurface(cornerRadius: AppShape.large)
             } else {
-                ForEach(Array(store.hosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { AppDivider() }
-                    Button {
-                        fill(record)
-                    } label: {
-                        hostRow(record)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
+                LazyVStack(spacing: 8) {
+                    ForEach(store.hosts) { record in
                         Button {
                             fill(record)
                         } label: {
-                            Label("编辑主机", systemImage: "pencil")
+                            hostRow(record)
                         }
-                        Button(role: .destructive) {
-                            pendingForget = record
-                        } label: {
-                            Label("删除主机和凭据", systemImage: "trash")
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                fill(record)
+                            } label: {
+                                Label("编辑主机", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                pendingForget = record
+                            } label: {
+                                Label("删除主机和凭据", systemImage: "trash")
+                            }
                         }
+                        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
                     }
                 }
+                Text("点按编辑；长按可删除主机、凭据和信任记录。")
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
             }
         }
     }
@@ -236,15 +235,15 @@ private struct SSHConnectView: View {
     private var emptyHosts: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "terminal")
-                .font(.system(size: 22))
+                .font(.system(size: 20))
                 .foregroundStyle(Color.appSecondaryLabel)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("还没有保存的主机")
+                Text("还没有主机")
                     .font(AppType.body)
                     .foregroundStyle(Color.appLabel)
-                Text("在下方填写地址并连接成功后会出现在这里，下次点一下就能回来。")
+                Text("连接成功后会自动记住主机，也可以先填写信息再点保存。")
                     .font(AppType.labelSmall)
                     .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
@@ -267,11 +266,20 @@ private struct SSHConnectView: View {
                     .foregroundStyle(Color.appLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(hostSubtitle(record))
-                    .font(AppType.labelSmall)
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 6) {
+                    Text(record.endpoint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    AppProtocolBadge(title: "SSH")
+                    if store.hasSavedCredential(for: record) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.appSecondaryLabel)
+                            .accessibilityLabel("凭据已保存")
+                    }
+                }
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
@@ -282,22 +290,6 @@ private struct SSHConnectView: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
         .contentShape(Rectangle())
-    }
-
-    private func hostSubtitle(_ record: SSHHostRecord) -> String {
-        let saved: Bool
-        switch record.auth {
-        case .password: saved = store.hasSavedPassword(for: record)
-        case .privateKey: saved = store.hasSavedKey(for: record)
-        }
-        let authText: String
-        switch record.auth {
-        case .password:
-            authText = saved ? "密码已保存" : "密码登录"
-        case .privateKey:
-            authText = saved ? "私钥已保存" : "私钥登录"
-        }
-        return "\(record.endpoint) · \(authText) · \(SSHTime.lastUsed(record.lastUsed))"
     }
 
     private func fill(_ record: SSHHostRecord) {
@@ -314,7 +306,7 @@ private struct SSHConnectView: View {
     // MARK: 连接表单
 
     private var connectSection: some View {
-        AppSection("连接", footer: "密码和私钥只保存在本机 Keychain；首次连接会核对主机指纹，指纹变更时会拦下提示。") {
+        AppGlassSection("手动连接", footer: "密码和私钥保存在本机 Keychain；首次连接会核对指纹。") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
                     AppFilledField(
@@ -624,19 +616,15 @@ private struct SSHTerminalScreen: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(TerminalPalette.background)
-
-            Rectangle().fill(TerminalPalette.separator).frame(height: 1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .appGlassSurface(cornerRadius: AppShape.large, style: .interactive)
 
             TerminalPane(session: session)
-
-            Rectangle().fill(TerminalPalette.separator).frame(height: 1)
 
             TerminalKeyBar(isConnected: session.isConnected) { sequence in
                 session.send(text: sequence)
             }
-
-            Rectangle().fill(TerminalPalette.separator).frame(height: 1)
 
             HStack(spacing: 8) {
                 Text(store.activeLabel ?? "SSH")
@@ -651,7 +639,9 @@ private struct SSHTerminalScreen: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(TerminalPalette.background)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
+            .appGlassSurface(cornerRadius: AppShape.large, style: .lightweight)
         }
         .background(TerminalPalette.background.ignoresSafeArea())
     }

@@ -63,6 +63,145 @@ enum PendingAppAction: Identifiable {
     }
 }
 
+enum AdbAppDetailTab: String, CaseIterable {
+    case manage = "管理"
+    case permissions = "权限"
+    case info = "信息"
+}
+
+struct AdbPackageIcon: View {
+    let package: String
+    var size: CGFloat = 44
+
+    static func title(for package: String) -> String {
+        let name = package.split(separator: ".").last.map(String.init) ?? package
+        return name.prefix(1).uppercased() + String(name.dropFirst())
+    }
+
+    var body: some View {
+        let palette: [Color] = [.appAccent, .indigo, .teal, .purple, .orange, .blue, .pink]
+        let index = package.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
+        let tint = palette[index]
+        Text(Self.title(for: package).prefix(2).uppercased())
+            .font(.system(size: size * 0.38, weight: .bold, design: .rounded))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+struct AdbBatchBar<Actions: View>: View {
+    let count: Int
+    let allSelected: Bool
+    let toggleAll: () -> Void
+    let done: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                AppTextAction(allSelected ? "清空" : "全选", action: toggleAll)
+                Spacer(minLength: 0)
+                Text("已选 \(count) 项")
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(Color.appLabel)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                AppTextAction("完成", action: done)
+            }
+            AppDivider()
+            HStack(spacing: 4) { actions() }
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.4 : 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .appGlassSurface(cornerRadius: AppShape.extraLarge)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+}
+
+struct AdbBatchAction: View {
+    let title: String
+    let symbol: String
+    var destructive = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                Text(title).font(AppType.label)
+            }
+            .foregroundStyle(destructive ? Color.appError : Color.appAccent)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle())
+    }
+}
+
+struct AdbFilePathBar: View {
+    let path: String
+    let browse: (String) -> Void
+
+    private var paths: [String] {
+        let components = path.split(separator: "/")
+        var result = components.first == "sdcard" ? [] : ["/"]
+        var ancestor = ""
+        for component in components {
+            ancestor += "/\(component)"
+            result.append(ancestor)
+        }
+        return result
+    }
+
+    var body: some View {
+        let crumbs = paths
+        HStack(spacing: 0) {
+            if let parent = crumbs.dropLast().last {
+                AppIconAction("arrow.up", "上级目录", tint: .appAccent) { browse(parent) }
+                Divider().frame(height: 20)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(crumbs, id: \.self) { crumb in
+                            let current = crumb == crumbs.last
+                            Button { browse(crumb) } label: {
+                                HStack(spacing: 6) {
+                                    if crumb == crumbs.first { Image(systemName: "internaldrive.fill") }
+                                    Text(crumb == "/" ? "/" : (crumb as NSString).lastPathComponent)
+                                        .lineLimit(1)
+                                }
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(current ? Color.appLabel : Color.appAccent)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(current)
+                            .id(crumb)
+                            if !current {
+                                Image(systemName: "chevron.right")
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appSecondaryLabel)
+                            }
+                        }
+                    }
+                }
+                .onChange(of: path, initial: true) { _, _ in
+                    if let last = crumbs.last { proxy.scrollTo(last, anchor: .trailing) }
+                }
+            }
+        }
+        .appGlassSurface(cornerRadius: AppShape.medium)
+    }
+}
+
 enum TerminalPageMode: String, CaseIterable, Identifiable {
     case shell
     case command

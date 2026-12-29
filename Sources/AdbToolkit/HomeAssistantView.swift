@@ -64,20 +64,20 @@ private struct HASetupView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
-                intro
-                AppSection("连接 Home Assistant",
-                          footer: "通过官方 REST + WebSocket API 连接；令牌只存本机 Keychain，不写日志。https 自签证书会被 iOS 拒绝，家用建议先用 http://局域网IP:8123。") {
+                AppGlassSection("连接服务器", footer: "令牌仅存本机钥匙串。HTTPS 需使用受信任的证书。") {
                     VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 6) {
+                            AppProtocolBadge(title: "REST")
+                            AppProtocolBadge(title: "WebSocket")
+                            Spacer(minLength: 4)
+                            AppStatusBadge(title: store.connecting ? "连接中" : "未连接",
+                                           tint: store.connecting ? .appAccent : .appSecondaryLabel)
+                        }
                         AppFilledField(label: "地址", placeholder: "http://192.168.1.10:8123",
                                       text: $urlText, keyboard: .URL, mono: true)
                         AppFilledField(label: "长期访问令牌",
                                       placeholder: store.hasSavedToken ? "已保存，留空沿用" : "在「个人资料 → 安全」创建",
                                       text: $token, secure: true)
-                        if store.hasSavedToken {
-                            Text("本机已保存令牌；要更换直接粘贴新令牌。")
-                                .font(AppType.labelSmall)
-                                .foregroundStyle(Color.appSecondaryLabel)
-                        }
                         if store.connecting {
                             VStack(alignment: .leading, spacing: 8) {
                                 AppIndeterminateBar()
@@ -99,25 +99,25 @@ private struct HASetupView: View {
                             Spacer(minLength: 0)
                         }
                     }
-                    .padding(16)
                 }
                 if store.hasSavedToken || !store.savedBaseURL.isEmpty {
-                    AppSection("本机配置") {
+                    AppGlassSection("本机配置") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(store.savedBaseURL.isEmpty ? "未保存地址" : store.savedBaseURL)
                                 .font(AppType.mono)
                                 .foregroundStyle(Color.appSecondaryLabel)
                                 .lineLimit(2)
                                 .truncationMode(.middle)
-                            HStack {
-                                AppButton(title: "清除已保存的地址和令牌",
-                                         symbol: "trash", style: .destructive) {
-                                    pendingClear = true
+                            HStack(spacing: 8) {
+                                if store.hasSavedToken {
+                                    AppStatusBadge(title: "已保存令牌", tint: .appTertiary)
                                 }
                                 Spacer(minLength: 0)
+                                AppButton(title: "清除配置", symbol: "trash", style: .destructive) {
+                                    pendingClear = true
+                                }
                             }
                         }
-                        .padding(16)
                     }
                 }
             }
@@ -142,35 +142,6 @@ private struct HASetupView: View {
                 },
             ]
         )
-    }
-
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.appAccentSoft)
-                    Image(systemName: "house.fill")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.appAccentSoftText)
-                }
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Home Assistant")
-                        .font(AppType.title)
-                        .foregroundStyle(Color.appLabel)
-                    Text("查看实体状态，开关灯、插座、风扇等；状态通过 WebSocket 实时刷新")
-                        .font(AppType.labelSmall)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
     }
 }
 
@@ -211,7 +182,7 @@ private struct HADashboardView: View {
 
     var body: some View {
         let all = filtered
-        let visible = Array(all.prefix(visibleCount))
+        let visible = all.prefix(visibleCount)
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 summaryCard
@@ -226,32 +197,25 @@ private struct HADashboardView: View {
                         }
                     }
                 }
-                if store.loadingStates && store.entities.isEmpty {
-                    Spacer(minLength: 40)
-                    HStack {
-                        Spacer()
+                AppListSection("实体 · \(all.count)") {
+                    if store.loadingStates && store.entities.isEmpty {
                         ProgressView("加载实体…")
-                        Spacer()
-                    }
-                } else if visible.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: query.isEmpty ? "house" : "magnifyingglass")
-                            .font(.system(size: 28))
-                            .foregroundStyle(Color.appSecondaryLabel)
-                        Text(query.isEmpty ? "没有符合条件的实体" : "没有匹配的实体")
-                            .font(AppType.body)
-                            .foregroundStyle(Color.appSecondaryLabel)
+                            .frame(maxWidth: .infinity)
+                            .padding(16)
+                            .appGlassSurface(cornerRadius: AppShape.large)
+                    } else if visible.isEmpty {
+                        if store.entities.isEmpty {
+                            AppEmptyState(symbol: "house", title: "暂无实体", hint: "点右上角刷新实体列表。")
+                        } else {
+                            AppEmptyState(symbol: "magnifyingglass", title: "没有匹配的实体", hint: "试试其他名称、实体 ID 或分类。")
+                        }
                         if filter != .all {
-                            AppTextAction("查看全部") {
+                            AppTextAction("全部分类") {
                                 filter = .all
                                 visibleCount = 200
                             }
                         }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 40)
-                } else {
-                    LazyVStack(spacing: 8) {
+                    } else {
                         ForEach(visible) { entity in
                             entityRow(entity)
                         }
@@ -303,42 +267,38 @@ private struct HADashboardView: View {
                 AppTextAction("断开") { store.disconnect() }
             }
             HStack(spacing: 8) {
-                Circle()
-                    .fill(store.liveConnected ? Color.appTertiary : Color.appError)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-                Text(store.liveConnected
-                     ? "实时更新已连接"
-                     : (store.statusText.isEmpty ? "实时更新未连接" : store.statusText))
-                    .font(AppType.labelSmall)
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .lineLimit(1)
+                AppProtocolBadge(title: "WebSocket")
+                AppStatusBadge(title: store.liveConnected ? "实时更新" : "未连接",
+                               tint: store.liveConnected ? .appTertiary : .appError)
                 Spacer(minLength: 8)
                 if !store.liveConnected {
                     AppTextAction("重连") { store.reconnectLive() }
                 }
             }
+            if store.loadingStates && !store.entities.isEmpty {
+                AppIndeterminateBar()
+            }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.large)
     }
 
     private func entityRow(_ entity: HAEntity) -> some View {
-        HStack(spacing: 10) {
+        let toggleable = entity.isToggleable
+        let active = toggleable && entity.isOn
+        let pending = store.pendingIds.contains(entity.entityId)
+        return HStack(spacing: 10) {
             Button {
                 detailEntity = entity
             } label: {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(entity.isOn && entity.isToggleable
-                                  ? Color.appAccentSoft : Color.appCardRaised)
+                            .fill(active ? Color.appAccentSoft : Color.appCardRaised)
                         Image(systemName: entity.symbol)
                             .font(.system(size: 18))
-                            .foregroundStyle(entity.isOn && entity.isToggleable
-                                             ? Color.appAccentSoftText : Color.appSecondaryLabel)
+                            .foregroundStyle(active ? Color.appAccentSoftText : Color.appSecondaryLabel)
                     }
                     .frame(width: 40, height: 40)
                     .accessibilityHidden(true)
@@ -349,20 +309,31 @@ private struct HADashboardView: View {
                             .foregroundStyle(Color.appLabel)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("\(entity.entityId) · \(entity.displayState)")
-                            .font(AppType.labelSmall)
-                            .foregroundStyle(entity.isUnavailable
-                                             ? Color.appError : Color.appSecondaryLabel)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            if toggleable {
+                                AppStatusBadge(title: pending ? "处理中" : entity.displayState,
+                                               tint: pending ? .appAccent : entity.stateTint)
+                                    .layoutPriority(1)
+                            }
+                            Text(entity.entityId)
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                     Spacer(minLength: 4)
+                    if !toggleable {
+                        AppStatusBadge(title: entity.displayState, tint: entity.stateTint)
+                            .frame(maxWidth: 104, alignment: .trailing)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint("查看实体详情")
 
-            if entity.isToggleable {
+            if toggleable {
                 AppSwitch(isOn: Binding(
                     get: { entity.isOn },
                     set: { newValue in
@@ -370,22 +341,20 @@ private struct HADashboardView: View {
                         Task { await store.toggle(entity) }
                     }
                 ))
-                .disabled(entity.isUnavailable || store.pendingIds.contains(entity.entityId))
+                .disabled(entity.isUnavailable || pending)
                 .accessibilityLabel("切换 \(entity.friendlyName)")
-            } else {
-                Text(entity.displayState)
-                    .font(AppType.label)
-                    .foregroundStyle(entity.isUnavailable
-                                     ? Color.appError : Color.appSecondaryLabel)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 96, alignment: .trailing)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
+    }
+}
+
+private extension HAEntity {
+    var stateTint: Color {
+        if isUnavailable { return .appError }
+        return isOn ? .appTertiary : .appSecondaryLabel
     }
 }
 
@@ -428,12 +397,11 @@ private struct HAEntityDetailView: View {
                                 .truncationMode(.middle)
                         }
                     }
-                    AppSection("属性", footer: attributeKeys.isEmpty ? "没有额外属性" : nil) {
+                    AppListSection("属性") {
                         if attributeKeys.isEmpty {
-                            AppRow("—") { EmptyView() }
+                            AppEmptyState(symbol: "list.bullet", title: "没有额外属性", hint: "此实体只提供基本状态。")
                         } else {
-                            ForEach(Array(attributeKeys.enumerated()), id: \.element) { index, key in
-                                if index > 0 { AppDivider() }
+                            ForEach(attributeKeys, id: \.self) { key in
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(key)
                                         .font(AppType.labelSmall)
@@ -446,6 +414,7 @@ private struct HAEntityDetailView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
                             }
                         }
                     }
