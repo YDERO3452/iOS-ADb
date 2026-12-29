@@ -646,6 +646,7 @@ private final class MirrorOverlayController: UIViewController {
     private var compatButton: MirrorCapsuleButton?
     private var powerButton: MirrorCapsuleButton?
     private var sideBarView: UIView?
+    private var sideBarGradient: CAGradientLayer?
     private var handleView: UIView?
     private var handleBar: UIView?
     /// 把手热区宽度：按 Human Interface Guidelines 的 44pt 最小可点尺寸
@@ -673,18 +674,23 @@ private final class MirrorOverlayController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        // 安卓原生导航键：纯图标、无文字、贴右侧边缘竖排，点把手才滑出
+        // 控制键收在底部悬浮条里，点画面时仍能收起。
         let close = makeNavButton(symbol: "xmark")
         let back = makeNavButton(symbol: "chevron.left")
         let home = makeNavButton(symbol: "circle")
         let recent = makeNavButton(symbol: "square")
         let power = makeNavButton(symbol: "moon.zzz")
         let clipboard = makeNavButton(symbol: "doc.on.clipboard")
-        // 键盘按钮：ScrcpyADBClient.toggleScreenKeyboard 早就实现了、回调也赋值了，
-        // 但侧栏里从来没有这个按钮，等于镜像里根本没法呼出键盘打字
+        // 镜像里直接呼出系统键盘，不再依赖外接输入法入口。
         let keyboard = makeNavButton(symbol: "keyboard")
         keyboard.accessibilityLabel = "键盘"
         let compat = makeNavButton(symbol: "hand.tap")
+        close.accessibilityLabel = "退出镜像"
+        back.accessibilityLabel = "返回"
+        home.accessibilityLabel = "主页"
+        recent.accessibilityLabel = "最近任务"
+        power.accessibilityLabel = "切换设备屏幕"
+        clipboard.accessibilityLabel = "发送剪贴板"
         compatButton = compat
 
         close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
@@ -696,38 +702,55 @@ private final class MirrorOverlayController: UIViewController {
         clipboard.addAction(UIAction { [weak self] _ in self?.onClipboard?() }, for: .touchUpInside)
         keyboard.addAction(UIAction { [weak self] _ in self?.onKeyboard?() }, for: .touchUpInside)
         compat.addAction(UIAction { [weak self] _ in self?.onToggleCompat?() }, for: .touchUpInside)
-        compat.accessibilityLabel = "兼容触摸" 
+        compat.accessibilityLabel = "兼容触摸"
 
-        // 侧栏是一条独立面板：46pt 宽的深色圆角竖条，按钮嵌在里面，
-        // 不再是散落在画面上的按钮
         let panel = UIView()
-        panel.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
-        panel.layer.cornerRadius = 33
+        panel.backgroundColor = UIColor(white: 0.08, alpha: 0.88)
+        panel.layer.cornerRadius = 30
         panel.layer.cornerCurve = .continuous
         panel.clipsToBounds = true
-        panel.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
-        panel.layer.borderWidth = 0.5
+        let glass = CAGradientLayer()
+        glass.colors = [UIColor(Color.appAccent).withAlphaComponent(0.24).cgColor,
+                        UIColor(white: 0.12, alpha: 0.90).cgColor,
+                        UIColor(white: 0.04, alpha: 0.84).cgColor]
+        glass.startPoint = CGPoint(x: 0, y: 0)
+        glass.endPoint = CGPoint(x: 1, y: 1)
+        panel.layer.insertSublayer(glass, at: 0)
+        panel.layer.borderColor = UIColor(white: 1, alpha: 0.20).cgColor
+        panel.layer.borderWidth = 0.8
 
-        let sideBar = UIStackView(arrangedSubviews: [close, back, home, recent, power, clipboard, keyboard, compat])
-        sideBar.axis = .vertical
-        sideBar.distribution = .fillEqually
-        sideBar.spacing = 0
-        panel.addSubview(sideBar)
-        sideBar.translatesAutoresizingMaskIntoConstraints = false
+        let controls = UIStackView(arrangedSubviews: [back, home, recent, power,
+                                                      clipboard, keyboard, compat, close])
+        controls.axis = .horizontal
+        controls.distribution = .fillEqually
+        controls.spacing = 0
+        controls.arrangedSubviews.forEach {
+            $0.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+
+        let scroll = UIScrollView()
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.alwaysBounceHorizontal = false
+        panel.addSubview(scroll)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(controls)
+        controls.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            sideBar.topAnchor.constraint(equalTo: panel.topAnchor, constant: 6),
-            sideBar.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -6),
-            sideBar.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
-            sideBar.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: panel.topAnchor, constant: 7),
+            scroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -7),
+            scroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8),
+            controls.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            controls.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            controls.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            controls.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            controls.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
 
         sideBarView = panel
+        sideBarGradient = glass
         view.addSubview(panel)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            panel.widthAnchor.constraint(equalToConstant: 66),
-            panel.heightAnchor.constraint(equalToConstant: 460),
-        ])
+        panel.translatesAutoresizingMaskIntoConstraints = true
 
         // 收起态只留一道贴边细条；热区 44pt，点得中
         let handle = makeHandle()
@@ -741,10 +764,11 @@ private final class MirrorOverlayController: UIViewController {
         ])
         handleView = handle
 
-        setBarOpen(false, animated: false)
+        handleCenterY = view.bounds.height - max(view.safeAreaInsets.bottom, 8) - panelHeight / 2 - 16
+        setBarOpen(true, animated: false)
     }
 
-    /// 侧栏展开状态：收起时整条平移出屏幕并淡掉，只露出把手
+    /// 收起时控制条移出屏幕，只留边缘把手。
     func setBarOpen(_ open: Bool, animated: Bool = true) {
         barOpen = open
         sideBarView?.isUserInteractionEnabled = open
@@ -760,32 +784,34 @@ private final class MirrorOverlayController: UIViewController {
         }
     }
 
-    /// 收起时侧栏整条移出屏幕，方向跟当前所在边一致
+    /// 收起时控制条向把手所在一侧移出屏幕。
     private func applyBarVisibility(_ open: Bool) {
-        // 位移要盖过面板宽度 + 边距，才能整条移出屏幕外
-        let offset: CGFloat = onRightEdge ? panelWidth + edgeInset + 4 : -(panelWidth + edgeInset + 4)
-        sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: offset, y: 0)
+        let hostWidth = view?.bounds.width ?? 0
+        let barWidth = sideBarView?.bounds.width ?? panelWidth
+        let offset = hostWidth / 2 + barWidth / 2 + edgeInset + 4
+        let translation = onRightEdge ? offset : -offset
+        sideBarView?.transform = open ? .identity : CGAffineTransform(translationX: translation, y: 0)
         sideBarView?.alpha = open ? 1 : 0
-        // 细则细在视觉上（4pt 条），热区始终 44pt，不缩放
         if let handle = handleView {
             handle.alpha = open ? 0 : 1
             handle.isUserInteractionEnabled = !open
         }
     }
 
-    /// 侧栏始终对齐把手所在边和高度
-    /// 侧栏面板宽度与内边距（与 viewDidLoad 里的约束保持一致）
-    private let panelWidth: CGFloat = 66
-    /// 把手收起态宽度：只留一道 4pt 细边，几乎不占画面
-    private let panelHeight: CGFloat = 460
+    /// 把手仍可拖动和收起，控制条随把手上下移动。
+    private let panelWidth: CGFloat = 412
+    private let panelHeight: CGFloat = 68
     private let edgeInset: CGFloat = 8
 
     private func layoutSideBar() {
         guard let bar = sideBarView, let host = view, host.bounds.width > 0 else { return }
-        let x = onRightEdge
-            ? host.bounds.width - edgeInset - panelWidth / 2
-            : edgeInset + panelWidth / 2
-        bar.center = CGPoint(x: x, y: clampY(handleCenterY, panelHeight))
+        let width = max(0, min(panelWidth, host.bounds.width - 24))
+        let centerY = clampY(handleCenterY, panelHeight)
+        bar.frame = CGRect(x: (host.bounds.width - width) / 2,
+                           y: centerY - panelHeight / 2,
+                           width: width,
+                           height: panelHeight)
+        sideBarGradient?.frame = bar.bounds
     }
 
     private func clampY(_ y: CGFloat, _ height: CGFloat) -> CGFloat {
@@ -854,7 +880,7 @@ private final class MirrorOverlayController: UIViewController {
         bar.frame = CGRect(x: barX, y: (handleHeight - barH) / 2, width: barW, height: barH)
     }
 
-    /// 手指落到画面上时自动收起，不再盖着内容
+    /// 点画面后收起控制条，让触摸回到视频。
     func collapseSideBar() {
         guard barOpen else { return }
         setBarOpen(false)
@@ -863,7 +889,7 @@ private final class MirrorOverlayController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if handleCenterY == 0, let host = view {
-            handleCenterY = host.bounds.midY
+            handleCenterY = host.bounds.height - host.safeAreaInsets.bottom - panelHeight / 2 - 16
         }
         layoutHandle()
         layoutSideBar()
@@ -883,7 +909,7 @@ private final class MirrorOverlayController: UIViewController {
         button.accessibilityValue = on ? "已开启" : "已关闭"
     }
 
-    /// 侧栏把手：贴右边缘的窄条，收起态唯一露出的控件
+    /// 收起态把手保持贴边，热区大于可见细条。
     /// 把手：视觉上只是一道 4pt 细条，但热区按 44pt 算。
     /// 缩放到 4pt 会让命中区同比缩小，UIKit 按逆变换命中，等于点不到；
     /// 所以视觉和热区分开：容器 44pt 全在屏内，里面画细条。
@@ -917,7 +943,7 @@ private final class MirrorOverlayController: UIViewController {
     }
 }
 
-/// 镜像页：真实画面在 SDL 窗口里满屏显示，这一层只负责启动、失败提示和退出。
+/// 镜像画面交给 SDL 满屏绘制，SwiftUI 负责启动与失败状态。
 struct MirrorView: View {
     @ObservedObject var adb: AdbModel
     @StateObject private var session = MirrorSession()
@@ -926,29 +952,35 @@ struct MirrorView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
             if !session.message.isEmpty {
-                VStack(spacing: 20) {
+                VStack(spacing: 14) {
                     if session.failed {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 28, weight: .semibold))
                             .foregroundStyle(Color.appError)
                         Text(session.message)
                             .font(AppType.body)
-                            .foregroundStyle(Color.appLabel)
+                            .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
+                            .lineLimit(3)
                         AppButton(title: "返回", symbol: "chevron.left", style: .tonal) { close() }
                     } else {
                         ProgressView()
-                            .tint(Color.appLabel)
+                            .tint(Color.appAccent)
                         Text(session.message)
                             .font(AppType.body)
-                            .foregroundStyle(Color.appSecondaryLabel)
+                            .foregroundStyle(.white.opacity(0.78))
                     }
                 }
+                .padding(22)
+                .frame(maxWidth: 320)
+                .appGlassSurface(cornerRadius: 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 24)
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .animation(.easeOut(duration: 0.22), value: session.message)
         .statusBarHidden(true)
         .onAppear {
             session.onExit = { dismiss() }

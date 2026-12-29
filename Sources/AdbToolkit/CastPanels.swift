@@ -40,6 +40,7 @@ struct QueueSheet: View {
                             queueRow(item)
                         }
                     }
+                    .appGlassSurface(cornerRadius: 20)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -355,9 +356,14 @@ struct TargetPickerSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("投到")
-                    .font(AppType.headline)
-                    .foregroundStyle(Color.appLabel)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("播放设备")
+                        .font(AppType.headline)
+                        .foregroundStyle(Color.appLabel)
+                    Text("选择一台或多台")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
                 Spacer()
                 if !model.targetDevices.isEmpty {
                     AppTextAction("全不选", tint: Color.appError) {
@@ -368,6 +374,11 @@ struct TargetPickerSheet: View {
                         model.extraTargetIDs.removeAll()
                     }
                 }
+                AppIconAction(model.isScanning ? "stop.circle" : "arrow.clockwise",
+                              model.isScanning ? "停止搜索" : "重新搜索",
+                              tint: Color.appAccent) {
+                    if model.isScanning { model.stopScan() } else { model.scan() }
+                }
                 AppIconAction("xmark", "关闭") { dismiss() }
             }
             .padding(.horizontal, 16)
@@ -375,21 +386,50 @@ struct TargetPickerSheet: View {
             .padding(.bottom, 8)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
-                    AppSection(footer: "第一台是主设备，进度、音量、轮播只控它；其它设备跟着播和停。") {
-                        if model.devices.isEmpty {
-                            Text("还没发现可投的设备")
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.appAccent)
+                            .frame(width: 36, height: 36)
+                            .background(Color.appAccentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.isScanning ? "正在搜索" : "附近设备")
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(Color.appLabel)
+                            Text(model.isScanning ? model.scanStage : "主设备控制进度与音量，其余同步播放")
+                                .font(AppType.labelSmall)
+                                .foregroundStyle(Color.appSecondaryLabel)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        Text("\(model.devices.count)")
+                            .font(AppType.label)
+                            .monospacedDigit()
+                            .foregroundStyle(Color.appSecondaryLabel)
+                    }
+
+                    if model.devices.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(model.emptyHint ?? "还没发现可投的设备")
                                 .font(AppType.body)
                                 .foregroundStyle(Color.appSecondaryLabel)
-                                .padding(14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(3)
+                            AppTextAction(model.isScanning ? "停止搜索" : "搜索设备") {
+                                if model.isScanning { model.stopScan() } else { model.scan() }
+                            }
                         }
-                        ForEach(Array(model.devices.enumerated()), id: \.element.id) { index, device in
-                            if index > 0 { AppDivider() }
-                            row(for: device)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(model.devices) { device in
+                                row(for: device)
+                            }
                         }
                     }
                 }
+                .padding(14)
+                .appGlassSurface(cornerRadius: 22)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
@@ -403,69 +443,56 @@ struct TargetPickerSheet: View {
     }
 
     private func row(for device: CastDevice) -> some View {
-        HStack(spacing: 12) {
-            // 勾选只绑在左侧这块，右侧停止按钮是独立点击区，不会一次点击动两个状态
+        let selected = isSelected(device)
+
+        return HStack(spacing: 12) {
             Button {
                 model.toggleTarget(device)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "tv")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .frame(width: 26)
-
                     VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(device.name)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(device.isReady ? Color.appLabel : Color.appSecondaryLabel)
-                        .lineLimit(1)
-                    if device.id == model.selectedDevice?.id {
-                        Text("主")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Color.appAccentSoftText)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background {
-                                Capsule().fill(Color.appAccentSoft)
+                        HStack(spacing: 6) {
+                            Image(systemName: "tv")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(selected ? Color.appAccent : Color.appSecondaryLabel)
+                            Text(device.name)
+                                .font(AppType.bodyStrong)
+                                .foregroundStyle(device.isReady ? Color.appLabel : Color.appSecondaryLabel)
+                                .lineLimit(1)
+                            if device.id == model.selectedDevice?.id {
+                                Text("主")
+                                    .font(AppType.labelSmall)
+                                    .foregroundStyle(Color.appAccentSoftText)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.appAccentSoft))
                             }
+                        }
+                        Text(deviceLine(device))
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(device.id == model.nowPlayingDeviceID ? Color.appAccent : Color.appSecondaryLabel)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 19))
+                        .foregroundStyle(selected ? Color.appAccent : Color.appStroke)
                 }
-                if let state = model.targetStatus[device.id], state != .idle {
-                    Text(statusText(state))
-                        .font(.system(size: 11))
-                        .foregroundStyle(statusColor(state))
-                        .lineLimit(1)
-                } else if !device.canCast {
-                    Text("仅可停止，不能作为投屏目标")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .lineLimit(1)
-                } else if !device.subtitle.isEmpty {
-                    Text(device.subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .lineLimit(1)
-                }
-                    }
-                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 6)
+            .disabled(!device.isReady || !device.canCast)
 
             if isSelected(device), model.extraTargetIDs.contains(device.id) {
                 Button {
                     model.setPrimaryTarget(device)
                 } label: {
                     Text("设为主")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(AppType.labelSmall)
                         .foregroundStyle(Color.appAccent)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background {
-                            Capsule().fill(Color.appAccent.opacity(0.12))
-                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Color.appAccentSoft))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("把 \(device.name) 设为主设备")
@@ -477,30 +504,34 @@ struct TargetPickerSheet: View {
                     Task { await model.stopPlayback(on: device) }
                 } label: {
                     Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(Color.appSecondaryLabel)
-                        .frame(width: 30, height: 30)
-                        .background {
-                            Circle().fill(Color.appCardRaised)
-                        }
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color.appCardRaised))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止 \(device.name) 上正在播的内容")
             }
 
-            Image(systemName: isSelected(device) ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 18))
-                .foregroundStyle(isSelected(device) ? Color.appAccent : Color.appStroke)
-                .opacity(device.canCast ? 1 : 0.35)
-                .frame(width: 34, height: 34)
-                .contentShape(Rectangle())
-                // 这个圆圈看着像开关，之前却画在勾选 Button 外面，点它一点反应都没有
-                .onTapGesture { model.toggleTarget(device) }
-                .accessibilityAddTraits(.isButton)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .opacity(device.isReady && device.controlURL != nil ? 1 : 0.4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(selected ? Color.appAccentSoft.opacity(0.72) : Color.appCardRaised.opacity(0.72))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(selected ? Color.appAccent.opacity(0.24) : Color.appStroke.opacity(0.16), lineWidth: 0.7)
+        }
+        .opacity(device.isReady && device.controlURL != nil ? 1 : 0.58)
+    }
+
+    private func deviceLine(_ device: CastDevice) -> String {
+        if device.id == model.nowPlayingDeviceID { return "正在播放" }
+        if let state = model.targetStatus[device.id], state != .idle { return statusText(state) }
+        if !device.canCast { return "仅可停止" }
+        return device.subtitle
     }
 
     private func statusText(_ state: TargetState) -> String {
@@ -511,11 +542,4 @@ struct TargetPickerSheet: View {
         }
     }
 
-    private func statusColor(_ state: TargetState) -> Color {
-        switch state {
-        case .casting: return Color.appAccent
-        case .failed: return Color.appError
-        case .idle: return Color.appSecondaryLabel
-        }
-    }
 }

@@ -25,20 +25,12 @@ struct PrintSheet: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
-                    introCard
                     fileSection
-                    printerSection
                     if let notice = store.notice {
                         AppToast(text: notice)
                     }
-                    HStack {
-                        AppButton(title: store.printing ? "正在打开打印面板…" : "打印所选文件",
-                                 symbol: "printer.fill", style: .filled) {
-                            store.printSelected { _ in }
-                        }
-                        .disabled(store.selectedURL == nil || store.printing)
-                        Spacer(minLength: 0)
-                    }
+                    printerSection
+                    localFilesSection
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -92,83 +84,63 @@ struct PrintSheet: View {
         .onDisappear { store.cleanup() }
     }
 
-    private var introCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.appAccentSoft)
-                    Image(systemName: "printer")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.appAccentSoftText)
-                }
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AirPrint / IPP 打印")
-                        .font(AppType.title)
-                        .foregroundStyle(Color.appLabel)
-                    Text("选择 PDF、图片或文本，调用系统打印面板输出到局域网打印机")
-                        .font(AppType.labelSmall)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if !initialHost.isEmpty {
-                Text("已从局域网扫描带入 \(initialHost)\(initialPort == 631 ? "" : ":\(initialPort)")；在系统打印面板里选择它即可。")
-                    .font(AppType.labelSmall)
-                    .foregroundStyle(Color.appSecondaryLabel)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
-    }
-
     // MARK: 文件
 
     private var fileSection: some View {
-        AppSection("要打印的文件",
-                  footer: "支持 PDF、JPG/PNG/HEIC 等图片、TXT/MD/JSON/CSV 等纯文本（前 2MB）。打印动作走系统 AirPrint，非 AirPrint 打印机不保证可用。") {
-            VStack(alignment: .leading, spacing: 0) {
+        AppGlassSection("打印文件", footer: "支持 PDF、图片和纯文本（前 2 MB）。") {
+            VStack(alignment: .leading, spacing: 12) {
                 if let url = store.selectedURL, let kind = store.selectedKind {
                     selectedRow(url: url, kind: kind)
-                    AppDivider()
-                }
-                Button {
-                    showPicker = true
-                } label: {
-                    AppRow("从「文件」选择…", symbol: "folder") {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.appSecondaryLabel)
-                    }
-                }
-                .buttonStyle(.plain)
-                if store.localFiles.isEmpty {
-                    AppDivider()
-                    AppRow("App 文件区没有可打印文件", symbol: "doc") { EmptyView() }
                 } else {
-                    ForEach(store.localFiles.prefix(12), id: \.path) { url in
-                        AppDivider()
-                        Button {
-                            store.select(url: url)
-                        } label: {
-                            AppRow(url.lastPathComponent, symbol: symbol(for: url)) {
-                                if store.selectedURL?.path == url.path {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.appAccent)
-                                } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.appSecondaryLabel)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
+                    Label("未选择文件", systemImage: "doc")
+                        .font(AppType.title)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
+                HStack(spacing: 10) {
+                    AppButton(title: "选择文件", symbol: "folder") { showPicker = true }
+                    Spacer(minLength: 0)
+                    AppButton(title: store.printing ? "打开中…" : "打印", symbol: "printer.fill", style: .filled) {
+                        store.printSelected { _ in }
                     }
+                    .disabled(store.selectedURL == nil || store.printing)
+                }
+                HStack(spacing: 8) {
+                    AppProtocolBadge(title: "AirPrint").fixedSize()
+                    Text("在系统面板选择打印机、份数和双面。")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
+                if !initialHost.isEmpty {
+                    Text("请在面板中选择 \(initialHost)\(initialPort == 631 ? "" : ":\(initialPort)")")
+                        .font(AppType.label)
+                        .foregroundStyle(Color.appLabel)
+                }
+            }
+        }
+    }
+
+    private var localFilesSection: some View {
+        AppListSection("本机文件") {
+            if store.localFiles.isEmpty {
+                AppEmptyState(symbol: "folder", title: "暂无可打印文件", hint: "点「选择文件」从系统文件夹导入。")
+            } else {
+                ForEach(store.localFiles.prefix(12), id: \.path) { url in
+                    let selected = store.selectedURL?.path == url.path
+                    Button {
+                        store.select(url: url)
+                    } label: {
+                        AppRow(url.lastPathComponent, symbol: symbol(for: url)) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "chevron.right")
+                                .foregroundStyle(selected ? Color.appAccent : Color.appSecondaryLabel)
+                                .accessibilityHidden(true)
+                        }
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
                 }
             }
         }
@@ -192,12 +164,10 @@ struct PrintSheet: View {
                     .foregroundStyle(Color.appSecondaryLabel)
             }
             Spacer(minLength: 8)
-            AppTextAction("取消", tint: Color.appError) {
+            AppTextAction("清除", tint: Color.appError) {
                 store.clearSelection()
             }
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 56)
     }
 
     private func selectedSubtitle(url: URL, kind: PrintFileKind) -> String {
@@ -222,9 +192,11 @@ struct PrintSheet: View {
 
     // MARK: 打印机
 
-    private var printerFooter: String {
-        if let message = store.scanMessage { return message }
-        return "Bonjour（读取 TXT）、WS-Discovery 单播探测、子网 631/9100/515 端口扫描与 SMB 共享打印队列枚举四路按 IP 合并；名字优先级 WSD 元数据 > Bonjour > 反向 DNS > IP。点 AirPrint/IPP 打印机直接打开系统打印面板出纸；9100（RAW）/515（LPD）和 SMB 共享打印机只列出信息，iOS 系统面板不直接向它们出纸。"
+    private var printerFooter: String? {
+        if let message = store.scanMessage, !message.hasPrefix("没有发现局域网打印机"), message != emptyPrinterTitle {
+            return message
+        }
+        return store.printers.isEmpty ? nil : "点按后在系统面板确认。RAW、LPD 和 SMB 仅供查看。"
     }
 
     private var emptyPrinterTitle: String {
@@ -236,82 +208,63 @@ struct PrintSheet: View {
     }
 
     private var printerSection: some View {
-        AppSection("局域网打印机", footer: printerFooter) {
-            if store.scanning && store.printers.isEmpty {
+        AppListSection("局域网打印机 · \(store.printers.count)", footer: printerFooter) {
+            if store.scanning {
                 HStack(spacing: 12) {
-                    ProgressView().tint(Color.appAccent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("正在查找局域网打印机…")
-                            .font(AppType.body)
-                            .foregroundStyle(Color.appLabel)
-                        Text("Bonjour 广播 + WSD 单播探测 + 631/9100/515 端口扫描 + SMB 共享打印机")
-                            .font(AppType.labelSmall)
-                            .foregroundStyle(Color.appSecondaryLabel)
-                    }
-                    Spacer(minLength: 0)
+                    AppStatusBadge(title: "扫描中", tint: .appAccent)
+                    AppIndeterminateBar()
                 }
                 .padding(16)
+                .appGlassSurface(cornerRadius: AppShape.large)
             } else if store.printers.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "printer")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Color.appSecondaryLabel)
-                        .frame(width: 28)
-                        .accessibilityHidden(true)
-                    Text(emptyPrinterTitle)
-                        .font(AppType.body)
-                        .foregroundStyle(Color.appSecondaryLabel)
-                    Spacer(minLength: 0)
-                }
-                .padding(16)
-            } else {
-                ForEach(Array(store.printers.enumerated()), id: \.element.id) { index, printer in
-                    if index > 0 { AppDivider() }
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        store.choosePrinter(printer) { _ in }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: store.selectedPrinterID == printer.id
-                                  ? "printer.fill" : "printer")
-                                .font(.system(size: 22))
-                                .foregroundStyle(Color.appAccent)
-                                .frame(width: 28)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(printer.name)
-                                    .font(AppType.body)
-                                    .foregroundStyle(Color.appLabel)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Text("\(printer.kindLabel) · \(printer.endpoint)")
-                                    .font(AppType.labelSmall)
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 8)
-                            if store.selectedPrinterID == printer.id {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(Color.appAccent)
-                                    .accessibilityHidden(true)
-                            } else {
-                                Image(systemName: "printer")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.appSecondaryLabel)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 56)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.printing)
-                    .accessibilityLabel("\(printer.name)，\(printer.endpoint)")
-                    .accessibilityHint("打印已选文件，未选文件时提示先选择文件")
-                }
+                AppEmptyState(symbol: "printer", title: emptyPrinterTitle,
+                              hint: "点右上角重新扫描，或在系统面板中查找。")
+            }
+            ForEach(store.printers) { printer in
+                printerRow(printer)
             }
         }
+    }
+
+    private func printerRow(_ printer: AirPrintPrinter) -> some View {
+        let selected = store.selectedPrinterID == printer.id
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.choosePrinter(printer) { _ in }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: selected ? "printer.fill" : "printer")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.appAccent)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(printer.name)
+                        .font(AppType.bodyStrong)
+                        .foregroundStyle(Color.appLabel)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        AppProtocolBadge(title: printer.kindLabel).fixedSize()
+                        Text(printer.endpoint)
+                            .font(AppType.labelSmall)
+                            .foregroundStyle(Color.appSecondaryLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "chevron.right")
+                    .foregroundStyle(selected ? Color.appAccent : Color.appSecondaryLabel)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.printing)
+        .accessibilityLabel("\(printer.name)，\(printer.kindLabel)，\(printer.endpoint)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("打印已选文件，未选文件时提示先选择文件")
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
     }
 }

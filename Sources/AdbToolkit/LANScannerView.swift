@@ -127,8 +127,7 @@ struct LANScannerSheet: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.large, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.large)
     }
 
     private func statPill(_ value: String, _ label: String) -> some View {
@@ -151,7 +150,7 @@ struct LANScannerSheet: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Color.appError)
                 .accessibilityHidden(true)
-            Text("本地网络权限被拒绝，Bonjour / WSD / SSDP 结果可能为空；请到系统设置里允许 Adb Toolkit 访问本地网络。")
+            Text("请在系统设置允许本地网络访问，才能发现 Bonjour、WSD 和 SSDP 设备。")
                 .font(AppType.label)
                 .foregroundStyle(Color.appErrorSoftText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -172,7 +171,7 @@ struct LANScannerSheet: View {
                 Text(store.stage.isEmpty ? "正在扫描局域网…" : store.stage)
                     .font(AppType.body)
                     .foregroundStyle(Color.appLabel)
-                Text("Bonjour（含 TXT）、SSDP、WSD 单播、LLMNR 反向查询和子网端口同时探测，结果按 IP 合并。")
+                Text("Bonjour、SSDP、WSD、LLMNR 和端口探测，按 IP 合并。")
                     .font(AppType.labelSmall)
                     .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
@@ -181,8 +180,7 @@ struct LANScannerSheet: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
     }
 
     private var emptyState: some View {
@@ -302,8 +300,7 @@ struct LANScannerSheet: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
         .contentShape(RoundedRectangle(cornerRadius: AppShape.medium, style: .continuous))
     }
 
@@ -383,8 +380,8 @@ private struct LANHostDetailView: View {
 
     private var servicesFooter: String {
         host.hasConnectableService
-            ? "SMB、SSH、VNC/RDP、打印机（631/9100/515）、RTSP 摄像头会预填地址和端口；账号密码仍由各自页面处理并存入 Keychain。"
-            : "这里只展示发现结果；未发现可直接连接的 SMB / SSH / 远程桌面 / 打印机 / RTSP 摄像头服务。"
+            ? "点右侧按钮连接；账号在对应页面填写。"
+            : "暂未发现可直接连接的服务。"
     }
 
     private var headerCard: some View {
@@ -450,8 +447,7 @@ private struct LANHostDetailView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: AppShape.large, style: .continuous)
-            .fill(Color.appCard))
+        .appGlassSurface(cornerRadius: AppShape.large)
     }
 
     private var emptyServices: some View {

@@ -22,6 +22,7 @@ enum TerminalPalette {
 /// 底部常用控制键条：ADB shell 与 SSH 终端共用。
 struct TerminalKeyBar: View {
     let isConnected: Bool
+    var embedded = false
     let onSend: (String) -> Void
 
     private struct KeyItem: Identifiable {
@@ -48,22 +49,24 @@ struct TerminalKeyBar: View {
                         onSend(key.sequence)
                     } label: {
                         Text(key.id)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(embedded ? AppType.mono : .system(size: 11, design: .monospaced))
                             .foregroundStyle(TerminalPalette.ink)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .frame(minWidth: embedded ? 40 : nil, minHeight: embedded ? 40 : nil)
+                            .background(RoundedRectangle(cornerRadius: embedded ? 20 : 6, style: .continuous)
                                 .fill(TerminalPalette.keyFill))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!isConnected)
                     .opacity(isConnected ? 1 : 0.4)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, embedded ? 4 : 12)
+            .padding(.vertical, embedded ? 0 : 6)
         }
-        .background(TerminalPalette.background)
+        .background(embedded ? Color.clear : TerminalPalette.background)
     }
 }
 

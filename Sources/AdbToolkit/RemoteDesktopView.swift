@@ -121,18 +121,6 @@ struct RemoteDesktopSheet: View {
 
 // MARK: - 连接页
 
-private enum RemoteTime {
-    static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter
-    }()
-
-    static func lastUsed(_ date: Date) -> String {
-        relative.localizedString(for: date, relativeTo: Date())
-    }
-}
-
 private struct RemoteConnectView: View {
     @ObservedObject var store: RemoteDesktopStore
 
@@ -261,25 +249,48 @@ private struct RemoteConnectView: View {
     @ViewBuilder
     private var hostsSections: some View {
         if !savedHosts.isEmpty {
-            AppSection("已保存", footer: "点按主机进入编辑；长按可编辑或删除主机、凭据和已信任证书。") {
-                ForEach(Array(savedHosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { AppDivider() }
-                    hostRowButton(record)
-                }
-            }
+            hostListSection("已保存主机", records: savedHosts,
+                            footer: "点按编辑；长按可删除主机、凭据和证书。")
         }
         if !recentHosts.isEmpty {
-            AppSection("最近", footer: savedHosts.isEmpty
-                      ? "点按主机进入编辑；长按可编辑或删除记录。"
-                      : nil) {
-                ForEach(Array(recentHosts.enumerated()), id: \.element.id) { index, record in
-                    if index > 0 { AppDivider() }
-                    hostRowButton(record)
-                }
-            }
+            hostListSection("最近连接", records: recentHosts,
+                            footer: savedHosts.isEmpty ? "长按可删除连接记录和凭据。" : nil)
         }
         if store.hosts.isEmpty {
-            AppSection("主机") { emptyHosts }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("已保存主机 · 最近连接")
+                    .font(AppType.labelSmall)
+                    .tracking(0.6)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
+                emptyHosts
+                    .appGlassSurface(cornerRadius: AppShape.large)
+            }
+        }
+    }
+
+    private func hostListSection(_ title: String, records: [RemoteHostRecord],
+                                 footer: String?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(AppType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            LazyVStack(spacing: 8) {
+                ForEach(records) { record in
+                    hostRowButton(record)
+                        .appGlassSurface(cornerRadius: AppShape.medium, style: .lightweight)
+                }
+            }
+            if let footer {
+                Text(footer)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
+            }
         }
     }
 
@@ -294,7 +305,7 @@ private struct RemoteConnectView: View {
                 Text("还没有远程主机")
                     .font(AppType.body)
                     .foregroundStyle(Color.appLabel)
-                Text("在下方填写地址并连接成功后，会出现在这里；未勾选保存的会留在「最近」。")
+                Text("连接成功后会记在最近列表；也可以先填写信息再保存主机。")
                     .font(AppType.labelSmall)
                     .foregroundStyle(Color.appSecondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
@@ -346,19 +357,23 @@ private struct RemoteConnectView: View {
                         .foregroundStyle(Color.appLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(record.kind.title)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.appSecondarySoftText)
-                        .padding(.horizontal, 6)
-                        .frame(height: 16)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.appSecondarySoft))
+                    AppProtocolBadge(title: record.kind.title)
                 }
-                Text(hostSubtitle(record))
+                HStack(spacing: 6) {
+                    Text(record.endpoint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(record.username.isEmpty ? "密码可选" : record.username)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if store.hasSavedPassword(for: record) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 10, weight: .medium))
+                            .accessibilityLabel("密码已保存")
+                    }
+                }
                     .font(AppType.labelSmall)
                     .foregroundStyle(Color.appSecondaryLabel)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
@@ -369,12 +384,6 @@ private struct RemoteConnectView: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 58)
         .contentShape(Rectangle())
-    }
-
-    private func hostSubtitle(_ record: RemoteHostRecord) -> String {
-        let credential = store.hasSavedPassword(for: record) ? "密码已保存" : "每次输入密码"
-        let user = record.username.isEmpty ? record.kind.title : record.username
-        return "\(record.endpoint) · \(user) · \(credential) · \(RemoteTime.lastUsed(record.lastUsed))"
     }
 
     private func connectSaved(_ record: RemoteHostRecord) {
@@ -404,7 +413,7 @@ private struct RemoteConnectView: View {
     // MARK: 连接表单
 
     private var connectSection: some View {
-        AppSection("连接", footer: "密码只保存在本机 Keychain。VNC 由 RoyalVNCKit 实现，RDP 由 RDPKit 实现；RDP 自签证书首次连接或变更时会先确认指纹。") {
+        AppGlassSection("手动连接", footer: "密码保存在本机 Keychain；RDP 证书首次使用或变更时需核对。") {
             VStack(alignment: .leading, spacing: 12) {
                 kindPicker
                 HStack(alignment: .top, spacing: 10) {
@@ -659,7 +668,6 @@ private struct RemoteSessionScreen: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar
-                Rectangle().fill(Color.appSeparator).frame(height: 1)
                 ZStack {
                     RemoteCanvasRepresentable(
                         sink: session.canvas,
@@ -707,8 +715,10 @@ private struct RemoteSessionScreen: View {
                     .accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Rectangle().fill(Color.appSeparator).frame(height: 1)
                 controlBar
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .appGlassSurface(cornerRadius: AppShape.large, style: .interactive)
                 RemoteKeyBar(
                     modifiers: $modifiers,
                     commandTitle: session.kind == .rdp ? "Win" : "⌘",
@@ -717,6 +727,9 @@ private struct RemoteSessionScreen: View {
                     session.sendSpecialKey(key, modifiers: modifiers)
                     consumeModifiers()
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 6)
+                .appGlassSurface(cornerRadius: AppShape.large, style: .interactive)
             }
         }
         .appMenu(title: "分辨率", isPresented: $showResolutionMenu, items: resolutionItems)
@@ -776,7 +789,9 @@ private struct RemoteSessionScreen: View {
         }
         .padding(.horizontal, 8)
         .frame(minHeight: 48)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .appGlassSurface(cornerRadius: AppShape.large, style: .interactive)
     }
 
     private var controlBar: some View {
@@ -805,7 +820,6 @@ private struct RemoteSessionScreen: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
         }
-        .background(.ultraThinMaterial)
         .disabled(!session.isConnected)
         .opacity(session.isConnected ? 1 : 0.45)
     }

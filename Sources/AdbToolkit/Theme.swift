@@ -37,44 +37,71 @@ enum AppElevation {
 struct AppBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    private static let base = [
+        Color.appColor(light: 0xD9E7FF, dark: 0x142347),
+        Color.appColor(light: 0xF3F4FF, dark: 0x101326),
+        Color.appColor(light: 0xD7F2F2, dark: 0x08272F)
+    ]
+
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
+        ZStack {
+            if reduceTransparency {
                 Color.appBackground
-                if !reduceTransparency {
-                    RadialGradient(
-                        colors: [Color.appAccent.opacity(0.18), .clear],
-                        center: .topLeading,
-                        startRadius: 8,
-                        endRadius: max(proxy.size.width, proxy.size.height) * 0.82
-                    )
-                    RadialGradient(
-                        colors: [Color.appSecondary.opacity(0.11), .clear],
-                        center: .bottomTrailing,
-                        startRadius: 4,
-                        endRadius: max(proxy.size.width, proxy.size.height) * 0.72
-                    )
-                }
+            } else {
+                LinearGradient(colors: Self.base, startPoint: .topLeading, endPoint: .bottomTrailing)
+                EllipticalGradient(
+                    colors: [Color.appAccent.opacity(0.32), .clear],
+                    center: UnitPoint(x: 0.06, y: 0.04),
+                    startRadiusFraction: 0.04, endRadiusFraction: 0.52
+                )
+                EllipticalGradient(
+                    colors: [Color.appSecondary.opacity(0.34), .clear],
+                    center: UnitPoint(x: 0.98, y: 0.31),
+                    startRadiusFraction: 0.06, endRadiusFraction: 0.44
+                )
+                EllipticalGradient(
+                    colors: [Color.indigo.opacity(0.26), .clear],
+                    center: UnitPoint(x: 0.22, y: 0.94),
+                    startRadiusFraction: 0.03, endRadiusFraction: 0.50
+                )
             }
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
 struct AppGlassSurface: ViewModifier {
-    var cornerRadius: CGFloat
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    enum Style { case regular, interactive, lightweight }
 
+    var cornerRadius: CGFloat
+    var style: Style = .regular
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return content
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *), !reduceTransparency, style != .lightweight {
+            let interactive = style == .interactive && isEnabled && !reduceMotion
+            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            lightweightSurface(content, in: shape)
+        }
+        #else
+        lightweightSurface(content, in: shape)
+        #endif
+    }
+
+    private func lightweightSurface(_ content: Content, in shape: RoundedRectangle) -> some View {
+        content
             .background {
                 if reduceTransparency {
                     shape.fill(Color.appCard)
                 } else {
                     ZStack {
-                        // 滚动卡片不用实时模糊材质：每张卡一层 material 是滑动掉帧主因，
-                        // 改半透明底 + 渐变高光，玻璃观感保留、合成成本低得多。
                         shape.fill(Color.appCard.opacity(0.72))
                         shape.fill(
                             LinearGradient(
@@ -103,7 +130,11 @@ struct AppGlassSurface: ViewModifier {
 
 extension View {
     func appGlassSurface(cornerRadius: CGFloat = AppShape.medium) -> some View {
-        modifier(AppGlassSurface(cornerRadius: cornerRadius))
+        appGlassSurface(cornerRadius: cornerRadius, style: .regular)
+    }
+
+    func appGlassSurface(cornerRadius: CGFloat = AppShape.medium, style: AppGlassSurface.Style) -> some View {
+        modifier(AppGlassSurface(cornerRadius: cornerRadius, style: style))
     }
 }
 

@@ -39,7 +39,7 @@ struct AppSection<Content: View>: View {
                     .accessibilityAddTraits(.isHeader)
             }
             VStack(spacing: 0) { content }
-                .appGlassSurface(cornerRadius: AppShape.medium)
+                .appGlassSurface(style: .lightweight)
             if let footer {
                 Text(footer)
                     .font(AppType.labelSmall)
@@ -47,6 +47,125 @@ struct AppSection<Content: View>: View {
                     .padding(.leading, 4)
             }
         }
+    }
+}
+
+struct AppGlassSection<Content: View>: View {
+    var title: String
+    var footer: String?
+    var content: Content
+
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(AppType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            content
+                .padding(16)
+                .appGlassSurface(cornerRadius: AppShape.large)
+            if let footer {
+                Text(footer)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+}
+
+struct AppProtocolBadge: View {
+    var title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Color.appSecondarySoftText)
+            .padding(.horizontal, 7)
+            .frame(height: 18)
+            .background(Capsule().fill(Color.appSecondarySoft))
+            .accessibilityLabel("协议：\(title)")
+    }
+}
+
+struct AppStatusBadge: View {
+    var title: String
+    var tint: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(tint).frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(AppType.labelSmall)
+                .foregroundStyle(Color.appLabel)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(tint.opacity(0.12)))
+    }
+}
+
+struct AppListSection<Content: View>: View {
+    var title: String
+    var footer: String?
+    var content: Content
+
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(AppType.labelSmall)
+                .tracking(0.6)
+                .foregroundStyle(Color.appSecondaryLabel)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            LazyVStack(spacing: 8) { content }
+            if let footer {
+                Text(footer)
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+}
+
+struct AppEmptyState: View {
+    var symbol: String
+    var title: String
+    var hint: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 20))
+                .foregroundStyle(Color.appSecondaryLabel)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(AppType.body).foregroundStyle(Color.appLabel)
+                Text(hint).font(AppType.labelSmall).foregroundStyle(Color.appSecondaryLabel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appGlassSurface(cornerRadius: AppShape.large)
     }
 }
 
@@ -179,7 +298,7 @@ struct AppTopBar<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        let bar = HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(AppType.headline)
@@ -195,13 +314,23 @@ struct AppTopBar<Trailing: View>: View {
             Spacer(minLength: 8)
             trailing
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 64)
-        .background(Color.appBackground)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.white.opacity(0.22))
-                .frame(height: 0.7)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            bar
+                .padding(.horizontal, 8)
+                .frame(minHeight: 56)
+                .appGlassSurface(cornerRadius: AppShape.extraLarge)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+        } else {
+            bar
+                .padding(.horizontal, 16)
+                .frame(minHeight: 64)
+                .background(Color.appBackground)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: 0.7)
+                }
         }
     }
 }
@@ -258,7 +387,8 @@ struct AppPageHeader<Actions: View>: View {
                 .foregroundStyle(Color.appLabel)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            actions
+            HStack(spacing: 2) { actions }
+                .appGlassSurface(cornerRadius: 20, style: .interactive)
         }
         .padding(.leading, 4)
     }
@@ -352,11 +482,7 @@ struct AppSearchField: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().strokeBorder(Color.appStroke.opacity(0.16), lineWidth: 0.8))
-        }
+        .appGlassSurface(cornerRadius: AppShape.extraLarge, style: .interactive)
     }
 }
 
@@ -434,10 +560,9 @@ struct AppTabRow<Item: Hashable>: View {
             }
             .padding(.horizontal, 8)
         }
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.appSeparator).frame(height: 1)
-        }
+        .appGlassSurface(cornerRadius: AppShape.large)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
     }
 }
 
@@ -680,14 +805,7 @@ struct AppToast: View {
             .foregroundStyle(Color.appLabel)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.appStroke.opacity(0.18), lineWidth: 1)
-                    }
-            }
+            .appGlassSurface(cornerRadius: AppShape.small)
     }
 }
 
@@ -789,7 +907,7 @@ struct AppMenuCard: View {
             }
         }
         .padding(.vertical, 8)
-        .appGlassSurface(cornerRadius: AppShape.extraLarge)
+        .appGlassSurface(cornerRadius: AppShape.extraLarge, style: .interactive)
         .padding(.horizontal, 12)
     }
 }
@@ -870,5 +988,242 @@ extension View {
     func appMenu(title: String? = nil, isPresented: Binding<Bool>,
                  items: [AppDialogAction]) -> some View {
         modifier(AppMenuModifier(title: title, items: items, isPresented: isPresented))
+    }
+}
+
+struct AdbLogcatView: View {
+    @ObservedObject var adb: AdbModel
+
+    @State private var followsLatest = true
+    @State private var isStarting = false
+
+    private var lines: [LogcatLine] { adb.filteredLogcat }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            header
+            filterField
+            levelPicker
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(lines) { line in
+                            LogcatLineRow(line: line).equatable()
+                                .id(line.id)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollDismissesKeyboard(.interactively)
+                .overlay {
+                    if lines.isEmpty {
+                        Text(adb.logcatLines.isEmpty
+                             ? (adb.logcatOn ? "等待日志…" : "点开始采集")
+                             : "无匹配日志")
+                            .font(AppType.body)
+                            .foregroundStyle(Color.appSecondaryLabel)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { value in
+                    if followsLatest, !lines.isEmpty, value.translation.height > 4 {
+                        followsLatest = false
+                    }
+                })
+                .onChange(of: lines.last?.id, initial: true) { _, lastID in
+                    if followsLatest, let lastID { proxy.scrollTo(lastID, anchor: .bottom) }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    dock(proxy: proxy)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .appGlassSurface(cornerRadius: 24)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Logcat")
+                    .font(AppType.title)
+                    .foregroundStyle(Color.appLabel)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(adb.logcatOn ? Color.appTertiary : Color.appSecondaryLabel)
+                        .frame(width: 6, height: 6)
+                    Text(adb.logcatOn ? "采集中" : "已暂停")
+                        .font(AppType.labelSmall)
+                        .foregroundStyle(Color.appSecondaryLabel)
+                    Text("· \(lines.count) 行")
+                        .font(AppType.labelSmall.monospacedDigit())
+                        .foregroundStyle(Color.appSecondaryLabel)
+                }
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Button("导出筛选", systemImage: "line.3.horizontal.decrease.circle") {
+                    adb.exportLogcat()
+                }
+                Button("导出全部", systemImage: "doc.on.doc") { adb.exportAllLogcat() }
+                if let url = adb.logcatExportURL {
+                    ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("日志操作")
+        }
+        .padding(.leading, 5)
+    }
+
+    private var filterField: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.appSecondaryLabel)
+            TextField("tag:  pid:  level:  msg:", text: $adb.logcatQuery)
+                .font(AppType.mono)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+            if !adb.logcatQuery.isEmpty {
+                Button { adb.logcatQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.appSecondaryLabel)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除过滤")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(minHeight: 48)
+        .appGlassSurface(cornerRadius: 24, style: .interactive)
+    }
+
+    private var levelPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(["全部", "V", "D", "I", "W", "E", "F", "A"], id: \.self) { level in
+                let selected = adb.logcatLevel == level
+                let tint = level == "全部" ? Color.appAccent : Self.levelColor(level.first)
+                Button { adb.logcatLevel = level } label: {
+                    Text(level)
+                        .font(AppType.label)
+                        .foregroundStyle(selected ? tint : Color.appSecondaryLabel)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(selected ? tint.opacity(0.15) : .clear, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AppInteractionStyle(stateLayer: tint, shape: Capsule()))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .appGlassSurface(cornerRadius: 24)
+    }
+
+    private func dock(proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 2) {
+            Button {
+                isStarting = true
+                Task {
+                    await adb.toggleLogcat()
+                    isStarting = false
+                }
+            } label: {
+                Label(adb.logcatOn ? "暂停" : (adb.logcatLines.isEmpty ? "开始" : "继续"),
+                      systemImage: adb.logcatOn ? "pause.fill" : "play.fill")
+                    .font(AppType.bodyStrong)
+                    .foregroundStyle(adb.logcatOn ? Color.appError : Color.appAccent)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background((adb.logcatOn ? Color.appError : Color.appAccent).opacity(0.13),
+                                in: Capsule())
+            }
+            .buttonStyle(AppInteractionStyle(stateLayer: adb.logcatOn ? .appError : .appAccent,
+                                             shape: Capsule()))
+            .disabled(isStarting)
+            AppIconAction("trash", "清屏", tint: .appSecondaryLabel) {
+                adb.clearLogcat()
+                followsLatest = true
+            }
+            Spacer(minLength: 4)
+            if followsLatest {
+                Text("实时")
+                    .font(AppType.labelSmall)
+                    .foregroundStyle(Color.appSecondaryLabel)
+                    .padding(.horizontal, 8)
+            } else {
+                AppTextAction("最新", action: {
+                    followsLatest = true
+                    if let last = lines.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                })
+            }
+            AppIconAction("square.and.arrow.down", "导出筛选日志") { adb.exportLogcat() }
+            if let url = adb.logcatExportURL {
+                ShareLink(item: url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Color.appAccent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("分享日志")
+            }
+        }
+        .padding(4)
+        .appGlassSurface(cornerRadius: AppShape.extraLarge, style: .interactive)
+        .padding(8)
+    }
+
+    static func levelColor(_ level: Character?) -> Color {
+        guard let level else { return .appSecondaryLabel }
+        switch level {
+        case "E", "F", "A": return .appError
+        case "W": return Color.appColor(light: 0x8A5100, dark: 0xFFB95C)
+        case "I": return Color.appColor(light: 0x00766B, dark: 0x62DECD)
+        case "D", "V": return Color.appColor(light: 0x265DB5, dark: 0x86B9FF)
+        default: return .appSecondaryLabel
+        }
+    }
+}
+
+private struct LogcatLineRow: View, Equatable {
+    let line: LogcatLine
+
+    var body: some View {
+        let tint = AdbLogcatView.levelColor(line.level)
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(tint)
+                .frame(width: 3)
+                .padding(.vertical, 2)
+            Text(verbatim: line.text)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Color.appLabel)
+                .lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("复制整行", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = line.text
+            }
+        }
     }
 }
